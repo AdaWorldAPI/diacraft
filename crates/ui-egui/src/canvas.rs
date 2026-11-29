@@ -1,7 +1,8 @@
 //! The drawing area: the workspace, the page on it, and the rulers and grid over it.
 //!
-//! Panning and zooming work on the page as it is: the wheel scrolls, Ctrl with the wheel (and a pinch) zooms about the
-//! pointer, and a drag with the middle button moves the page. The primary button draws (`edit`). What the page itself draws
+//! Panning and zooming work on the page as it is: the wheel scrolls, Ctrl with the wheel steps the zoom through the presets about the
+//! pointer and a pinch glides about it (`view.rs`), a drag with the middle button moves the page, and with Ctrl and Shift
+//! held the pointer is a magnifier (`magnifier.rs`). The primary button draws (`edit`). What the page itself draws
 //! is asked of one function, [`page_drawing::paint_page_drawing`]; the grid, the rulers and the guides are overlays drawn here, from the
 //! View tab's check boxes (the guides are `edit/guides.rs`). The grid's lines are those the engine's
 //! snap pulls a drag to (`edit/snapping.rs`), in the drawing's units and at its scale. A drag out of a ruler makes a guide.
@@ -13,11 +14,12 @@ use crate::state::CanvasReport;
 use crate::theme::{self, Tokens, size};
 
 pub mod grid;
+mod magnifier;
 pub mod page_drawing;
 pub mod picture;
 pub mod view;
 
-use page_drawing::{PageFrame, PageSettings, page_settings, paint_page_lost, paint_page_paper, paint_page_picture};
+use page_drawing::{PageFrame, PageSettings, paint_page_lost, paint_page_paper, paint_page_picture};
 use view::View;
 
 /// The least the drawing area is made, in points, so that a hostile window size cannot give a zero or negative area.
@@ -44,7 +46,7 @@ impl DiacraftApp {
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, message, theme::font(size::TAB), t.text_dim);
                 return;
             };
-            let settings = self.session().document().and_then(|d| page_settings(d, page)).unwrap_or_default();
+            let settings = self.page_settings_now(page).unwrap_or_default();
             let rulers = if self.ui.show_rulers { grid::RULER_THICKNESS } else { 0.0 };
             let area = Rect::from_min_max(bounds.min + vec2(rulers, rulers), bounds.max);
             let area =
@@ -58,6 +60,8 @@ impl DiacraftApp {
             let response = ui.interact(area, ui.scope_id().with("canvas"), Sense::click_and_drag());
             self.note("canvas", area, true);
             self.canvas_input(ui, &response, area, &mut view);
+            // With Ctrl and Shift held a press is the magnifier's, not the drawing's: what it starts is neither a selection nor the menu.
+            let magnifying = self.magnifier_input(ui, &t, &response, page, area, &mut view);
             self.ui.views.insert(page, view);
             let cx = crate::edit::Cx { area, view, page, settings };
             // A guide is dragged out of a ruler (`edit/guides.rs`).
@@ -66,14 +70,21 @@ impl DiacraftApp {
             } else {
                 self.ui.edit.forget_ruler_drag();
             }
-            self.edit_canvas(ui, &response, &cx);
-            // The menu a right click opens: Cut, Copy, Paste (at the click), Duplicate, Group, Ungroup (`ribbon/spec.rs`, `CANVAS_MENU`).
-            egui::Popup::context_menu(&response).show(|ui| self.canvas_menu_rows(ui));
+            if !magnifying {
+                self.edit_canvas(ui, &response, &cx);
+                // The menu a right click opens: Cut, Copy, Paste (at the click), Duplicate, Group, Ungroup (`ribbon/spec.rs`, `CANVAS_MENU`).
+                egui::Popup::context_menu(&response).show(|ui| self.canvas_menu_rows(ui));
+            }
+            magnifier::cursor(ui, &response);
             self.paint_canvas(ui, &t, Where { bounds, area, page }, &view, &settings);
         });
     }
 
     fn canvas_input(&mut self, ui: &Ui, response: &egui::Response, area: Rect, view: &mut View) {
+        // The top of the zoom's range follows the page and the display: it is worked out each frame, and every control
+        // and command holds the zoom to it.
+        let size = self.current_page_size();
+        view.set_top(size, ui.ctx().pixels_per_point());
         // The primary button draws (`edit`): it selects, moves and joins. The middle button moves the page, and so do the wheel and `view.pan`.
         if response.dragged_by(PointerButton::Middle) {
             view.pan_by(response.drag_delta());
@@ -82,9 +93,20 @@ impl DiacraftApp {
         if !response.hovered() {
             return;
         }
-        let (scroll, zoom_delta, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
-        if (zoom_delta - 1.0).abs() > f32::EPSILON {
-            view.zoom_about(area, pointer.unwrap_or(area.center()), view.zoom * f64::from(zoom_delta));
+        let (scroll, pinched, turns, pointer) = ui.input(|i| (i.smooth_scroll_delta, pinch(i), zoom_turns(i), i.pointer.hover_pos()));
+        let anchor = pointer.unwrap_or(area.center());
+        // Ctrl (Command on a Mac) with the wheel: the next preset a notch, about the pointer. What is left of a notch
+        // waits in the canvas's own memory for the next frame.
+        let id = response.id.with("wheel_rest");
+        let rest = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        let (steps, rest) = view::wheel_steps(turns, rest);
+        ui.ctx().data_mut(|d| d.insert_temp(id, rest));
+        for _ in 0..steps.unsigned_abs() {
+            view.zoom_about(area, anchor, view::preset_step(view.zoom, steps > 0, view.top));
+        }
+        // A pinch glides, by its own factor.
+        if (pinched - 1.0).abs() > f32::EPSILON {
+            view.zoom_about(area, anchor, view.zoom * f64::from(pinched));
         }
         if scroll != egui::Vec2::ZERO {
             view.pan_by(scroll);
@@ -100,12 +122,11 @@ impl DiacraftApp {
         paint_page_paper(&in_area, t, &frame);
         let mut report = CanvasReport { page: Some(frame.rect), ..CanvasReport::default() };
         if self.ui.show_grid {
-            // The snap's lines, at the drawing's scale (`edit/snapping.rs`), so that what is drawn is what a drag snaps to.
-            let [x, y] = self.grid_marks(page, view.scale());
-            let k = self.session().document().map_or(1.0, |doc| diacraft_engine::draw::units_per_inch(doc, page));
-            let axis = |m: Option<diacraft_engine::snap::Marks>| m.map(|m| grid::GridAxis { pitch: m.pitch, origin: m.origin });
-            let lines = grid::GridLines { x: axis(x), y: axis(y), k };
+            // The snap's grid, at the drawing's scale and the display's scaling (`edit/snapping.rs`), so that what is drawn is what a drag snaps to.
+            let [x, y] = self.grid_looks(page, view.scale());
+            let lines = grid::GridLines { x, y, ppp: ui.ctx().pixels_per_point() };
             report.grid_lines = grid::paint_grid(&painter, t, view, area, &frame, settings, &lines);
+            report.grid = [x, y];
         }
         // The back end's own limit on a texture's side: a picture past it panics in egui, and on the web there is nothing to catch that.
         let max_side = ui.ctx().input(|i| i.max_texture_side) as f32;
@@ -126,6 +147,8 @@ impl DiacraftApp {
             report.page_breaks = crate::relayout_ui::paint_page_breaks(&in_area, t, view, area, &frame, settings.size, &lines);
         }
         let cx = crate::edit::Cx { area, view: *view, page, settings: *settings };
+        // The text edited in place, or just committed, over the picture and under every mark (`edit/text_view.rs`).
+        self.paint_text_editor(&in_area, t, &cx, PageFrame { id: page, rect: frame.rect, scale: frame.scale }, settings);
         // The guides over the picture (they are never in it: the renderer leaves them out), and the editing layer over them.
         self.paint_guides(&in_area, t, &cx);
         self.paint_edit(&in_area, t, &cx);
@@ -159,7 +182,7 @@ impl DiacraftApp {
     pub fn shown_view(&self) -> Option<(View, Rect)> {
         let page = self.ui.page?;
         let area = self.ui.canvas_rect?;
-        let size = self.session().document().and_then(|d| page_settings(d, page)).map_or(page_drawing::DEFAULT_PAGE_INCHES, |s| s.size);
+        let size = self.page_settings_now(page).map_or(page_drawing::DEFAULT_PAGE_INCHES, |s| s.size);
         let view = match self.ui.views.get(&page) {
             Some(view) if !view.fitted => *view,
             _ => View::fit_page(area, size),
@@ -171,7 +194,7 @@ impl DiacraftApp {
     pub fn shown_page_rect(&self) -> Option<[f32; 4]> {
         let (view, area) = self.shown_view()?;
         let page = self.ui.page?;
-        let size = self.session().document().and_then(|d| page_settings(d, page)).map_or(page_drawing::DEFAULT_PAGE_INCHES, |s| s.size);
+        let size = self.page_settings_now(page).map_or(page_drawing::DEFAULT_PAGE_INCHES, |s| s.size);
         let r = view.page_rect(area, size);
         Some([r.min.x, r.min.y, r.width(), r.height()])
     }
@@ -211,4 +234,26 @@ impl DiacraftApp {
     pub fn canvas_report(&self) -> CanvasReport {
         self.ui.report
     }
+}
+
+/// The wheel's turns with Ctrl (Command on a Mac) held this frame, in their units: egui makes them a zoom and not a scroll, and the ladder takes
+/// them one notch at a time (`view::wheel_steps`). A turn across with Shift held (some systems send the wheel that way) counts as one along.
+fn zoom_turns(i: &egui::InputState) -> Vec<(egui::MouseWheelUnit, f32)> {
+    i.events
+        .iter()
+        .filter_map(|e| match e {
+            egui::Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.command => {
+                Some((*unit, if delta.y == 0.0 { delta.x } else { delta.y }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// This frame's pinch, as a factor (1 is none): a trackpad's zoom gesture, and two fingers on a touch screen. Ctrl with the wheel is not in it.
+fn pinch(i: &egui::InputState) -> f32 {
+    let gesture: f32 = i.events.iter().filter_map(|e| if let egui::Event::Zoom(f) = e { Some(*f) } else { None }).product();
+    let touch = i.multi_touch().map_or(1.0, |m| m.zoom_delta);
+    let factor = gesture * touch;
+    if factor.is_finite() && factor > 0.0 { factor } else { 1.0 }
 }

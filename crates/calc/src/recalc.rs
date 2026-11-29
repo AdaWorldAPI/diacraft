@@ -54,6 +54,7 @@
 //! listed. Past the budget's steps or memory the run counts what is left as `unreached` and ends as `budget_exhausted`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use diacraft_doc::{
@@ -561,23 +562,33 @@ pub(crate) fn walk_sheets(doc: &Document, f: &mut dyn FnMut(&SheetRef, &Sheet)) 
 /// the first, so a later one of the same `ID` (and every shape of a later page or master) is **not addressable**: a cell read at its address
 /// is the first one's, and scoring it would compare the first sheet's result with the later sheet's saved value.
 pub(crate) fn walk_sheets_checked(doc: &Document, f: &mut dyn FnMut(&SheetRef, &Sheet, bool)) {
-    f(&SheetRef::Document, &doc.sheet, true);
+    // This visitor always continues.
+    let _ = walk_sheets_until(doc, &mut |sheet, data, addressable| {
+        f(sheet, data, addressable);
+        ControlFlow::Continue(())
+    });
+}
+
+/// Like [`walk_sheets_checked`], stopping the traversal as soon as the visitor breaks.
+pub(crate) fn walk_sheets_until(doc: &Document, f: &mut dyn FnMut(&SheetRef, &Sheet, bool) -> ControlFlow<()>) -> ControlFlow<()> {
+    f(&SheetRef::Document, &doc.sheet, true)?;
     let mut seen: HashSet<u32> = HashSet::new();
     for style in doc.styles.iter() {
-        f(&SheetRef::Style(style.id), &style.sheet, seen.insert(style.id));
+        f(&SheetRef::Style(style.id), &style.sheet, seen.insert(style.id))?;
     }
     seen.clear();
     for page in doc.pages.iter() {
         let first = seen.insert(page.id);
-        f(&SheetRef::Page(page.id), &page.sheet, first);
-        walk_part(Owner::Page(page.id), &page.shapes, first, f);
+        f(&SheetRef::Page(page.id), &page.sheet, first)?;
+        walk_part_until(Owner::Page(page.id), &page.shapes, first, f)?;
     }
     seen.clear();
     for master in doc.masters.iter() {
         let first = seen.insert(master.id);
-        f(&SheetRef::Master(master.id), &master.sheet, first);
-        walk_part(Owner::Master(master.id), &master.shapes, first, f);
+        f(&SheetRef::Master(master.id), &master.sheet, first)?;
+        walk_part_until(Owner::Master(master.id), &master.shapes, first, f)?;
     }
+    ControlFlow::Continue(())
 }
 
 /// Calls `f` with the sheet of one page and every shape of its part, and with nothing else: what an edit to that page can have changed.
@@ -585,18 +596,31 @@ pub(crate) fn walk_sheets_checked(doc: &Document, f: &mut dyn FnMut(&SheetRef, &
 pub(crate) fn walk_page(doc: &Document, page: u32, f: &mut dyn FnMut(&SheetRef, &Sheet)) {
     if let Some(found) = doc.page(page) {
         f(&SheetRef::Page(found.id), &found.sheet);
-        walk_part(Owner::Page(found.id), &found.shapes, true, &mut |sheet, data, _| f(sheet, data));
+        walk_part(Owner::Page(found.id), &found.shapes, f);
     }
 }
 
 /// Calls `f` with the page sheet of one master and every shape of its part, and with nothing else.
 pub(crate) fn walk_master(master: &Master, f: &mut dyn FnMut(&SheetRef, &Sheet)) {
     f(&SheetRef::Master(master.id), &master.sheet);
-    walk_part(Owner::Master(master.id), &master.shapes, true, &mut |sheet, data, _| f(sheet, data));
+    walk_part(Owner::Master(master.id), &master.shapes, f);
+}
+
+fn walk_part(owner: Owner, top: &ShapeList, f: &mut dyn FnMut(&SheetRef, &Sheet)) {
+    // This visitor always continues.
+    let _ = walk_part_until(owner, top, true, &mut |sheet, data, _| {
+        f(sheet, data);
+        ControlFlow::Continue(())
+    });
 }
 
 /// The shapes of one part, a group before its members, down to `MAX_SHAPE_DEPTH`.
-fn walk_part(owner: Owner, top: &ShapeList, addressable: bool, f: &mut dyn FnMut(&SheetRef, &Sheet, bool)) {
+pub(crate) fn walk_part_until(
+    owner: Owner,
+    top: &ShapeList,
+    addressable: bool,
+    f: &mut dyn FnMut(&SheetRef, &Sheet, bool) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let mut stack: Vec<(&ShapeList, usize)> = vec![(top, 0)];
     let mut path: Vec<u32> = Vec::new();
     while let Some((list, next)) = stack.last_mut() {
@@ -612,13 +636,14 @@ fn walk_part(owner: Owner, top: &ShapeList, addressable: bool, f: &mut dyn FnMut
         };
         *next += 1;
         path.push(place);
-        f(&SheetRef::Shape(ShapeRef { owner, path: path.clone() }), &shape.sheet, addressable);
+        f(&SheetRef::Shape(ShapeRef { owner, path: path.clone() }), &shape.sheet, addressable)?;
         if path.len() < MAX_SHAPE_DEPTH && !shape.children.is_empty() {
             stack.push((&shape.children, 0));
         } else {
             path.pop();
         }
     }
+    ControlFlow::Continue(())
 }
 
 /// Calls `f` for each cell of a sheet that holds a formula of its own or `Inh`, with its address and whether it is `Inh`.

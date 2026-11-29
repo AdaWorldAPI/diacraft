@@ -119,6 +119,11 @@ pub const MAX_SVG_CONTENT: usize = 64 << 20;
 /// pages short of the cap of its text.
 pub const MAX_READ_WORK: u64 = 1_000_000_000;
 
+/// The memory the model a read builds may hold, counted as the model's own types are sized: 1 GiB. **A choice of ours that the design's table leaves to the engine's
+/// reservation** (`load_for_read`): the engine passes a smaller number when the process has less room, and the reader refuses, in words, the shape that would pass it, so that a page
+/// of a million cells is never built whole and never aborts. A real page of 818 cells holds about 8 MB. Measures it with the peak of a child under `ulimit -v 3000000`.
+pub const MAX_MODEL_BYTES: u64 = 1 << 30;
+
 /// What a read accepts. [`Limits::default`] holds the constants above, so `Limits { max_pages: 3, ..Limits::default() }` changes one and keeps the rest. No field is ever
 /// raised by the reader.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,6 +178,8 @@ pub struct Limits {
     pub max_svg_content: usize,
     /// Most steps of work: [`MAX_READ_WORK`].
     pub max_read_work: u64,
+    /// Most bytes the model a read builds may hold: [`MAX_MODEL_BYTES`].
+    pub max_model_bytes: u64,
     /// Most levels of cells below a layer: [`MAX_CELL_DEPTH`].
     pub max_cell_depth: usize,
     /// Largest page size in px: [`MAX_PAGE_PX`].
@@ -213,6 +220,7 @@ impl Default for Limits {
             max_png_chunks: MAX_PNG_CHUNKS,
             max_svg_content: MAX_SVG_CONTENT,
             max_read_work: MAX_READ_WORK,
+            max_model_bytes: MAX_MODEL_BYTES,
             max_cell_depth: MAX_CELL_DEPTH,
             max_page_px: MAX_PAGE_PX,
             max_number_bytes: MAX_NUMBER_BYTES,

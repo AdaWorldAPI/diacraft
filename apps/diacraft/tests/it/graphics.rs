@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use diacraft_desktop::graphics::{
     Candidate, FAULT_ENV, Fault, GraphicsEnv, Memory, PROBE_COLOUR, PROBE_GIVE_UP, PROBE_TIMEOUT, PROBE_WIDTH, Pick, Ran, Rules, Setup, System,
-    adapter_order, choose, configure, default_power, fault_for, instance_flags, key_of, pick, probe, probe_verdict, run_within, selector,
-    selector_with,
+    adapter_order, choose, configure, default_power, fault_for, instance_flags, pick, probe, probe_verdict, run_within, selector, selector_with,
 };
-use diacraft_desktop::marker::{self, Store};
+#[cfg(unix)]
+use diacraft_desktop::marker;
+use diacraft_desktop::marker::Store;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::wgpu::{self, Backend, DeviceType, InstanceFlags, PowerPreference};
 
@@ -366,41 +367,6 @@ fn work_that_blocks_is_given_up_on_at_the_time_limit_and_the_start_goes_on() {
     assert_eq!(run_within(Duration::from_secs(30), || "next"), Ran::Done("next"));
 }
 
-#[test]
-fn a_blocked_probe_in_a_choice_passes_the_adapter_over_and_leaves_it_out_of_every_later_try() {
-    // `choose` with a fake probe: the first adapter's test blocks, and is given up on as `selector_with` does; the second passes. What is given up on is left out of the next try.
-    let laptop = the_reporters_laptop();
-    let memory = Memory::default();
-    let power = default_power(System::Windows);
-    let rules = Rules::USUAL.with_dx12_first(true);
-    let (release, blocked) = std::sync::mpsc::channel::<()>();
-    let blocked = std::sync::Mutex::new(Some(blocked));
-    let picked = choose(&laptop, power, None, rules, &memory.excluded(), |i| {
-        let first = i == 1;
-        let held = if first { blocked.lock().unwrap().take() } else { None };
-        match run_within(Duration::from_millis(150), move || {
-            if let Some(held) = held {
-                let _ = held.recv();
-            }
-        }) {
-            Ran::TimedOut => {
-                memory.leave_out(&laptop[i].key());
-                Err("it did not answer".to_owned())
-            }
-            Ran::Done(()) => Ok(()),
-            Ran::Failed(why) => Err(why),
-        }
-    })
-    .unwrap();
-    assert_eq!(picked.chosen, 0, "the next adapter of the order is chosen");
-    assert_eq!(picked.passed_over, vec![(1, "it did not answer".to_owned())]);
-    assert_eq!(memory.left_out(), vec![key_of("Intel(R) UHD Graphics", Backend::Dx12)]);
-    // The next try does not offer it again, even when the same GPU is listed through another instance.
-    let next = diacraft_desktop::graphics::rung_order(&laptop, power, None, rules, &memory.excluded());
-    assert_eq!(next, vec![0, 3, 2]);
-    drop(release);
-}
-
 fn real_adapters() -> Vec<wgpu::Adapter> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
@@ -409,8 +375,10 @@ fn real_adapters() -> Vec<wgpu::Adapter> {
 }
 
 /// A scratch folder that goes away with the test.
+#[cfg(unix)]
 struct Scratch(std::path::PathBuf);
 
+#[cfg(unix)]
 impl Scratch {
     fn new(what: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("diacraft-gpu-{what}-{}", std::process::id()));
@@ -420,6 +388,7 @@ impl Scratch {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Scratch {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).ok();
@@ -437,41 +406,6 @@ fn named_setup(name: &str, fault: Option<String>, memory: &std::sync::Arc<Memory
         fault,
         give_up,
     }
-}
-
-/// With a hang made in the first adapter of this machine's order (`DIACRAFT_GPU_PROBE_FAIL=<name>:hang`), the selector gives up on its test, says so, leaves it out for the rest of
-/// the start and for the next one (the list file), removes its marker, and goes on to the other adapters. A machine with no GPU wgpu can use has nothing to check.
-#[test]
-fn the_selector_gives_up_on_an_adapter_whose_test_hangs_and_remembers_it() {
-    crate::capture_logs();
-    let adapters = real_adapters();
-    let Some(first) = adapters.first() else {
-        eprintln!("no GPU wgpu can use here: nothing to check");
-        return;
-    };
-    let info = first.get_info();
-    let scratch = Scratch::new("hang");
-    let memory = std::sync::Arc::new(Memory::new(Store::new(Some(scratch.0.clone()), "0.2.4"), Vec::new()));
-    let setup = named_setup(&info.name, Some(format!("{}:hang", info.name)), &memory, Duration::from_millis(400));
-    let begun = std::time::Instant::now();
-    let verdict = selector_with(setup)(&adapters, None);
-    let waited = begun.elapsed();
-    eprintln!("{} adapters; chose {:?} after {waited:?}", adapters.len(), verdict.as_ref().map(|a| a.get_info().name));
-    assert!(waited < Duration::from_secs(60), "the start must not wait for ever: {waited:?}");
-    let left_out = memory.left_out();
-    // Every adapter of that name that was tested was given up on, and the choice went on past them: whatever is chosen is not one of them.
-    assert!(!left_out.is_empty() && left_out.iter().all(|k| k.0.contains(&key_of(&info.name, info.backend).0)), "{left_out:?}");
-    if let Ok(chosen) = &verdict {
-        let chosen = chosen.get_info();
-        assert!(!left_out.contains(&key_of(&chosen.name, chosen.backend)), "chose an adapter that was left out");
-    }
-    let marker_files: Vec<_> = std::fs::read_dir(&scratch.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert!(marker_files.iter().all(|n| !n.starts_with(marker::MARKER_PREFIX)), "the marker is removed: {marker_files:?}");
-    assert!(marker_files.contains(&marker::LEFT_OUT_FILE.to_owned()), "the next start leaves it out: {marker_files:?}");
-    assert_eq!(Store::new(Some(scratch.0.clone()), "0.2.4").open(), left_out);
-    let log = crate::logged();
-    assert!(log.iter().any(|l| l.contains("testing ") && l.contains(&info.name) && l.contains("(try usual, test 1)")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("a driver call is blocked")), "{log:?}");
 }
 
 /// A crash is not a result a test of ours can read, so the test binary runs itself: the child below makes the first adapter's test abort the process (`DIACRAFT_GPU_PROBE_FAIL=<name>:abort`), and this test

@@ -7,10 +7,11 @@
 //!   connector of DiaCraft's alone** (the route marker: "only DiaCraft's ends"). An `.odg` reader gives a whole-shape end plain places and the marker, and so
 //!   does a drawing that an earlier build made. **A file's own connector, with no marker, keeps the ends the other program wrote** on this route as on every other: a person who glues an end again
 //!   has the formulas written with the glue, which is their edit. The drawing the person has is not changed here either.
+//!   A save into a VSDX file that writes it again gives the same cells to the drawing itself (`cmd/file.rs`).
 //! * **The cells that make a connector of DiaCraft's one the VSDX application routes** ([`crate::draw::routable`]): `ObjType` 2 and `GlueType` 2. The application routes
 //!   again only a one-dimensional shape whose `ObjType` holds the routable flag, so a save to VSDX **gives them to each connector of
 //!   DiaCraft's** (the route marker) **that lacks them**: one an `.odg` reader read, and one an earlier build made. A file's own shapes, and a connector whose `ObjType` says something already,
-//!   are left as they are.
+//!   are left as they are. A Save As of a drawing from a VSDX file gives the same cells to the drawing itself ([`for_splice`]).
 //! * **The field rows of a VSDX file** ([`super::fields`]): the `.odg` reader makes a field row of the `Value` cell alone, an older build made a field with an empty `Format`, and a program that
 //!   reads the file takes a field with no picture for one that shows nothing and a text with no unit for a number it cannot read. A save to VSDX **gives the model** the `Type` of the field's kind, the `Format`
 //!   of and `STR` on a text (and `DATE` on a date), where a row has none: the drawing the person has is not changed, and the `.odg` reader and the splice comparisons are not touched.
@@ -174,6 +175,19 @@ pub(crate) fn given(doc: &Document, target: Format, options: Options) -> Result<
         }
     }
     Ok(out)
+}
+
+/// The drawing a save into a VSDX file writes again, with what its old connectors of DiaCraft's lack of what the application needs; `None` when nothing is lacked, or no page is written again. A Save As
+/// (`save_as`), and a Save after a change (`changed`), give each whole-shape end that holds plain places its glue formulas ([`dress_whole_glue`]). **A Save As** also gives each connector
+/// that lacks them `ObjType` and `GlueType` ([`dress_routable`]); a Save into the file gives those only to a connector an edit routed again.
+pub(crate) fn for_splice(doc: &Document, save_as: bool, changed: bool) -> Result<Option<Document>, &'static str> {
+    let mut steps = 0u64;
+    let glued = if save_as || changed { dress_whole_glue(doc, &mut steps)?.1 } else { None };
+    if !save_as {
+        return Ok(glued);
+    }
+    let routed = dress_routable(glued.as_ref().unwrap_or(doc), &mut steps)?.1;
+    Ok(routed.or(glued))
 }
 
 /// The drawing with the cells that make a connector one the VSDX application routes given to each connector of DiaCraft's that lacks them ([`crate::draw::routable::lack_of`], read through

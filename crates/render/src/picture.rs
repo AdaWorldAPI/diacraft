@@ -10,9 +10,13 @@
 //! * **Ink.** A shape marked as ink draws its fallback picture, or nothing with a warning.
 //! * **Hostile bytes.** Dimensions are read from the header and checked before any pixel is allocated; a picture past the limits is a
 //!   placeholder; a decoder that panics is caught and the picture is a placeholder.
+//! * **A PNG that stops after its pixels.** A part that holds every chunk of its pixel data is drawn although it stops before its `IEND`
+//!   chunk (`with_png_end`). One that stops in its pixel data, or whose pixel data is short or damaged, is a placeholder: no pixel is
+//!   made up. The part's bytes are not changed.
 //!
 //! The adjustments (`Brightness`, `Contrast`, `Gamma`, `Blur`, `Sharpen`, `Denoise`, `Transparency`) are not applied.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -264,8 +268,39 @@ pub(crate) fn check_size(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// The chunk a PNG ends with: no data, the type `IEND`, its CRC.
+const PNG_END: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
+
+/// `bytes` with an end chunk put where they stop, when they hold pixel data and stop after a whole chunk with less than the next chunk's
+/// length and type (eight bytes) to follow. The decoder reads that far past the pixel data before it gives the last of it, so without them a
+/// file that holds every pixel does not decode. What is put in holds no data, and the decoder checks the chunks that are there as before:
+/// pixel data that is short or damaged is still refused. Any other bytes are given back as they are.
+fn with_png_end(bytes: &[u8]) -> Cow<'_, [u8]> {
+    // The chunks follow the signature of eight bytes. Each is its length, its type, that many bytes of data and a CRC, so each step is
+    // twelve bytes or more.
+    let (mut at, mut pixel_data) = (8usize, false);
+    while let Some(rest) = bytes.get(at..) {
+        let Some(&[a, b, c, d, ref kind @ ..]) = rest.first_chunk::<8>() else {
+            return match bytes.get(..at) {
+                Some(whole) if pixel_data => Cow::Owned([whole, &PNG_END].concat()),
+                _ => Cow::Borrowed(bytes),
+            };
+        };
+        if kind == b"IEND" {
+            break;
+        }
+        pixel_data |= kind == b"IDAT";
+        let Some(next) = usize::try_from(u32::from_be_bytes([a, b, c, d])).ok().and_then(|length| at.checked_add(12)?.checked_add(length)) else {
+            break;
+        };
+        at = next;
+    }
+    Cow::Borrowed(bytes)
+}
+
 pub(crate) fn decode_png(bytes: &[u8], expect: Option<(u32, u32)>) -> Result<Raw, String> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    let bytes = with_png_end(bytes);
+    let mut decoder = png::Decoder::new(Cursor::new(bytes.as_ref()));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| format!("a PNG that does not read: {e}"))?;
     let (width, height) = {

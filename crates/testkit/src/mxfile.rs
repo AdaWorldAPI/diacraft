@@ -105,7 +105,7 @@ pub fn compressed_page(name: &str, cells: &str) -> String {
 
 /// A file of `pages` (each a `<diagram>` element, as [`plain_page`] and [`compressed_page`] make them), with the XML declaration of a file draw.io's editor saves.
 pub fn mxfile(pages: &[String]) -> String {
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mxfile host=\"app.diagrams.net\" version=\"24.0.0\">{}</mxfile>", pages.concat())
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mxfile host=\"app.diagrams.net\" version=\"24.0.0\">{}</mxfile>", pages.concat()) // brand-ok: the host a diagram file names, as the files say it
 }
 
 /// `n` copies of `byte` as raw DEFLATE, at level 9, which makes the one-bit codes a run of one byte allows: about a thousand to one, so that a hundred megabytes is about a

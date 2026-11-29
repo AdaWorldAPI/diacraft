@@ -159,6 +159,11 @@ pub fn fast_window(app: DiacraftApp, size: impl Into<Vec2>) -> Window {
     Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).build_eframe(|_| with_inline_reads(with_test_clock(app)))
 }
 
+/// As [`fast_window`] on a display of `ppp` pixels to a point (1.25 is Windows' 125% scaling); `size` is in points.
+pub fn fast_window_at(app: DiacraftApp, size: impl Into<Vec2>, ppp: f32) -> Window {
+    Harness::builder().with_size(size).with_pixels_per_point(ppp).with_step_dt(1.0 / 60.0).build_eframe(|_| with_inline_reads(with_test_clock(app)))
+}
+
 /// As [`fast_window`], with `renderer` given the textures the window uploads (a test that reads the pixels of a picture the window shows).
 pub fn fast_window_with(app: DiacraftApp, size: impl Into<Vec2>, renderer: impl egui_kittest::TestRenderer + 'static) -> Window {
     Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).renderer(renderer).build_eframe(|_| with_inline_reads(with_test_clock(app)))

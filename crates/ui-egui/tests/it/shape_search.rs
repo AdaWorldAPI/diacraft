@@ -164,25 +164,21 @@ fn clearing_the_words_clears_the_search_and_the_stencil_before_it_is_shown_again
 }
 
 #[test]
-fn the_results_are_a_row_of_the_stencil_menu_that_a_cross_clears() {
+fn the_results_are_a_title_row_after_quick_shapes_that_close_clears() {
     let mut w = window();
     run_command(&mut w, "shapes.search", json!({"text": "arrow"}));
     run_command(&mut w, "window.stencil", json!({"stencil": "basic"}));
     assert!(!state(&w)["shapeSearch"].is_null(), "going to another stencil keeps the results");
-    let more = rect_of(&w, "shapes.more").center();
-    click(&mut w, more);
-    w.rest();
-    let row = rect_of(&w, "shapes.virtual.Search Results");
-    assert!(row.min.y < rect_of(&w, "shapes.virtual.Quick Shapes").min.y, "the results lead");
+    let row = rect_of(&w, "shapes.stencil.Search Results");
+    assert!(rect_of(&w, "shapes.stencil.Quick Shapes").min.y < row.min.y, "Quick Shapes stays first");
+    assert!(row.min.y < rect_of(&w, "shapes.stencil.Basic Shapes").min.y, "then the results");
     click(&mut w, row.center());
     w.rest();
     assert_eq!(state(&w)["stencil"], "search");
-    click(&mut w, more);
-    w.rest();
-    let cross = rect_of(&w, "shapes.search.clear").center();
-    click(&mut w, cross);
-    w.rest();
+    run_command(&mut w, "window.stencil", json!({"stencil": "basic"}));
+    crate::stencil_files::title_menu(&mut w, "Search Results", "close");
     assert!(state(&w)["shapeSearch"].is_null());
+    assert!(w.state().element("shapes.stencil.Search Results").is_none());
     assert_eq!(state(&w)["stencil"], "basic");
 }
 
@@ -291,20 +287,10 @@ fn an_empty_group_shows_its_hint_and_reset_stencil_gives_the_stencil_its_own_bac
     }
     assert!(w.state().element("shapes.quickHint").is_some(), "Drop Quick Shapes here");
     assert_eq!(tile_names(&w).len(), 12);
-    // Reset Stencil, in the stencil menu.
-    let more = rect_of(&w, "shapes.more").center();
-    click(&mut w, more);
-    w.rest();
-    let reset = w.state().element("shapes.resetStencil").unwrap().clone();
-    assert!(reset.enabled, "the stencil's Quick Shapes were set");
-    click(&mut w, reset.rect.center());
-    w.rest();
+    // Reset Stencil, on the stencil title's menu.
+    crate::stencil_files::title_menu(&mut w, "Basic Shapes", "reset");
     assert_eq!(quick_names(&mut w, "basic"), ["Rectangle", "Square", "Ellipse", "Circle"]);
     assert!(w.state().element("shapes.quickHint").is_none());
-    click(&mut w, more);
-    w.rest();
-    assert!(!w.state().element("shapes.resetStencil").unwrap().enabled, "and now they are the stencil's own");
-    key(&mut w, Key::Escape, Modifiers::NONE);
 }
 
 #[test]
@@ -345,11 +331,8 @@ fn the_quick_shapes_stencil_gathers_every_open_stencils_group_under_its_name() {
     w.rest();
     assert_eq!(quick_names(&mut w, "flowchart"), ["Decision", "Terminator", "Data"]);
     assert!(!tile_names(&w).contains(&"Process".to_owned()));
-    // The row is in the stencil menu.
-    let more = rect_of(&w, "shapes.more").center();
-    click(&mut w, more);
-    w.rest();
-    assert!(w.state().element("shapes.virtual.Quick Shapes").is_some());
+    // Its title row leads the stack.
+    assert!(rect_of(&w, "shapes.stencil.Quick Shapes").min.y < rect_of(&w, "shapes.stencil.Basic Flowchart").min.y);
 }
 
 #[test]
@@ -546,18 +529,18 @@ fn crowded_window(size: [f32; 2], ppp: f32, theme: &str) -> Window {
     w
 }
 
-/// Scrolls the tiles so that the first of them stands across the bottom edge of the box, and returns where to look: a point of the edge, inside a tile that stands across it.
-/// The box's edge is a point wide and the tile is under it, so whatever of the tile is painted at that point shows in the frame.
-fn scroll_a_tile_under_the_box(w: &mut Window) -> Pos2 {
-    let (search, gallery) = (rect_of(w, "shapes.search"), rect_of(w, "shapes.gallery"));
+/// Scrolls the tiles so that the first of them stands across the line of the divider above the gallery, and returns where to look: a point of the line,
+/// inside a tile that stands across it. The tile is under the line, so whatever of it is painted at that point shows in the frame.
+fn scroll_a_tile_under_the_divider(w: &mut Window) -> Pos2 {
+    let (divider, gallery) = (rect_of(w, "shapes.divider"), rect_of(w, "shapes.gallery"));
     let tiles = elements_named(w, "shapes.tile");
     let first =
         tiles.iter().map(|t| t.1).min_by(|a, b| a.min.y.total_cmp(&b.min.y).then(a.min.x.total_cmp(&b.min.x))).expect("the stencil has tiles");
-    wheel(w, gallery.center(), first.min.y - (search.bottom() - 20.0));
-    let edge = search.bottom() - 0.5;
+    let edge = divider.center().y;
+    wheel(w, gallery.center(), first.min.y - (edge - 20.0));
     let under = elements_named(w, "shapes.tile").into_iter().map(|t| t.1).find(|t| t.min.y < edge && t.max.y > edge);
-    let under = under
-        .unwrap_or_else(|| panic!("no tile stands across the box's bottom edge ({edge}) after the scroll: {:?}", elements_named(w, "shapes.tile")));
+    let under =
+        under.unwrap_or_else(|| panic!("no tile stands across the divider ({edge}) after the scroll: {:?}", elements_named(w, "shapes.tile")));
     Pos2::new(under.center().x, edge)
 }
 
@@ -583,38 +566,34 @@ fn the_tiles_area_begins_where_the_search_box_ends() {
     }
 }
 
-/// The tiles scroll under the box, and what is above the gallery is not theirs to paint: the box's bottom edge is as it was before the scroll, in each theme, at each scale, in a
-/// narrow window and in a wide one.
+/// The tiles scroll under the divider, and what is above the gallery is not theirs to paint: the divider's line is as it was before the scroll, in each
+/// theme, at each scale, in a narrow window and in a wide one, and nothing above the gallery moves.
 #[test]
-fn scrolled_tiles_do_not_paint_over_the_search_box() {
+fn scrolled_tiles_do_not_paint_over_what_is_above_them() {
     for (size, ppp, theme) in LOOKS {
         let mut w = crowded_window(size, ppp, theme);
         let t = Tokens::get(&w.ctx);
-        let (search, gallery) = (rect_of(&w, "shapes.search"), rect_of(&w, "shapes.gallery"));
+        let (search, divider, gallery) = (rect_of(&w, "shapes.search"), rect_of(&w, "shapes.divider"), rect_of(&w, "shapes.gallery"));
         let first_before = elements_named(&w, "shapes.tile").into_iter().map(|t| t.1.min.y).fold(f32::MAX, f32::min);
-        // The box's bottom edge, over the tile that will come to stand across it.
+        // The divider's line, over the tile that will come to stand across it.
         let probe_x = elements_named(&w, "shapes.tile").into_iter().map(|t| t.1.center().x).fold(f32::MAX, f32::min);
-        let before = colour_at(&w, Pos2::new(probe_x, search.bottom() - 0.5));
-        let want = t.input_border.to_array().map(|n| f32::from(n) / 255.0);
-        for k in 0..3 {
-            assert!(
-                (before[k] - want[k]).abs() < 0.02,
-                "{size:?} {ppp} {theme}: the probe does not see the box's edge: {before:?} is not the border {want:?}"
-            );
-        }
-        let at = scroll_a_tile_under_the_box(&mut w);
+        let before = colour_at(&w, Pos2::new(probe_x, divider.center().y));
+        let fill = t.panel_fill.to_array().map(|n| f32::from(n) / 255.0);
+        assert!((0..3).any(|k| (before[k] - fill[k]).abs() > 0.02), "{size:?} {ppp} {theme}: the probe sees no line: {before:?}");
+        let at = scroll_a_tile_under_the_divider(&mut w);
         let first_after = elements_named(&w, "shapes.tile").into_iter().map(|t| t.1.min.y).fold(f32::MAX, f32::min);
         assert!(first_after < first_before - 1.0, "{size:?} {ppp} {theme}: the tiles did not scroll ({first_before} to {first_after})");
-        assert!(first_after < search.bottom(), "{size:?} {ppp} {theme}: the tiles are not under the box");
-        let after = colour_at(&w, at);
+        assert!(first_after < divider.center().y, "{size:?} {ppp} {theme}: the tiles are not under the divider");
+        let after = colour_at(&w, Pos2::new(probe_x, at.y));
         for k in 0..4 {
             assert!(
                 (after[k] - before[k]).abs() < 0.02,
-                "{size:?} {ppp} {theme}: a tile painted over the box's bottom edge: {before:?} became {after:?} at {at:?}"
+                "{size:?} {ppp} {theme}: a tile painted over the divider: {before:?} became {after:?} at {at:?}"
             );
         }
         let (search_after, gallery_after) = (rect_of(&w, "shapes.search"), rect_of(&w, "shapes.gallery"));
         assert_eq!(search_after, search, "scrolling the tiles moves nothing above them");
+        assert_eq!(rect_of(&w, "shapes.divider"), divider);
         assert_eq!(gallery_after, gallery, "the tiles' area stays where it was");
     }
 }

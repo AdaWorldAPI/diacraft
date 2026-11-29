@@ -303,7 +303,7 @@ impl DiacraftApp {
             (enabled, "Nothing is selected".to_owned())
         };
         let Some(page) = self.current_page() else { return };
-        let Some(settings) = self.session().document().and_then(|d| crate::canvas::page_drawing::page_settings(d, page)) else { return };
+        let Some(settings) = self.page_settings_now(page) else { return };
         let unit = settings.ruler_unit;
         let rounding = self.format_view().map_or(Mix::Nothing, |v| v.mix(|l| (l.rounding * 1.0e6).round() as i64));
         let shown = match rounding {
@@ -324,7 +324,7 @@ impl DiacraftApp {
     /// gradient `shape.gradient`'s (through the stops the shape has), the shadow's `shape.shadow`'s.
     pub(super) fn send_format_typed(&mut self, typed: Typed) {
         let Typed { name, text, page, ids } = typed;
-        let Some(settings) = self.session().document().and_then(|d| crate::canvas::page_drawing::page_settings(d, page)) else { return };
+        let Some(settings) = self.page_settings_now(page) else { return };
         let unit = settings.ruler_unit;
         let percent = |what: &str| -> Result<f64, String> {
             let n: f64 = text.trim().trim_end_matches('%').trim().parse().map_err(|_| format!("{what} is a number from 0 to 100 percent."))?;

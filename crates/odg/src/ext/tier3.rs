@@ -272,7 +272,7 @@ pub(crate) fn needs(t: &Tier2) -> Needs {
 
 /// How far a cell's value may be from the markup's frame before the frame is taken to have changed: LibreOffice keeps lengths on a grid of 0.01 mm, which is
 /// 0.0004 inch, and two roundings may add.
-const FRAME_TOLERANCE: f64 = 0.0008;
+pub(crate) const FRAME_TOLERANCE: f64 = 0.0008;
 
 /// The pin and its place in the frame, by axis, and the size of the frame along it: the cells that put the left edge (or the bottom edge) of an unturned shape at
 /// `PinX - LocPinX` (`PinY - LocPinY`).

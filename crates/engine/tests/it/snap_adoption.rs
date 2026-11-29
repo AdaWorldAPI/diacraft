@@ -1574,7 +1574,7 @@ fn a_grid_with_lines_on_one_axis_only_still_snaps_along_that_axis() {
         .cell("YGridSpacing", "0");
     let doc = DocBuilder::new().page(1, page).build();
     let grid = SnapPage::read(&doc, 1).unwrap().grid;
-    assert!(grid.grid(Axis::X, 1.0, 96.0).is_some() && grid.grid(Axis::Y, 1.0, 96.0).is_none());
+    assert!(grid.grid(Axis::X, 1.0, 96.0, 1.0).is_some() && grid.grid(Axis::Y, 1.0, 96.0, 1.0).is_none());
     let mut s = SnapSettings::none();
     s.snap = true;
     s.grid = true;

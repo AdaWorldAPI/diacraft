@@ -9,7 +9,8 @@
 //! **What it matches of a commit and what it does not.**
 //!
 //! * It reads every other cell as a recalculation would (`OperandMode::Live` by default): the cells the text names are worked out first, with an
-//!   explicit stack and not by recursion, so a text that reads the end of a chain of thousands of cells has a value (`Evaluator::prewarm`).
+//!   explicit stack and not by recursion, so a text that reads the end of a chain of thousands of cells has a value (`Evaluator::prewarm`). The cell a
+//!   `SETF` names through `GETREF` is not one of them: the call takes no value of it.
 //! * **A text that names the cell it is for is a loop**, as its commit would make it (`rules::LOOP_ERROR`): the cell is held as being worked out while
 //!   the text runs, so the text never reads the formula the cell is about to lose. A cycle that goes through other cells is worked out by calc's own
 //!   rules (a failing cell reads at its last good value), which may not be the order a commit works the cells out in.

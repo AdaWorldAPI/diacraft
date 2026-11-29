@@ -9,7 +9,7 @@ The target is the reference app's desktop edition. The reference app was never t
 * **D**: an engine command does what the row's grade says and, for a feature a person uses in the window, a window control or a key sends it. A dialog or a second key that is only another way to the same function may be missing; a part of the behaviour the grade names may not.
 * **P**: part of it. [`parity-evidence.md`](parity-evidence.md) says what is missing, in a line: the engine has it and the window does not wire it (engine only), the window has the control and the engine lacks the behaviour, or a named part of the behaviour is absent.
 * **M**: otherwise. A P2 row is M unless the evidence page says more.
-* The window's clipboard, group and stencil controls were wired in gap U20, after a change had left them drawn and quiet, and their rows kept the scores they had when they counted as engine only (P) until the rows were read again on 2026-11-21. Cut, copy and paste, Duplicate by Ctrl-drag and Nested groups are D. Group and ungroup and Open a stencil from More Shapes are D from the Size & Position pane sizes a group, and More Shapes opens every built-in stencil. Duplicate command, Close and reorder stencils and Copy shapes between pages and files stay P, for the parts the evidence page names.
+* The window's clipboard, group and stencil controls were wired in gap U20, after a change had left them drawn and quiet, and their rows kept the scores they had when they counted as engine only (P) until the rows were read again on 2026-11-21. Cut, copy and paste, Duplicate by Ctrl-drag and Nested groups are D. Group and ungroup and Open a stencil from More Shapes are D from the Size & Position pane sizes a group, and More Shapes opens every built-in stencil. Duplicate command and Copy shapes between pages and files stay P, for the parts the evidence page names.
 * Drawing what an opened file holds (themes, background pages, layers, pictures) belongs to the viewer and is not a row; a row that asks for the act (apply a theme, assign a layer, insert a picture) is scored on that act.
 * Scores err low. A row is D only for what is there and works, not for a menu item that exists.
 * **Out of scope by policy** ([roadmap](roadmap.md#out-of-scope-by-policy)): running VBA, the Visual Basic editor, recording VBA macros and COM add-ins stay M and are not planned; a file's VBA project is kept and never run.
@@ -35,13 +35,13 @@ The accepted stencil presentation is a compact chooser, fixed square icon cards 
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 56 | 55 | 1 | 0 | 99% |
-| P1 | 296 | 113 | 72 | 111 | 50% |
-| P2 | 625 | 44 | 41 | 540 | 10% |
+| P1 | 296 | 115 | 71 | 110 | 51% |
+| P2 | 625 | 45 | 41 | 539 | 10% |
 
 | Area | Parity |
 |---|---|
-| Document | 63% |
-| Shapes | 64% |
+| Document | 64% |
+| Shapes | 65% |
 | Connectors | 59% |
 | ShapeSheet | 53% |
 | Styling | 66% |
@@ -147,7 +147,7 @@ Open P0 items: Automatic reroute on moving shapes.
 |---|---|---|---|
 | Document | Scroll and zoom with the wheel | P0 | D |
 | Document | Zoom controls and keys | P0 | D |
-| Document | Zoom and pan by Ctrl+Shift | P1 | M |
+| Document | Zoom and pan by Ctrl+Shift | P1 | P |
 | Document | Pan & Zoom window | P1 | P |
 | Document | Touch pinch and drag | P2 | P |
 | Document | Task panes show, hide and float | P1 | P |
@@ -188,11 +188,11 @@ Open P0 items: Automatic reroute on moving shapes.
 |---|---|---|---|
 | Shapes | [Shapes window with stacked stencils](ui-parity.md#stencil-gallery) | P0 | D |
 | Shapes | Drag a master onto the page | P0 | D |
-| Shapes | Insert a selected master by keyboard | P2 | M |
+| Shapes | Insert a selected master by keyboard | P2 | D |
 | Shapes | Stamp tool | P2 | M |
-| Shapes | Minimize the Shapes window | P1 | P |
+| Shapes | Minimize the Shapes window | P1 | D |
 | Shapes | Open a stencil from More Shapes | P0 | D |
-| Shapes | Close and reorder stencils | P1 | P |
+| Shapes | Close and reorder stencils | P1 | D |
 | Shapes | Search for shapes | P1 | D |
 | Shapes | Shape search options | P2 | P |
 | Shapes | Search result becomes a document master | P2 | M |
@@ -357,6 +357,8 @@ Open P0 items: Automatic reroute on moving shapes.
 | Shapes | Equation Editor object | P2 | M |
 | Shapes | Find text | P1 | P |
 | Shapes | Replace text | P1 | P |
+
+Text fields remain partial. The round-trip test `odg_fields_across.rs` verifies the date, clock and field formatting through VSDX and two ODG saves, and checks that a changed paragraph alignment is reported.
 
 ### Shapes: Callouts and containers
 
@@ -1493,6 +1495,11 @@ Open P0 items: Automatic reroute on moving shapes.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-29 | minor | The introduction no longer lists Close and reorder stencils among the rows that stay P, since its row is D |
+| 2026-11-28 | minor | Added round-trip evidence for Text fields at its existing score |
+| 2026-11-28 | minor | The Shapes window evidence linked by the checklist now covers the illustrated empty states. The behaviour grade stays D. |
+| 2026-11-28 | minor | Insert a selected master by keyboard moves from M to D, and Minimize the Shapes window and Close and reorder stencils from P to D |
+| 2026-11-28 | minor | Zoom and pan by Ctrl+Shift moves from M to P (the magnifier: click in, right click out, through the wheel's presets; a drag to a rectangle and a right drag pans, documented and not observed) |
 | 2026-11-27 | minor | Language of shape text moves from M to P (each run's `LangID` and the drawing's `DocLangID` read, kept and written in VSDX, `.diacraft` and `.odg`, and used to shape and measure text; the language setting that marks selected text and the proofing are missing; the summary is recomputed) |
 | 2026-11-26 | minor | Offset and Fit Curve move from M to D (`shape.offset` and `shape.fit_curve`, the Operations menu's Offset row and the Draw tab's Fit Curve row; the summary is recomputed) |
 | 2026-11-26 | minor | Join and Trim move from M to D (`shape.join` and `shape.trim`, and the Operations menu's rows on the Developer and Draw tabs; the summary is recomputed) |

@@ -333,7 +333,7 @@ fn page_of_cells(n: usize, make: impl Fn(usize) -> String) -> String {
 fn read_pages(file: &str, limits: &Limits) -> (Result<Vec<PageSource>, DrawioError>, Report) {
     let mut reading = Reading::new(limits);
     let mut pages = Vec::new();
-    let result = file::read_sources(file.as_bytes(), &mut reading, |_, page| {
+    let result = file::read_sources(file.as_bytes(), &mut reading, |_, _, page| {
         pages.push(page);
         Ok(())
     });
@@ -545,7 +545,7 @@ fn cells_a_json_attribute_nested_a_million_deep_or_a_million_members_long_is_ref
     // (The attribute is written in single quotes, so that the text needs no escapes: six times the bytes would pass the cap of an attribute before it passed the cap of the rows.)
     let file = format!("<mxfile vars='{{{members}}}'><diagram name=\"P\"/></mxfile>");
     let mut reading = Reading::new(limits());
-    let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _| Ok(())).unwrap();
+    let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _, _| Ok(())).unwrap();
     assert_eq!(mx.vars.len(), diacraft_doc::MAX_ROWS_PER_SECTION);
     assert_eq!(count_of(&reading.report, "drawio_too_many_properties"), 1);
     // Text of a string that never ends is one pass.
@@ -609,7 +609,7 @@ fn cells_json_child() {
             let file = format!("<mxfile vars='{{{members}\"b\":\"last\"}}'><diagram name=\"P\"/></mxfile>");
             drop(members);
             let mut reading = Reading::new(limits());
-            let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _| Ok(())).unwrap();
+            let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _, _| Ok(())).unwrap();
             println!("RESULT vars {:?}", mx.vars);
             println!("RESULT warnings {}", reading.report.warnings.len());
             println!("RESULT json_bytes {}", reading.report.work.json_bytes);
@@ -832,13 +832,13 @@ fn timed_cells_json_of_millions_of_tiny_members_in_vars_and_in_a_background_imag
     let file = format!("<mxfile vars='{{{members}\"b\":\"last\"}}'><diagram name=\"P\"/></mxfile>");
     let start = Instant::now();
     let mut reading = Reading::new(limits());
-    file::read_sources(file.as_bytes(), &mut reading, |_, _| Ok(())).unwrap();
+    file::read_sources(file.as_bytes(), &mut reading, |_, _, _| Ok(())).unwrap();
     within("vars of five million members", start.elapsed(), reading.report.work.total().max(file.len() as u64), yard);
     let distinct: String = (0..1_500_000).map(|i| format!("\"{i}\":1,")).collect();
     let file = format!("<mxfile vars='{{{distinct}\"z\":1}}'><diagram name=\"P\"/></mxfile>");
     let start = Instant::now();
     let mut reading = Reading::new(limits());
-    let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _| Ok(())).unwrap();
+    let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _, _| Ok(())).unwrap();
     assert_eq!(mx.vars.len(), diacraft_doc::MAX_ROWS_PER_SECTION);
     within("vars of 1,500,000 distinct names", start.elapsed(), reading.report.work.total().max(file.len() as u64), yard);
     // `backgroundImage` of four million members and a `src` of 4 MiB.

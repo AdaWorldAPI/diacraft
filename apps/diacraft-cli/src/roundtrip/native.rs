@@ -422,14 +422,16 @@ fn visit(args: &RoundtripArgs, bytes: &[u8], format: Format, scratch: &Scratch, 
     report["output"] = json!({ "sha256": sha256_hex(&after), "bytes": after.len() });
     report["content"] = content_of(format, bytes, &after);
     if let Some(before) = &before {
-        report["model"] = model_of(format, before, &after);
+        let variant = Path::new(&args.out).extension().and_then(|ext| ext.to_str()).and_then(Variant::from_extension);
+        let written = if variant.is_some_and(|v| v.kind == diacraft_vsdx::Kind::Stencil) { Written::StencilTrip } else { Written::Trip };
+        report["model"] = model_of(format, before, &after, written);
     }
     Ok(())
 }
 
 /// Whether the model the output file reads as is the drawing that was saved as `.diacraft` (the first session's, after the edit): the equality `roundtrip` reports for a save, with the
 /// differences by name (a page, a master, the styles) and never by content. `same` is `null` when the output cannot be read back.
-fn model_of(format: Format, before: &Document, after: &[u8]) -> Value {
+fn model_of(format: Format, before: &Document, after: &[u8], written: Written) -> Value {
     let read = match format {
         Format::Vsdx => {
             // The read of what came back leaves room for the input, the model held and what a session holds, and holds what it is given while it runs.
@@ -440,7 +442,7 @@ fn model_of(format: Format, before: &Document, after: &[u8]) -> Value {
     };
     match read {
         Ok(read) => {
-            let compared = compare_models(before, &read, Written::Trip);
+            let compared = compare_models(before, &read, written);
             json!({ "same": compared["equal"], "differ": compared["differ"], "differ_count": compared["differ_count"] })
         }
         Err(class) => json!({ "same": null, "class": class }),

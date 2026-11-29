@@ -9,12 +9,14 @@
 //! chooses; the other eight are listed and say in a tooltip that they are not available yet. In Customize Ribbon's Main Tabs list the Developer tab's box is the one that can be
 //! changed; the other tabs are ticked, because they always show, and quiet, because the window cannot hide them yet. **Advanced holds one box**, under the group Editing options:
 //! "Select shapes partially within area" (off at first, and the window's own, not saved); the rest of that page is not built.
-//! **OK sends one `window.developer`** when the Developer box was changed and one `window.selectPartially` when the Advanced box was, and nothing when neither was; Cancel and Escape send
-//! nothing. The dialog opens from the File view's Options (the File view closes behind it, as the Office
+//! Under the group Display it holds "Show Shapes window ScreenTips" (saved with the settings).
+//! **OK sends one `window.developer`** when the Developer box was changed, one `window.selectPartially` and one `window.shapesTips` when their boxes
+//! were, and nothing when none was; Cancel and Escape send nothing. The dialog opens from the File view's Options (the File view closes behind it, as the Office
 //! apps' does) and from `window.options`.
 //!
 //! **The minimum distance between doubled connection points** is a box on the Advanced page, under Editing options: a length with a unit, in millimetres
 //! at first (3 mm, the owner's default), refused in words outside 0.254 mm to 50.8 mm (0.01 in to 2 in); OK sends one `window.connectionMinGap` when it was changed, and a distance that is refused keeps the dialog open.
+//! **The distance is saved** with the person's settings (`InterfacePrefs::connection_min_gap`), so the next window starts with it.
 //!
 //! **The window setting is not saved** (a tab shown is the window's, as the View tab's toggles are: `state.rs`); a new window starts with the tab off. The
 //! captions are ours, from the words of no source read gives the dialog's own. **Ours:** the dialog's layout, and that the other tabs are listed
@@ -71,6 +73,9 @@ pub struct OptionsDialog {
     /// Whether "Select shapes partially within area" was on when the dialog opened, and what its box shows now.
     partial_start: bool,
     partial: bool,
+    /// Whether "Show Shapes window ScreenTips" was on when the dialog opened, and what its box shows now.
+    tips_start: bool,
+    tips: bool,
     /// The minimum distance between doubled connection points as the box showed it when the dialog opened, and as it shows now (a length with a unit, millimetres at first).
     min_gap_start: String,
     min_gap: String,
@@ -106,6 +111,11 @@ impl DiacraftApp {
         self.ui.options_dialog.as_ref().map(|d| d.min_gap.clone())
     }
 
+    /// What the dialog's box "Show Shapes window ScreenTips" shows now (`None`: the dialog is closed). For tests and agents.
+    pub fn options_dialog_shows_tips(&self) -> Option<bool> {
+        self.ui.options_dialog.as_ref().map(|d| d.tips)
+    }
+
     /// The words OK was refused with, if it was (`None`: it was not, or the dialog is closed). For tests and agents.
     pub fn options_dialog_error(&self) -> Option<&str> {
         self.ui.options_dialog.as_ref().and_then(|d| d.error.as_deref())
@@ -119,12 +129,15 @@ impl DiacraftApp {
             None => {
                 let (on, partial) = (self.ui.developer_tab, self.ui.select_partial);
                 let gap = length_text(self.connection_min_gap(), Unit::Millimetre);
+                let tips = self.shapes_tips();
                 self.ui.options_dialog = Some(OptionsDialog {
                     tab,
                     start: on,
                     developer: on,
                     partial_start: partial,
                     partial,
+                    tips_start: tips,
+                    tips,
                     min_gap_start: gap.clone(),
                     min_gap: gap,
                     error: None,
@@ -155,7 +168,13 @@ impl DiacraftApp {
             Some(Ok(inches)) => Some(inches),
             None => None,
         };
+        let tips = self.ui.options_dialog.as_ref().filter(|d| d.tips != d.tips_start).map(|d| d.tips);
         self.close_options_dialog();
+        if let Some(shown) = tips
+            && let Err(e) = self.execute("window.shapesTips", &json!({"shown": shown}))
+        {
+            self.set_notice(&e.to_string());
+        }
         if start != now
             && let Err(e) = self.execute("window.developer", &json!({"on": now}))
         {
@@ -314,7 +333,12 @@ fn advanced_page(ui: &mut Ui, t: &Tokens, dialog: &mut OptionsDialog, seen: &mut
     ui.add_space(6.0);
     min_gap_row(ui, t, dialog, seen);
     ui.add_space(8.0);
-    let words = "On, a net, Area Select and Lasso Select also select the shapes they touch, and not only the shapes wholly inside them. Doubling connection points (Ctrl+Alt+K) puts no point closer to another than the distance in the box, and leaves an edge with no room as it is. The choices are for this window only and are not saved. The rest of this page is not built yet.";
+    ui.label(RichText::new("Display").font(theme::font(size::LABEL)).color(t.text_dim));
+    if check_row(ui, t, "Show Shapes window ScreenTips", dialog.tips, true, "options.shapesTips".to_owned(), "", seen) {
+        dialog.tips = !dialog.tips;
+    }
+    ui.add_space(8.0);
+    let words = "On, a net, Area Select and Lasso Select also select the shapes they touch, and not only the shapes wholly inside them. Doubling connection points (Ctrl+Alt+K) puts no point closer to another than the distance in the box, and leaves an edge with no room as it is. The distance is kept with your settings. Select shapes partially within area is for this window only and is not saved. With Show Shapes window ScreenTips on, a shape in the Shapes window shows its name under the pointer; the choice is kept with your settings. The rest of this page is not built yet.";
     let said = ui.add(egui::Label::new(RichText::new(words).font(theme::font(size::LABEL)).color(t.text_dim)).wrap());
     seen.push(("options.note".to_owned(), said.rect, true));
 }

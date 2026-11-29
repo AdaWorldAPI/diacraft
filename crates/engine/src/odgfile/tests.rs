@@ -625,11 +625,11 @@ fn a_flattening_of_thousands_of_new_shapes_costs_steps_linear_in_the_shapes() {
     }
 }
 
-/// The time the flattening of 3,000 dropped rectangles in a drawing of 20,000 takes, the twin of the counted test above (`#[ignore]`: the 3,000 `shape.drop` commands that make the
-/// shapes take about a minute, and a time is for a person to read on a quiet machine): a fraction of the second the save's read of the file takes, and a few seconds bounds it.
+/// The time the flattening of 3,000 dropped rectangles in a drawing of 20,000 takes, the twin of the counted test above (`#[ignore]`: it runs 3,000 `shape.drop` commands to make the
+/// shapes, and a time is for a person to read on a quiet machine): a fraction of the second the save's read of the file takes, and a few seconds bounds it.
 /// `cargo test -p diacraft-engine --lib odgfile::tests::a_flattening_of_thousands_of_new_shapes_takes_seconds_at_most -- --ignored`.
 #[test]
-#[ignore = "timed: 3,000 shape.drop commands in a drawing of 20,000 shapes take about a minute"]
+#[ignore = "timed: 3,000 shape.drop commands in a drawing of 20,000 shapes, then the flattening"]
 fn a_flattening_of_thousands_of_new_shapes_takes_seconds_at_most() {
     let (mut s, dir) = opened(20_000);
     drop_rectangles(&mut s, 3_000);
@@ -638,26 +638,6 @@ fn a_flattening_of_thousands_of_new_shapes_takes_seconds_at_most() {
     assert_eq!(flat.flattened, 3_000);
     assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
     let _ = std::fs::remove_dir_all(dir);
-}
-
-/// **Why the 3,000 drops take a minute** (`#[ignore]`: timed): a drop reads the page's list once, for the containers it might fall into (`draw::container::arrive`: "a page with no container
-/// costs one read of its list", one step for each shape of the page), so the time of a drop follows the shapes already on the page, and 3,000 drops into a page of 20,000 are 3,000 walks
-/// of 20,000 to 23,000 shapes. On beast (2026-11-26), 200 drops cost about 1 ms each into a page of 2,000 shapes and about 17 ms each into one of 20,000.
-/// `cargo test -p diacraft-engine --lib odgfile::tests::a_drop_costs_a_read_of_the_pages_list -- --ignored --nocapture`.
-#[test]
-#[ignore = "timed: 200 drops into a page of 2,000 shapes and into one of 20,000"]
-fn a_drop_costs_a_read_of_the_pages_list_so_it_follows_the_shapes_on_the_page() {
-    let per_drop = |existing: usize| {
-        let (mut s, dir) = opened(existing);
-        let started = std::time::Instant::now();
-        drop_rectangles(&mut s, 200);
-        let took = started.elapsed() / 200;
-        let _ = std::fs::remove_dir_all(dir);
-        took
-    };
-    let (small, large) = (per_drop(2_000), per_drop(20_000));
-    eprintln!("a drop into a page of 2,000 shapes: {small:?}, into one of 20,000: {large:?}");
-    assert!(large > small * 3, "a drop follows the shapes on the page: {small:?} then {large:?}");
 }
 
 /// The session clones its state for every command, and the file it holds with it: what an `.odg` keeps beside the bytes (the index of 350,000 shapes, the shapes
@@ -1303,6 +1283,38 @@ fn the_copies_of_the_members_of_a_group_that_hold_a_chosen_colour_are_charged_to
     };
     assert_eq!(work.replaced, replaced);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn restating_a_member_charges_the_group_copy_once() {
+    use super::hold::Sizer;
+    use diacraft_testkit::build::{DocBuilder, MasterBuilder, PageBuilder, ShapeBuilder};
+
+    for members in [1, 2] {
+        let mut group = ShapeBuilder::new(10).group();
+        for id in 1..=members {
+            group = group.child(ShapeBuilder::new(id).master(7).cell("BeginX", "0"));
+        }
+        let master = MasterBuilder::new().shape(ShapeBuilder::new(1).cell("EndArrow", "4"));
+        let mut doc = DocBuilder::new().master(7, master).page(1, PageBuilder::new().shape(group)).build();
+        let page = Arc::make_mut(doc.pages.get_mut(0).unwrap());
+        let group = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+        // A group with file data takes the model writer's restatement path.
+        group.ext.make_mut().odf.kept.raw = diacraft_doc::RawAttrs::from_pairs([("draw:id", "g")]);
+        let mut sizer = Sizer::default();
+        let leaves: u64 = group.children.iter().map(|child| 2 * sizer.shape(child)).sum();
+        let room = leaves + 8 * u64::from(members) + size_of::<Shape>() as u64;
+
+        let before = Flattened::default();
+        let err = flatten_model(&doc, &before, room - 1).expect_err("one byte short of the group and its members");
+        assert!(err.contains("more memory than a save may"), "{err}");
+        let copy = flatten_model(&doc, &before, room).unwrap().doc.unwrap();
+        let group = copy.pages.get(0).unwrap().shapes.get(0).unwrap();
+        for child in group.children.iter() {
+            assert_eq!(child.sheet.cell("EndArrow").unwrap().formula, diacraft_doc::FormulaSlot::Inherit);
+        }
+        assert!(flatten_model(&copy, &before, 0).unwrap().doc.is_none(), "members already restated need no group copy");
+    }
 }
 
 /// A shape whose only change is the colour of a run a person chose (an `RGB(r,g,b)` in a `Character` row, no colour of the shape's own) is copied with a constant

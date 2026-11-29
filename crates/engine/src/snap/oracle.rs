@@ -310,7 +310,7 @@ fn line_targets(work: &Work<'_>, items: &[&Item], axis: Axis) -> Vec<Found> {
     let anchors = anchors(&work.query.subject, axis);
     let (k, zoom) = (page.k, work.query.zoom);
     if settings.grid
-        && let Some(marks) = page.grid.grid(axis, k, zoom)
+        && let Some(marks) = page.grid.grid(axis, k, zoom, 1.0)
     {
         for (_, value) in &anchors {
             if let Some(line) = marks.nearest(*value) {

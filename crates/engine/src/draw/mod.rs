@@ -28,7 +28,7 @@
 //!   the target's connection point (`PAR(PNT(Sheet.<id>!Connections.X<n>,Sheet.<id>!Connections.Y<n>))`), so a recalculation moves the end.
 //! * [`route`]: the right-angle route, written as `Geometry` rows with values after each recalculation.
 //! * [`routable`]: the cells that make a connector one the VSDX application routes again, `ObjType` 2 and `GlueType` 2, which a connector made here holds and one of DiaCraft's that lacks
-//!   them is given when it is routed again or saved across to a VSDX type.
+//!   them is given when it is routed again, saved across to a VSDX type or saved with Save As from a VSDX file.
 //! * [`obstacle`]: which shapes a route goes round (placeable by `ObjType`, a group of members, hidden layers, guides) and the write that gluing a connector makes
 //!   [`behavior`]: the Behavior dialog's Placement tab as cells, `shape.behavior` and `shape.set_behavior`.
 //! * [`routing`]: the page's routing settings, the Layout and Routing tab's cells, and the new route a new page style asks of the connectors that follow
@@ -85,6 +85,7 @@ mod nested;
 mod obstacle;
 mod odg_glue;
 mod page_fit;
+pub(crate) mod page_index;
 mod page_setup;
 mod pages;
 pub mod paper;
@@ -152,6 +153,7 @@ pub use group::{Grouped, MAX_GROUP_DEPTH, MAX_UNGROUP_MEMBERS, Ungrouped, group_
 pub use hand::{ConnectorPath, HAND_EDITED, LegSubject, MAX_HAND_POINTS, connector_path, edit_leg, leg_subject, moved_route, reset_connectors};
 pub use jump_settings::{JumpChange, LineJumpSettings, line_jump_settings, set_line_jumps};
 pub use jumps::{MAX_JUMP_ROWS, MAX_PARTICIPANTS as MAX_JUMP_PARTICIPANTS};
+pub(crate) use label::Anchored as LabelAnchor;
 pub use line_ends::{set_end, set_length};
 pub use local::MAX_LOCALISED_WORK;
 pub(crate) use local::{below, charge_all, localise_geometry};
@@ -182,11 +184,11 @@ pub use select::{
     Choices, Kind as SelectKind, LayerInfo, LayerPick, MAX_SELECT_POINTS, MAX_SELECT_REGION_SHAPES, MAX_SELECT_TYPE_SHAPES, MAX_SELECT_WORK,
     MAX_SHAPE_POINTS, Picked, Role as SelectRole, TypeQuery, by_region, by_type, choices as select_choices,
 };
-pub(crate) use settle::EditRoutes;
 #[cfg(test)]
 pub(crate) use settle::SETTLES;
+pub(crate) use settle::{EditRoutes, route_imported};
 pub use settle::{MAX_ROUTED_PER_EDIT, settle, settle_forced, settle_pages};
-pub(crate) use settle::{route_recalculated, route_recalculated_on_within, route_recalculated_pages};
+pub(crate) use settle::{route_recalculated, route_recalculated_on_within, route_recalculated_pages, settle_part_names};
 pub use shapeops::{Args as ShapeOpsArgs, MAX_OFFSET as MAX_SHAPE_OPS_OFFSET, MIN_OFFSET as MIN_SHAPE_OPS_OFFSET};
 pub use shapeops::{MAX_OPERANDS as MAX_SHAPE_OPS_OPERANDS, MAX_PRODUCED as MAX_SHAPE_OPS_PRODUCED};
 pub use shapeops::{Made, Op, check as check_shape_ops, run as shape_ops, run_with as shape_ops_with};
@@ -202,8 +204,8 @@ pub use style::{
 pub(crate) use style::{path_style, style_of};
 pub use text_block::{BlockPlace, move_text_block, resize_text_block, rotate_text_block, text_block_in_frame, text_block_place};
 pub use text_box::{TextBoxInfo, add_text_box_above};
-pub use text_edit::{TextField, TextView, set_text, set_text_range, shown_text_view, text_view};
-pub(crate) use text_edit::{kept_text, replaced, shown_parts};
+pub use text_edit::{TextField, TextView, set_text, set_text_range, shown_parts_with, shown_text_view, text_view};
+pub(crate) use text_edit::{replaced, shown_parts};
 /// For the Kani harnesses of the crate (`crate::kani_proofs`).
 #[cfg(kani)]
 pub(crate) use {
@@ -265,6 +267,12 @@ pub(crate) fn require_page(doc: &Document, page: u32) -> Result<(), Problem> {
 pub(crate) fn require_shape(doc: &Document, page: u32, id: u32) -> Result<ShapeRef, Problem> {
     require_page(doc, page)?;
     doc.find_shape(Owner::Page(page), id).ok_or_else(|| Problem::bad(format!("page {page} has no shape {id}")))
+}
+
+/// [`require_shape`] asked of the session's index of the page ([`page_index`]), which reads the chunks an edit replaced and not the whole list: for the shape a command has just made.
+pub(crate) fn require_shape_indexed(doc: &Document, page: u32, id: u32) -> Result<ShapeRef, Problem> {
+    require_page(doc, page)?;
+    page_index::find_shape(doc, page, id).ok_or_else(|| Problem::bad(format!("page {page} has no shape {id}")))
 }
 
 /// The shape with this `ID` on a page, or why there is none: for the commands that ask the engine about a shape before they edit it.

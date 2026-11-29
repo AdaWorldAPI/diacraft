@@ -192,3 +192,16 @@ fn the_page_gives_the_window_its_settings() {
     assert!(app.prefs().is_some());
     assert!(app.notice().is_some_and(|n| n.contains("not valid TOML")), "{:?}", app.notice());
 }
+
+/// The minimum distance between doubled connection points is saved in the browser's storage, and the next page reads it.
+#[test]
+fn the_page_keeps_the_minimum_distance_of_doubled_points() {
+    let map = Map::default();
+    let mut app = with_prefs_in_browser(new_app(), Arc::new(StorageHost::new(map.clone())));
+    app.execute("window.connectionMinGap", &serde_json::json!({"inches": 0.25})).unwrap();
+    app.prefs_mut().unwrap().flush().unwrap();
+    let text = map.value(CONFIG_KEY).expect("the settings are in the storage");
+    assert!(text.contains("connection_min_gap = 0.25"), "{text}");
+    let again = with_prefs_in_browser(new_app(), Arc::new(StorageHost::new(map.clone())));
+    assert_eq!(again.window_state()["connectionMinGap"].as_f64(), Some(0.25));
+}

@@ -78,7 +78,11 @@ impl<T> SharedVec<T> {
 
     /// The element at `at`, or `None` past the end.
     pub fn get(&self, at: usize) -> Option<&T> {
-        self.chunks().get(at / CHUNK)?.get(at % CHUNK)
+        let found = self.chunks().get(at / CHUNK)?.get(at % CHUNK);
+        if found.is_some() {
+            crate::work::list_read();
+        }
+        found
     }
 
     /// The list of chunks that a clone of this list shares, behind its one pointer (`None` for an empty list): what a count of the memory several documents hold
@@ -142,6 +146,7 @@ impl<T: Clone> SharedVec<T> {
         if at >= self.len {
             return None;
         }
+        crate::work::list_read();
         let chunk = self.chunks_mut().get_mut(at / CHUNK)?;
         Arc::make_mut(chunk).get_mut(at % CHUNK)
     }

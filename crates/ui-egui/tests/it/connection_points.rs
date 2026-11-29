@@ -5,13 +5,20 @@
 //!
 //! The rules are in and the design "Doubling and halving connection points" §10.
 
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use diacraft_engine::prefs::{Location, OpenOptions};
+use diacraft_ui_egui::prefs_host::{LocaleSource, MemoryHost, Profile, WindowPrefs};
 use diacraft_ui_egui::work;
+use eframe::App;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
-use crate::editing::{at, edit_window, frame_of, key, shape_ids, type_text};
-use crate::support::{Rest, Window, click, move_to, press, run_command};
+use crate::editing::{at, edit_window, edit_window_with, frame_of, key, shape_ids, type_text};
+use crate::support::{Rest, TempDir, Window, click, move_to, press, run_command};
 
 /// Ctrl+Alt and Ctrl+Alt+Shift, as egui reports them on Windows and Linux.
 const CTRL_ALT: Modifiers = Modifiers { alt: true, ctrl: true, shift: false, mac_cmd: false, command: true };
@@ -648,6 +655,104 @@ fn the_options_row_sets_the_minimum_and_refuses_what_is_out_of_range() {
     press(&mut w, "options.cancel");
     assert!((w.state().window_state()["connectionMinGap"].as_f64().unwrap() - 4.0 / 25.4).abs() < 1e-9);
     assert_eq!(w.state().ui_panics(), 0);
+}
+
+// ---- the minimum distance is a setting -------------------------------------------------------------------------------------
+
+/// The distance the window holds, in paper inches, as its state says it.
+fn held(w: &Window) -> f64 {
+    w.state().window_state()["connectionMinGap"].as_f64().unwrap()
+}
+
+/// A profile whose settings are in the folder `dir`, saved with no quiet period. Nothing of the real settings is read or written.
+fn folder_profile(dir: &Path) -> Profile<WindowPrefs> {
+    let options = OpenOptions::new(Location::Dir(dir.to_path_buf())).locale(LocaleSource::Fixed(None)).debounce(Duration::ZERO);
+    let (profile, report) = Profile::<WindowPrefs>::open_with(options);
+    assert!(!report.has_problems(), "{report:?}");
+    profile
+}
+
+/// A profile whose settings are in a memory host, as the browser's storage is a host.
+fn host_profile(host: &Arc<MemoryHost>) -> Profile<WindowPrefs> {
+    Profile::<WindowPrefs>::open_host(host.clone(), LocaleSource::Fixed(None)).0
+}
+
+/// A window on the settings of `host`.
+fn window_on(host: &Arc<MemoryHost>) -> Window {
+    edit_window_with([1400.0, 900.0], |app| app.with_prefs(host_profile(host)))
+}
+
+/// Presses the doubling key three times on the top edge of a new Rectangle, and says how many points that edge then has: 7 under 3 mm, 15 under 1.5 mm.
+fn top_after_three_doublings(w: &mut Window) -> usize {
+    let id = drop_at(w, "rectangle", 5.0, 5.0);
+    select(w, &[id]);
+    let (x, y, width, height) = frame_of(w, id);
+    for _ in 0..3 {
+        point_at(w, x + 0.1 * width, y + height);
+        key(w, DOUBLE.0, DOUBLE.1);
+    }
+    let top = top_edge(w, id);
+    counts(w, id)[top]
+}
+
+/// The distance a window is given is in its settings file when it closes, a new window on that folder has it, and the next doubling there keeps it. Setting it is no edit of
+/// the drawing: no revision, no undo step, nothing to save.
+#[test]
+fn the_minimum_is_in_the_settings_file_and_the_next_window_doubles_under_it() {
+    let dir = TempDir::new("cp-min-gap");
+    let drawing = |w: &Window| (revision(w), w.state().session().history().map(|h| h.undo_len()), w.state().window_state()["dirty"].clone());
+    {
+        let mut w = edit_window_with([1400.0, 900.0], |app| app.with_prefs(folder_profile(dir.path())));
+        assert!((held(&w) - 3.0 / 25.4).abs() < 1e-12, "3 mm for settings that have no distance");
+        let before = drawing(&w);
+        run_command(&mut w, "window.connectionMinGap", json!({"inches": 1.5 / 25.4}));
+        assert_eq!(drawing(&w), before, "a setting of the window is no step of the drawing");
+        run_command(&mut w, "file.new", json!({}));
+        assert!((held(&w) - 1.5 / 25.4).abs() < 1e-12, "a new drawing keeps the window's setting");
+        w.state_mut().on_exit();
+    }
+    let text = std::fs::read_to_string(dir.file("config.toml")).unwrap();
+    assert!(text.contains("connection_min_gap = 0.059"), "{text}");
+    let mut w = edit_window_with([1400.0, 900.0], |app| app.with_prefs(folder_profile(dir.path())));
+    assert!((held(&w) - 1.5 / 25.4).abs() < 1e-12, "{}", held(&w));
+    run_command(&mut w, "window.options", json!({"tab": "Advanced"}));
+    assert_eq!(w.state().options_dialog_min_gap_text().as_deref(), Some("1.5 mm"));
+    press(&mut w, "options.cancel");
+    assert_eq!(top_after_three_doublings(&mut w), 15, "the doubling keeps the distance read from the file");
+    run_command(&mut w, "edit.undo", json!({}));
+    assert!((held(&w) - 1.5 / 25.4).abs() < 1e-12, "an undo takes back the doubling and not the setting");
+}
+
+/// Over a host (the browser's storage) OK in Options saves the distance with no close of the window, a second window reads it, and nothing writes again: not frames, not an
+/// OK with the box as it was, not the same distance set once more.
+#[test]
+fn the_options_row_saves_the_minimum_once_and_a_second_window_reads_it() {
+    let host = Arc::new(MemoryHost::default());
+    let mut w = window_on(&host);
+    assert_eq!(host.config_text(), None, "a window that nobody changed writes nothing");
+    run_command(&mut w, "window.options", json!({"tab": "Advanced"}));
+    hit(&mut w, "options.min_gap");
+    key(&mut w, Key::A, Modifiers::COMMAND);
+    type_text(&mut w, "1.5 mm");
+    press(&mut w, "options.ok");
+    let text = host.config_text().expect("saved while the window runs");
+    assert!(text.contains("connection_min_gap = 0.059"), "{text}");
+
+    let mut second = window_on(&host);
+    assert!((held(&second) - 1.5 / 25.4).abs() < 1e-12, "{}", held(&second));
+    assert_eq!(top_after_three_doublings(&mut second), 15);
+
+    // A mark another program left in the storage is all there is while nothing writes.
+    host.set_config("# mark\n");
+    for _ in 0..30 {
+        w.step();
+    }
+    run_command(&mut w, "window.options", json!({"tab": "Advanced"}));
+    let _ = w.get_by_label_contains("The distance is kept with your settings");
+    press(&mut w, "options.ok");
+    let same = held(&w);
+    run_command(&mut w, "window.connectionMinGap", json!({"inches": same}));
+    assert_eq!(host.config_text().as_deref(), Some("# mark\n"), "nothing was written again");
 }
 
 // ---- the window command ---------------------------------------------------------------------------------------------------------------------

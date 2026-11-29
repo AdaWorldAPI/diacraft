@@ -39,6 +39,7 @@ use super::texts::StyleTexts;
 use super::units::{self, LenUnit, Length};
 use crate::error::{LimitKind, OdgError};
 use crate::ext::docfile::Binding;
+use crate::ext::member_positions::{AXES, Positions};
 use crate::index::{PageShapes, PageSource};
 use crate::package::{Package, percent_decode};
 
@@ -337,10 +338,11 @@ fn put_object_marker(sheet: &mut Sheet, label: &str) {
     put_marker_row(sheet, "ODFObject", label);
 }
 
-/// The `User` row `name` with `label` as its `Value`, in the shape's `User` section when it has one.
+/// The `User` row `name` with `label` as its `Value`, in the shape's `User` section when it has one. The value is a text and says `STR`, the unit a text carries
+/// (`string_unit.rs`), so that a program that reads the `U` of a value takes this one for a text and not for a number it cannot read.
 fn put_marker_row(sheet: &mut Sheet, name: &str, label: &str) {
     let mut row = Row { name: Some(Arc::from(name)), ..Row::default() };
-    row.cells.insert(CellName::new("Value"), cells::text(label));
+    row.cells.insert(CellName::new("Value"), cells::text(label).with_unit("STR"));
     let row = Arc::new(row);
     match sheet.sections.iter_mut().find(|s| s.name.as_str() == "User" && s.ix.is_none()) {
         Some(section) => Arc::make_mut(section).rows.push(row),
@@ -698,12 +700,40 @@ pub(crate) struct Built {
     pub bounds: Bounds,
     /// The shape's own style carried tier 2, which was put over what the markup gave.
     pub tier2: bool,
+    positions: Option<Box<MemberPositions>>,
     /// The keys of the tier-2 items that were stale (their native outputs changed) and were left out (tier 3).
     pub stale: Vec<crate::ext::fingerprint::Key>,
     /// The `Master` and `MasterShape` of the link that was left out as stale.
     pub stale_link: Option<crate::index::MasterLink>,
     /// The native outputs of the shape's markup that its tier-2 items rest on, as the file has them: what the writer stamps a missing fingerprint from.
     pub natives: Option<crate::ext::tier3::Natives>,
+}
+
+impl Built {
+    fn index_stale(&mut self, index: &mut PageShapes) {
+        if !self.stale.is_empty() {
+            index.note_stale(self.shape.id, std::mem::take(&mut self.stale), self.stale_link.take());
+        }
+    }
+}
+
+/// Positions of a member before its enclosing group box is known, together with the evidence carried by its style.
+struct MemberPositions {
+    page: Positions,
+    measured: bool,
+    written: Option<Positions>,
+    style_file: super::styles::File,
+    pins: [Option<diacraft_doc::FormulaSlot>; 2],
+}
+
+/// Native positions measured during the writer's read of its actual output. A style is identified in its source part.
+pub(crate) struct MemberOutput {
+    pub source: PageSource,
+    pub ordinal: u32,
+    pub styles_part: bool,
+    pub style: Arc<str>,
+    pub actual: Positions,
+    pub written: Option<Positions>,
 }
 
 /// What reading one page's shapes keeps as it goes: the numbering, the ids connectors name, the index, and the `Connect` rows.
@@ -717,6 +747,7 @@ pub(crate) struct Scope<'a, 't> {
     glued: Vec<diacraft_doc::Connect>,
     /// How deep in groups the shapes being read are.
     depth: usize,
+    group_ordinal: Option<u32>,
 }
 
 /// What a `Connect` row costs the item cap: its place in the page's list and its two small names, by the law of the memory tests ([`super::cost::CONNECT`]; it was four items, about 190 bytes).
@@ -757,7 +788,8 @@ pub(crate) fn read_page<'t>(
             }
         }
     }
-    let mut sc = Scope { numbers: &pass.numbers, ids, index: PageShapes::new(source), connects: Vec::new(), glued: Vec::new(), depth: 0 };
+    let mut sc =
+        Scope { numbers: &pass.numbers, ids, index: PageShapes::new(source), connects: Vec::new(), glued: Vec::new(), depth: 0, group_ordinal: None };
     let Level { mut shapes, passthrough } = read_level(r, names, cx, page, pcx, &mut sc, true)?;
     // The glue DiaCraft's data carries is a `Connect` row of the page when the shape it names is on the page, and none when it is not (a shape of the file the data was made for is gone, or
     // the data was written by hand): one look in a set of the page's modelled `ID`s for the page, made when there is any glue.
@@ -825,7 +857,7 @@ fn read_level<'t>(
                     modelled: false,
                     bound: Binding::No,
                 });
-                match read_shape(r, names, cx, child, kind, pcx, sc, (id, copy, bound))? {
+                match read_shape(r, names, cx, child, kind, pcx, sc, (ordinal, id, copy, bound))? {
                     Some(mut built) => {
                         sc.index.note(ordinal, id, true);
                         if copy {
@@ -834,8 +866,8 @@ fn read_level<'t>(
                         if built.tier2 {
                             sc.index.note_tier2(id);
                         }
-                        if !built.stale.is_empty() {
-                            sc.index.note_stale(id, std::mem::take(&mut built.stale), built.stale_link.take());
+                        if is_page {
+                            built.index_stale(&mut sc.index);
                         }
                         if let Some(natives) = built.natives.take() {
                             sc.index.note_natives(id, natives);
@@ -1468,9 +1500,9 @@ fn read_shape<'t>(
     kind: Kindof,
     pcx: &mut PageCx,
     sc: &mut Scope<'_, 't>,
-    numbered: (u32, bool, Binding),
+    numbered: (u32, u32, bool, Binding),
 ) -> Result<Option<Built>, OdgError> {
-    let (id, copy, bound) = numbered;
+    let (ordinal, id, copy, bound) = numbered;
     let shows = match kind {
         Kindof::Kept(word) => {
             r.keep(word);
@@ -1556,12 +1588,14 @@ fn read_shape<'t>(
             return Err(OdgError::TooComplex { what: "groups nested", max: MOST_GROUP_DEPTH as u64 });
         }
         sc.depth += 1;
+        let parent = sc.group_ordinal.replace(ordinal);
         let level = read_level(r, names, cx, el, pcx, sc, false);
+        sc.group_ordinal = parent;
         sc.depth -= 1;
         let Level { shapes, passthrough } = level?;
         odf_kept.kept = passthrough;
         members = shapes;
-        let framed = group_frame(r, &mut sheet, &mut members)?;
+        let framed = group_frame(r, &mut sheet, &mut members, &mut sc.index, ordinal)?;
         (w, h, bounds) = framed;
         shape.kind = ShapeType::Group;
     }
@@ -1679,6 +1713,7 @@ fn read_shape<'t>(
     // Tier 2: what the shape's own automatic style carries over what its native markup gave. A copy is read without it
     // A group's own style carries none.
     let mut carries_tier2 = false;
+    let mut positions = None;
     put_group_entry(r, pcx, (kind, bound), &mut shape, &mut sheet, &members)?;
     let (mut stale, mut stale_link, mut natives) = (Vec::new(), None, None);
     // The outline DiaCraft's data carried: the cells' outline is then not the element's, and no value of the element's outline is held beside them.
@@ -1687,13 +1722,14 @@ fn read_shape<'t>(
         let set = cx.set;
         if let Some(dia) = graphic.and_then(|g| set.get(g)).filter(|s| !s.common && !s.dia.tier2.is_empty()) {
             let mut tier2 = crate::ext::payload::decode(r, &dia.dia.tier2)?;
+            positions = member_positions(r, sc, dia, &tier2, (id, ordinal), bounds, line)?;
+            // A member's carried place is measured as the markup's is, before what tier 3 judges of it.
+            keep_markup_places(sc.depth > 0, &sheet, &mut tier2.cells);
             // Tier 3: an item whose native outputs changed since DiaCraft wrote it (LibreOffice edited the path, the text, the name or a line end) is left out, and what
             // the markup says stands.
             (stale, stale_link, natives) = judge_tier2(r, names, el, kind, (&shape, &sheet, &style.local.other_ends), &mut tier2)?;
             geometry_carried = carries_geometry(&tier2);
-            // **A text DiaCraft's data carries is the model's, not the markup's**: what the paragraphs of the markup named (their styles, lists, elements) was stamped
-            // by rows the data now replaces, so it holds nothing the model's text rests on, and a writer that finds the model's paragraphs named by it would match the wrong rows.
-            forget_markup_text(&tier2, &mut text_paragraphs);
+            keep_field_markup(r, set, &sheet, shape.text.as_deref(), tier2.text.as_mut(), &mut text_paragraphs)?;
             // The glue points the markup gave, whose rows a carried `Connection` section replaces: a row of it that is still what its element gives has the element held again.
             let glue = if tier2.sections.iter().any(|s| s.name.as_str() == "Connection") { connectors::markup_glue_rows(&sheet) } else { Vec::new() };
             // The glue of a segment the file holds as a polyline: a `Connect` row of the page for each end (the element has none), kept for the page to take once it is numbered.
@@ -1731,7 +1767,7 @@ fn read_shape<'t>(
     held::shape_data(r, names, cx.set, cx.shared, &mut shape, &sheet, facts)?;
     shape.sheet = Arc::new(sheet);
     shape.children = diacraft_doc::SharedVec::from_vec(members.into_iter().map(|b| Arc::new(b.shape)).collect());
-    Ok(Some(Built { shape, z, bounds, tier2: carries_tier2, stale, stale_link, natives }))
+    Ok(Some(Built { shape, z, bounds, tier2: carries_tier2, positions, stale, stale_link, natives }))
 }
 
 /// Whether a frame shows a text box.
@@ -1739,16 +1775,32 @@ fn shows_text(shows: Option<&FrameShows<'_>>) -> bool {
     matches!(shows, Some(FrameShows::Text(_)))
 }
 
-/// Whether tier 2 carries a `Geometry` section: the cells' outline is then not the element's.
+/// Whether tier 2 carries a `Geometry` section, or takes one away: the cells' outline is then not the element's. A guide's takes away the section the
+/// placeholder outline of its element makes (the element was held as the guide's own, a VSDX file carried it, and the next `.odg` wrote it for the outline
+/// and gave the guide a rectangle, with DiaCraft's data of the shape judged stale against it).
 fn carries_geometry(tier2: &crate::ext::payload::Tier2) -> bool {
     tier2.sections.iter().any(|s| s.name.as_str() == "Geometry")
+        || tier2.gone.iter().any(|g| matches!(g, crate::ext::names::Gone::Section(key) if key.name.as_str() == "Geometry"))
 }
 
-/// What the paragraphs of the markup named is left out when DiaCraft's data carries the text: see the call.
-fn forget_markup_text(tier2: &crate::ext::payload::Tier2, paragraphs: &mut Vec<text::ParaOdf>) {
-    if tier2.text.is_some() {
-        paragraphs.clear();
+/// Extra field cells can require carrying the same text and markers the markup supplies. Keep their paragraph and run markup with the stamps of the rows that produced it.
+fn keep_field_markup(
+    r: &mut Reader,
+    set: &StyleSet,
+    sheet: &Sheet,
+    markup: Option<&diacraft_doc::Text>,
+    carried: Option<&mut diacraft_doc::Text>,
+    paragraphs: &mut Vec<text::ParaOdf>,
+) -> Result<(), OdgError> {
+    let Some(carried) = carried else { return Ok(()) };
+    // These runs belong to the standard text. Never stamp them against the replacement rows or attach them to different text.
+    let native = std::mem::take(paragraphs);
+    if markup.is_some_and(|read| read.parts == carried.parts)
+        && let Some(odf) = held::text_odf(r, set, sheet, &native)?
+    {
+        carried.ext.make_mut().odf = odf;
     }
+    Ok(())
 }
 
 /// The natives of a shape with the fingerprint of its own `draw:name` among them, as the file has it: a save that gives a shape a name (a tier-2 item the file did not
@@ -1869,13 +1921,27 @@ fn put_group_entry(
 
 /// A group's frame: the smallest upright box holding every member's box. The members, read in page coordinates, are put in the
 /// group's frame by taking the box's bottom-left corner off their pins and ends; the group gets the frame cells, no angle, no flip.
-fn group_frame(r: &mut Reader, sheet: &mut Sheet, members: &mut [Built]) -> Result<(f64, f64, Bounds), OdgError> {
+fn group_frame(
+    r: &mut Reader,
+    sheet: &mut Sheet,
+    members: &mut [Built],
+    index: &mut PageShapes,
+    ordinal: u32,
+) -> Result<(f64, f64, Bounds), OdgError> {
     let bounds = members.iter().map(|m| m.bounds).reduce(Bounds::union).unwrap_or(Bounds { x0: 0.0, x1: 0.0, y0: 0.0, y1: 0.0 });
     let (w, h) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
     let unit = members.first().map(|m| units_of(&m.shape.sheet));
     let (wu, hu) = unit.map_or((None, None), |u| (u.width, u.height));
     for m in members.iter_mut() {
         translate(&mut m.shape, -bounds.x0, -bounds.y0);
+        if let Some(positions) = m.positions.take() {
+            if positions.written.is_some() && !index.marked_groups.contains(&ordinal) {
+                r.take_items(1)?;
+                index.marked_groups.insert(ordinal);
+            }
+            finish_member(r, m, &positions, bounds, index)?;
+        }
+        m.index_stale(index);
     }
     put(r, sheet, "Width", cells::length(w, wu))?;
     put(r, sheet, "Height", cells::length(h, hu))?;
@@ -1886,6 +1952,102 @@ fn group_frame(r: &mut Reader, sheet: &mut Sheet, members: &mut [Built]) -> Resu
     put(r, sheet, "PinX", cells::length((bounds.x0 + bounds.x1) / 2.0, wu))?;
     put(r, sheet, "PinY", cells::length((bounds.y0 + bounds.y1) / 2.0, hu))?;
     Ok((w, h, bounds))
+}
+
+/// Capture native bounds and ends before the carried cells are applied. A segment drawn as an outline has no native end coordinates.
+fn member_positions(
+    r: &mut Reader,
+    sc: &Scope<'_, '_>,
+    style: &super::styles::OdfStyle,
+    tier2: &crate::ext::payload::Tier2,
+    (id, ordinal): (u32, u32),
+    bounds: Bounds,
+    line: Option<connectors::Line>,
+) -> Result<Option<Box<MemberPositions>>, OdgError> {
+    if sc.depth == 0 || style.dia.id != Some(id) || (line.is_none() && crate::ext::tier3::carries_segment(tier2)) {
+        return Ok(None);
+    }
+    let written = tier2.member_positions.as_deref().and_then(Positions::parse);
+    let room_on_style = tier2.member_positions.is_some() || style.dia.tier2.len() < crate::ext::payload::MOST_ATTRIBUTES;
+    let measured = room_on_style
+        && r.member_outputs.as_ref().is_some_and(|(wanted, _)| {
+            wanted.contains(&(sc.index.source, ordinal)) || sc.group_ordinal.is_some_and(|g| wanted.contains(&(sc.index.source, g)))
+        });
+    if written.is_none() && !measured {
+        return Ok(None);
+    }
+    r.take_items(AXES.len())?;
+    let centre = (bounds.x0 * 0.5 + bounds.x1 * 0.5, bounds.y0 * 0.5 + bounds.y1 * 0.5);
+    let page = Positions::native(centre, line.map(|l| [l.begin, l.end]), &tier2.cells);
+    if !page.any() {
+        return Ok(None);
+    }
+    r.take_model_bytes(super::cost::held(size_of::<MemberPositions>()))?;
+    let pins = ["PinX", "PinY"].map(|axis| (line.is_none() && written.is_some()).then(|| tier2.cells.get(axis).map(|c| c.formula.clone())).flatten());
+    Ok(Some(Box::new(MemberPositions { page, written, measured, style_file: style.file, pins })))
+}
+
+/// Judge the native outputs only after the immediate group's box is known. During a writer measurement, record those same outputs.
+fn finish_member(r: &mut Reader, m: &mut Built, positions: &MemberPositions, bounds: Bounds, index: &PageShapes) -> Result<(), OdgError> {
+    let actual = positions.page.in_group(bounds.x0, bounds.y0);
+    if let Some(written) = positions.written {
+        let mut dropped = 0;
+        for (i, ((axis, now), was)) in AXES.into_iter().zip(actual.0).zip(written.0).enumerate() {
+            let (Some(now), Some(was)) = (now, was) else { continue };
+            let Some(cell) = Arc::make_mut(&mut m.shape.sheet).cells.get_mut(axis) else { continue };
+            if let Some(Some(original)) = positions.pins.get(i) {
+                // Tier 3 can derive a new constant pin from a non-centred place. Its value belongs to the native frame.
+                cell.formula.clone_from(original);
+            }
+            if crate::ext::member_positions::moved(was, now) {
+                r.take_model_bytes(super::cost::slot(size_of::<crate::ext::fingerprint::Key>()) + super::cost::held(axis.len()))?;
+                cell.formula = diacraft_doc::FormulaSlot::Absent;
+                cell.error = None;
+                m.stale.push(crate::ext::fingerprint::Key::Cell(axis.to_owned()));
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            r.warn_counted("diacraft_stale", dropped, || {
+                "a group member's position changed in the drawing; its formula for that position was left out".to_owned()
+            });
+        }
+    }
+    if positions.measured
+        && let Some(style) = m.shape.ext.get().and_then(|e| e.odf.style_name.clone())
+        && let Some(ordinal) = index.ordinal(m.shape.id)
+    {
+        r.take_model_bytes(super::cost::slot(size_of::<MemberOutput>()))?;
+        if let Some((_, outputs)) = &mut r.member_outputs {
+            outputs.push(MemberOutput {
+                source: index.source,
+                ordinal,
+                styles_part: positions.style_file == super::styles::File::Styles,
+                style,
+                actual,
+                written: positions.written,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The cells of a member's place that the group round it measures from its own corner ([`translate`]).
+const PLACES: [&str; 6] = ["PinX", "PinY", "BeginX", "BeginY", "EndX", "EndY"];
+
+/// **A member's place is what the markup gives**: DiaCraft's data carries the formula of a member's pin (the frame its master gives it) with the value the model had, which is in
+/// the group's frame, and the group round the member measures what the markup gave on the page from its own corner ([`group_frame`]). So a carried cell of the place takes the value the markup
+/// gave it, and is measured with the rest: its formula and everything else it holds stay DiaCraft's. A shape of the page's top level (`member` false) keeps what is carried.
+fn keep_markup_places(member: bool, markup: &Sheet, carried: &mut diacraft_doc::Cells) {
+    if !member {
+        return;
+    }
+    for name in PLACES {
+        let Some(value) = markup.cells.get(name).and_then(|c| c.value.clone()) else { continue };
+        if let Some(cell) = carried.get_mut(name) {
+            cell.value = Some(value);
+        }
+    }
 }
 
 /// Moves a member by (`dx`, `dy`) inches: the cached values of its pin and ends, as they are measured from the frame of the group that

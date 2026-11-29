@@ -9,6 +9,7 @@
 //!
 //! * A shape's layers are read from its **own** `LayerMember` cell. A list that an instance would take from its master is not read, here or by the selections and the shape operations, which read through
 //!   this module's reader (no page shape in the files does), so such a shape is on no layer until it is assigned one, and an assignment writes a cell of its own, which stops the master's list.
+//!   A list that is a formula and no saved value is what the formula works out to in every reader ([`shape_layers_worked`]).
 //! * A layer's name is its text with the white space at both ends taken off; it is not empty, holds no control character, is at most [`MAX_NAME_CHARS`]
 //!   characters, and is **not another layer's of the page** (no table repeats one). It is not one of the five names the OpenDocument format reserves
 //!   (`layout`, `background`, `backgroundobjects`, `controls` and `measurelines`), which a drawing in that format reads as no layer: such a layer would be
@@ -40,8 +41,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use diacraft_doc::{
-    CellAddr, CellEdit, CellName, Document, EffectiveRow, FormulaSlot, MAX_SHAPE_DEPTH, MAX_SHAPES_PER_PAGE, Owner, Resolver, RowKey, SectionKey,
-    Shape, ShapeList, ShapeRef, SheetRef, Value,
+    Cell, CellAddr, CellEdit, CellName, Document, EffectiveRow, FormulaSlot, MAX_SHAPE_DEPTH, MAX_SHAPES_PER_PAGE, Owner, Resolver, RowKey,
+    SectionKey, Shape, ShapeList, ShapeRef, SheetRef, Value,
 };
 
 use super::worked::{Answer, RowView, Worked};
@@ -243,7 +244,8 @@ pub fn read_members(text: &str, budget: &mut MemberBudget) -> Result<Vec<u32>, P
     Ok(set.into_iter().collect())
 }
 
-/// The layers `shape` is on: its own `LayerMember` cell, whatever rows the page has, read as [`read_members`] reads it, **charged to `budget`** (the caller's walk).
+/// The layers `shape` is on by the **saved text** of its own `LayerMember` cell, whatever rows the page has, read as [`read_members`] reads it, **charged to `budget`**
+/// (the caller's walk). A reader of a drawing asks [`shape_layers_worked`], which works out a list that is a formula and no saved value.
 pub fn shape_layers_charged(shape: &Shape, budget: &mut MemberBudget) -> Result<Vec<u32>, Problem> {
     match shape.sheet.cell("LayerMember").and_then(|c| c.value.as_ref()) {
         Some(v) => read_members(v.text(), budget),
@@ -262,17 +264,49 @@ pub fn shape_layers_worked(
     budget: &mut MemberBudget,
 ) -> Result<Vec<u32>, Problem> {
     let Some(cell) = shape.sheet.cell("LayerMember") else { return Ok(Vec::new()) };
-    if cell.value.is_none() && matches!(cell.formula, FormulaSlot::Local(_)) {
-        return match worked.answer(&sheet(), &CellAddr::direct("LayerMember")) {
-            Some(Answer::Text(text)) => read_members(&text, budget),
-            Some(Answer::Number(n)) => read_members(&n.to_string(), budget),
-            _ => Ok(Vec::new()),
+    if is_unsaved(cell) {
+        return match worked_text(worked, &sheet()) {
+            Some(text) => read_members(&text, budget),
+            None => Ok(Vec::new()),
         };
     }
     shape_layers_charged(shape, budget)
 }
 
-/// [`shape_layers_charged`] for one shape on its own: a text over [`MAX_MEMBER_BYTES`] is read as on no layer.
+/// Whether a cell of a shape's own sheet holds a formula and no saved value: no style or master gives a `LayerMember` list.
+fn is_unsaved(cell: &Cell) -> bool {
+    cell.value.is_none() && matches!(cell.formula, FormulaSlot::Local(_))
+}
+
+/// The text of the list the `LayerMember` formula of the shape at `sheet` works out to: a text, or a number for a shape on one layer; `None` for a formula that gives neither.
+fn worked_text(worked: &Worked<'_>, sheet: &SheetRef) -> Option<Arc<str>> {
+    match worked.answer(sheet, &CellAddr::direct("LayerMember")) {
+        Some(Answer::Text(text)) => Some(text),
+        Some(Answer::Number(n)) => Some(n.to_string().into()),
+        _ => None,
+    }
+}
+
+/// The layers each of the shapes `ids` of page `page` is on, in the order of `ids`, a shape the page does not hold passed over: what Assign to Layer ticks its boxes from. Each
+/// list is read as [`shape_layers_worked`] reads it, on one budget for all requested shapes. One walk of the page finds the shapes.
+pub fn lists_of(doc: &Document, page: u32, ids: &[u32]) -> Result<Vec<Vec<u32>>, Problem> {
+    lists_of_with_budget(doc, page, ids, MemberBudget::default())
+}
+
+fn lists_of_with_budget(doc: &Document, page: u32, ids: &[u32], mut budget: MemberBudget) -> Result<Vec<Vec<u32>>, Problem> {
+    let wanted: HashSet<u32> = ids.iter().copied().collect();
+    let found = super::scan::scan(doc, page, &wanted)?.found;
+    let worked = Worked::new(doc);
+    ids.iter()
+        .filter_map(|id| {
+            let at = found.get(id)?;
+            let sheet = || SheetRef::Shape(at.clone());
+            Some(shape_layers_worked(&worked, sheet, doc.shape(at)?, &mut budget))
+        })
+        .collect()
+}
+
+/// [`shape_layers_charged`] for one shape on its own (the saved text): a text over [`MAX_MEMBER_BYTES`] is read as on no layer.
 pub fn shape_layers(shape: &Shape) -> Vec<u32> {
     shape_layers_charged(shape, &mut MemberBudget::default()).unwrap_or_default()
 }
@@ -433,7 +467,8 @@ pub fn first_locked(doc: &Document, page: u32, ids: &[u32]) -> Result<Option<(u3
 
 /// **For a walk**: the locked layers of each page a walk meets, read once for the page, and the shapes it meets judged each by its **own**
 /// `LayerMember`, every list read on one [`MemberBudget`] for the walk ([`MAX_PAGE_MEMBER_BYTES`], refused in words when spent). A page none of whose layers is
-/// locked, and a table of more than [`MAX_LAYERS`] rows (read as having no standing, as [`has_locked_layer`] reads it), cost the read of the table and no list.
+/// locked, and a table of more than [`MAX_LAYERS`] rows (read as having no standing, as [`has_locked_layer`] reads it), cost the read of the table and no list. A list that is a
+/// formula and no saved value is what the formula works out to ([`shape_layers_worked`]), by the one reader of the cells the walk gives each call.
 #[derive(Debug, Default)]
 pub struct Locks {
     /// The locked layers of each page met, by their `IX`.
@@ -442,15 +477,17 @@ pub struct Locks {
 }
 
 impl Locks {
-    /// The first locked layer that `shape`, a shape of page `page`, names in its own list; `None` when it names none.
-    pub fn of(&mut self, doc: &Document, page: u32, shape: &Shape) -> Result<Option<Layer>, Problem> {
+    /// The first locked layer that `shape`, a shape of page `page`, names in its own list; `None` when it names none. `worked` is the walk's reader of the document (one for
+    /// the walk, so that an evaluator is made once and not for each shape) and `sheet` the shape's address, made only for a list that is a formula and no saved value.
+    pub fn of(&mut self, worked: &Worked<'_>, page: u32, shape: &Shape, sheet: impl FnOnce() -> SheetRef) -> Result<Option<Layer>, Problem> {
+        let doc = worked.document();
         let locked = self.pages.entry(page).or_insert_with(|| {
             read_layers(doc, page).map(|layers| layers.into_iter().filter(|l| l.lock).map(|l| (l.ix, l)).collect()).unwrap_or_default()
         });
         if locked.is_empty() || shape.sheet.cell("LayerMember").is_none() {
             return Ok(None);
         }
-        Ok(shape_layers_charged(shape, &mut self.budget)?.iter().find_map(|ix| locked.get(ix)).cloned())
+        Ok(shape_layers_worked(worked, sheet, shape, &mut self.budget)?.iter().find_map(|ix| locked.get(ix)).cloned())
     }
 
     /// What reading the lists has cost so far.
@@ -474,12 +511,15 @@ pub fn locked_member(doc: &Document, page: u32, ids: &[u32]) -> Result<Option<(u
     let wanted: HashSet<u32> = ids.iter().copied().collect();
     let found = super::scan::scan(doc, page, &wanted)?.found;
     let mut locks = Locks::default();
+    let worked = Worked::new(doc);
     let mut seen = 0usize;
     for id in ids {
-        let Some(group) = found.get(&id).and_then(|at| doc.shape(at)) else { continue };
-        let mut stack: Vec<(&ShapeList, usize)> = vec![(&group.children, 1)];
-        while let Some((list, depth)) = stack.pop() {
-            for member in list.iter() {
+        let Some(at) = found.get(&id) else { continue };
+        let Some(group) = doc.shape(at) else { continue };
+        // Each list still to look at, with the path of the shape that holds it: a member's list that is a formula is worked out on the member's own address.
+        let mut stack: Vec<(&ShapeList, Vec<u32>, usize)> = vec![(&group.children, at.path.clone(), 1)];
+        while let Some((list, base, depth)) = stack.pop() {
+            for (step, member) in list.iter().enumerate() {
                 seen = seen.saturating_add(1);
                 if seen > MAX_SHAPES_PER_PAGE {
                     return Err(Problem::failed(format!("a page holds at most {MAX_SHAPES_PER_PAGE} shapes")));
@@ -487,11 +527,17 @@ pub fn locked_member(doc: &Document, page: u32, ids: &[u32]) -> Result<Option<(u
                 if member.del {
                     continue;
                 }
-                if let Some(layer) = locks.of(doc, page, member)? {
+                let path = || {
+                    let mut path = base.clone();
+                    path.push(u32::try_from(step).unwrap_or(u32::MAX));
+                    path
+                };
+                let sheet = || SheetRef::Shape(ShapeRef { owner: Owner::Page(page), path: path() });
+                if let Some(layer) = locks.of(&worked, page, member, sheet)? {
                     return Ok(Some((id, member.id, layer)));
                 }
                 if depth < MAX_SHAPE_DEPTH && !member.children.is_empty() {
-                    stack.push((&member.children, depth + 1));
+                    stack.push((&member.children, path(), depth + 1));
                 }
             }
         }
@@ -540,17 +586,18 @@ pub fn whole_group_words(group: u32, member: u32, layer: &Layer, what: &str) -> 
 }
 
 /// Refuses in words a command that would `what` (`moved`, `deleted`, `cut`) a shape on a locked layer because it goes with the shapes the
-/// command names: a member of a container, or a callout tied to a shape (`followers`, pairs of an `ID` and its shape, each judged by its own list). A shape on
-/// a locked layer is not moved or edited; the specifications say nothing of one that a container holds, so the command is refused, which loses nothing.
+/// command names: a member of a container, or a callout tied to a shape (`followers`, each its `ID`, where it is and its shape, each judged by its own list).
+/// A shape on a locked layer is not moved or edited; the specifications say nothing of one that a container holds, so the command is refused, which loses nothing.
 pub fn refuse_locked_followers<'a>(
     doc: &Document,
     page: u32,
-    followers: impl IntoIterator<Item = (u32, &'a Shape)>,
+    followers: impl IntoIterator<Item = (u32, ShapeRef, &'a Shape)>,
     what: &str,
 ) -> Result<(), Problem> {
     let mut locks = Locks::default();
-    for (id, shape) in followers {
-        if let Some(layer) = locks.of(doc, page, shape)? {
+    let worked = Worked::new(doc);
+    for (id, at, shape) in followers {
+        if let Some(layer) = locks.of(&worked, page, shape, || SheetRef::Shape(at))? {
             return Err(Problem::bad(follower_words(id, &layer, what)));
         }
     }
@@ -576,17 +623,21 @@ pub fn locked_words(id: u32, layer: &Layer) -> String {
     )
 }
 
-/// The layer that bars new glue to `shape`, a shape of page `page` (the Glue box says whether a connector may be glued to the layer's
+/// The layer that bars new glue to the shape at `at`, a shape of page `page` (the Glue box says whether a connector may be glued to the layer's
 /// shapes; a shape is glued to when any layer its own list names allows it, and a shape on no layer always is): the first layer its list names, when none of them allows glue,
 /// else `None`. Glue a file holds is kept as the file has it: this is asked only when an end is glued anew. A table of more than [`MAX_LAYERS`] rows bars nothing (the window
 /// reads it as having no standing, and the layer commands refuse it in words).
-pub fn glue_barred(doc: &Document, page: u32, shape: &Shape) -> Option<Layer> {
+pub fn glue_barred(worked: &Worked<'_>, page: u32, at: &ShapeRef) -> Option<Layer> {
+    let doc = worked.document();
     let table = read_layers(doc, page).ok()?;
     if table.iter().all(|l| l.glue) {
         return None;
     }
     let by_ix: HashMap<u32, &Layer> = table.iter().map(|l| (l.ix, l)).collect();
-    let rows: Vec<&Layer> = shape_layers(shape).iter().filter_map(|ix| by_ix.get(ix).copied()).collect();
+    let sheet = || SheetRef::Shape(at.clone());
+    // A text over the most a list may be is read as on no layer.
+    let list = shape_layers_worked(worked, sheet, doc.shape(at)?, &mut MemberBudget::default()).unwrap_or_default();
+    let rows: Vec<&Layer> = list.iter().filter_map(|ix| by_ix.get(ix).copied()).collect();
     if rows.iter().any(|l| l.glue) {
         return None;
     }
@@ -902,7 +953,8 @@ pub fn assign_layers(doc: &mut Document, page: u32, ids: &[u32], layers: &[u32],
                 Mode::Remove => held.difference(&wanted).copied().collect(),
             };
             let had_cell = shape.sheet.cell("LayerMember").is_some();
-            let unchanged = if had_cell { next == held && shape_text_is_canonical(shape, &next) } else { next.is_empty() && shape.master.is_none() };
+            let unchanged =
+                if had_cell { next == held && list_is_written(&worked, sheet, shape, &next) } else { next.is_empty() && shape.master.is_none() };
             if unchanged {
                 continue;
             }
@@ -918,9 +970,14 @@ pub fn assign_layers(doc: &mut Document, page: u32, ids: &[u32], layers: &[u32],
     Ok(Assigned { shapes: outer.len(), written })
 }
 
-/// Whether the shape's `LayerMember` text is what a list of `set` is written as.
-fn shape_text_is_canonical(shape: &Shape, set: &BTreeSet<u32>) -> bool {
-    shape.sheet.cell("LayerMember").and_then(|c| c.value.as_ref()).is_some_and(|v| v.text() == member_text(set))
+/// Whether the shape's `LayerMember` list is already what a list of `set` is written as: its saved text, or, for a formula with no saved value, the text it works out to, so
+/// that a command that changes nothing writes nothing and keeps the formula. A formula that gives no list is on no layer, as an empty `set` says.
+fn list_is_written(worked: &Worked<'_>, sheet: impl FnOnce() -> SheetRef, shape: &Shape, set: &BTreeSet<u32>) -> bool {
+    let Some(cell) = shape.sheet.cell("LayerMember") else { return false };
+    if is_unsaved(cell) {
+        return worked_text(worked, &sheet()).map_or(set.is_empty(), |text| *text == *member_text(set));
+    }
+    cell.value.as_ref().is_some_and(|v| v.text() == member_text(set))
 }
 
 /// A shape just added joins every active layer that is not locked. Nothing is written when there is none.
@@ -930,7 +987,7 @@ pub fn join_active(doc: &mut Document, page: u32, id: u32) -> Result<(), Problem
     if active.is_empty() {
         return Ok(());
     }
-    let at = super::require_shape(doc, page, id)?;
+    let at = super::require_shape_indexed(doc, page, id)?;
     if doc.shape(&at).is_some_and(|s| s.sheet.cell("LayerMember").is_some()) {
         return Ok(());
     }
@@ -1089,6 +1146,21 @@ mod tests {
 
     fn reset() {
         super::super::NODES_WALKED.with(|c| c.set(0));
+    }
+
+    #[test]
+    fn requested_layer_lists_share_the_byte_budget_in_assign_to_layer() {
+        use diacraft_testkit::build::{DocBuilder, PageBuilder, ShapeBuilder};
+
+        let page = PageBuilder::new()
+            .shape(ShapeBuilder::new(1).cell("LayerMember", "0;1"))
+            .shape(ShapeBuilder::new(2).set(CellAddr::direct("LayerMember"), Cell::with_formula("2-1", None)));
+        let doc = DocBuilder::new().page(1, page).build();
+        let remaining = |bytes| MemberBudget { read: MAX_PAGE_MEMBER_BYTES - bytes, ..MemberBudget::default() };
+        let ids = [2, 99, 1];
+        assert_eq!(lists_of_with_budget(&doc, 1, &ids, remaining(4)).unwrap(), [vec![1], vec![0, 1]]);
+        let refused = lists_of_with_budget(&doc, 1, &ids, remaining(3)).unwrap_err();
+        assert!(refused.message.contains("bytes of layer lists"), "{}", refused.message);
     }
 
     /// The work of a call is counted in the nodes of the page it walks, and each call walks the page a fixed number of times, whatever the layers say: a page of 3,000 shapes is

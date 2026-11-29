@@ -13,7 +13,7 @@ use crate::support::*;
 
 /// What a target was told, in order.
 #[derive(Clone, Debug)]
-enum Op {
+pub(crate) enum Op {
     Fill { bbox: kurbo::Rect, paint: Paint, even_odd: bool },
     Stroke { width: f64, paint: Paint },
     Clip,
@@ -23,16 +23,16 @@ enum Op {
 }
 
 /// A target that keeps what it is told: paper inches to hundredths of a unit, so the numbers read as the page does.
-struct Recorder {
+pub(crate) struct Recorder {
     to_px: Affine,
     size: (f64, f64),
-    ops: Vec<Op>,
+    pub(crate) ops: Vec<Op>,
     open: usize,
     text: Option<bool>,
 }
 
 impl Recorder {
-    fn new(w: f64, h: f64, text: Option<bool>) -> Recorder {
+    pub(crate) fn new(w: f64, h: f64, text: Option<bool>) -> Recorder {
         Recorder { to_px: Affine::new([100.0, 0.0, 0.0, -100.0, 0.0, h * 100.0]), size: (w * 100.0, h * 100.0), ops: Vec::new(), open: 0, text }
     }
 }
@@ -149,6 +149,36 @@ fn letters_go_to_a_target_that_wants_text_with_the_characters_they_stand_for_and
     assert!(!face.is_empty());
     // Only the paper was filled: the letters left no outline behind.
     assert_eq!(target.ops.iter().filter(|o| matches!(o, Op::Fill { .. })).count(), 1, "{:?}", target.ops);
+}
+
+/// As drawn, on the bundled Ubuntu Light at 12 pt with margins of 4 pt: `Order received` is 1.109833 inch and the space
+/// after it 0.038 (6,659 and 228 font units of 1,000 to the em, recorded by the text crate's wrap tests). A block whose room inside the margins
+/// is between the two draws `Order received` and then `and payment`, the lines `TEXTHEIGHT` and `TEXTWIDTH` count at that width; counting the
+/// space at the break drew `Order`, `received and` and `payment`.
+#[test]
+fn a_block_between_a_lines_width_and_its_width_with_the_trailing_space_draws_the_last_word_on_that_line() {
+    use diacraft_doc::RowKey;
+    let db = diacraft_fonts::FontDb::bundled();
+    let family = db.pick("Ubuntu Light", diacraft_fonts::FontStyle::default()).family().to_owned();
+    let m = 8.0 / 72.0;
+    let width = m + 6659.0 / 6000.0 + 228.0 / 6000.0 / 2.0;
+    let mut sb = rect(2, 0.5, 2.0, width, 1.0)
+        .cell("FillPattern", "0")
+        .cell("LinePattern", "0")
+        .cell("TxtWidth", &width.to_string())
+        .text("Order received and payment")
+        .row_cell("Character", None, RowKey::Ix(0), "Size", &(12.0 / 72.0).to_string())
+        .row_cell("Character", None, RowKey::Ix(0), "Font", &family)
+        .row_cell("Paragraph", None, RowKey::Ix(0), "HorzAlign", "0");
+    for margin in ["LeftMargin", "RightMargin", "TopMargin", "BottomMargin"] {
+        sb = sb.cell(margin, &(4.0 / 72.0).to_string());
+    }
+    let doc = one_page(vec![sb]);
+    let mut target = Recorder::new(4.0, 4.0, Some(true));
+    let skipped = Renderer::with_fonts(db).draw_onto(&doc, 1, &mut target);
+    assert!(skipped.iter().all(|s| s.kind != SkipKind::FaceStandIn), "the face is drawn by its own name: {skipped:?}");
+    let lines: Vec<&str> = target.ops.iter().filter_map(|o| if let Op::Text { text, .. } = o { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(lines, ["Order received", "and payment"]);
 }
 
 #[test]

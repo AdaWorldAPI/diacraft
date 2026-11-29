@@ -51,9 +51,10 @@ fn the_build_tools_assets_are_the_windows() {
             .iter()
             .find(|line| line.trim_start().starts_with(&format!("(\"{}\",", asset.key())))
             .unwrap_or_else(|| panic!("no row for {asset:?}"));
-        let megabytes = asset.limit() >> 20;
-        assert_eq!(asset.limit(), megabytes << 20, "a limit is whole mebibytes");
-        assert!(line.contains(&format!("{megabytes} << 20)")), "{asset:?}: `{line}` does not hold the limit {}", asset.limit());
+        let shift = if asset.limit() < (1 << 20) { 10 } else { 20 };
+        let units = asset.limit() >> shift;
+        assert_eq!(asset.limit(), units << shift);
+        assert!(line.contains(&format!("{units} << {shift})")), "{asset:?}: `{line}` has the wrong limit");
     }
 }
 

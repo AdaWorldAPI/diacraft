@@ -302,6 +302,18 @@ impl DiacraftApp {
         }
     }
 
+    /// A desktop Open can arrive without a click in this window. Leave the pane field as a click on File would,
+    /// so its value is sent to the current drawing before Open checks for unsaved changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_pane_edits_for_open(&mut self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| {
+            for edit in &self.ui.panes.fields.edits {
+                m.surrender_focus(edit.id);
+            }
+        });
+        self.flush_edits(ctx);
+    }
+
     /// Drops the edits that wait: a drawing replaced the open one, and a value typed for the old one is not for the new.
     pub(crate) fn forget_edits(&mut self) {
         self.ui.panes.fields.edits.clear();

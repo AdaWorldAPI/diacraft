@@ -624,6 +624,8 @@ impl DiacraftApp {
             .collapsible(false)
             .resizable(false)
             .default_pos(default)
+            // The window is first sized at its own width: sized wider, it would be moved left of where `reveal_selection` expects it.
+            .default_width(DIALOG_W)
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(DIALOG_W);

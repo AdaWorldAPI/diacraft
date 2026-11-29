@@ -47,6 +47,12 @@ The 256-pixel export was produced with ImageMagick 7.1.2-35 Q16-HDRI x86_64:
 magick assets/branding/diacraft-icon-master.png -filter Lanczos -resize 256x256 -strip PNG24:assets/branding/diacraft-icon-256.png
 ```
 
+## Document and installer artwork
+
+The native drawing icon uses the folded sheet with the octopus stamp (variant A). Drawings, stencils and templates in the VSDX family and OpenDocument drawings have separately lettered sheets for the four supported extensions with approved artwork. Each platform uses its own icon container. The existing application mark continues to identify the running program and its launcher.
+
+The installer banner uses the original DiaCraft application mark. The installer panel, disk image background and five window illustrations were generated for DiaCraft in November 2026. Inter Bold supplies the format lettering and Inter Medium the disk image caption. The lettering is rasterized. The window pictures fit a 4:3 slot and retain their alpha channel. The browser fetches a small indexed PNG when its illustrated surface is visible. Asset paths and credits are in [the attribution table](../ATTRIBUTION.md).
+
 ## Reference evidence
 
 Read on 2026-11-11 from local read-only clones of public sibling repositories:
@@ -105,6 +111,7 @@ The bundled-image test checks decoding, truncated input and incorrect dimensions
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-28 | minor | Added the document icons, installer artwork and window illustrations. |
 | 2026-11-24 | minor | The splash popup and About are 836 × 470 points on every screen, drawn from the cover above one pixel to the point where the window has it, and from the splash copy at one pixel to the point and in the web build until the cover has come |
 | 2026-11-24 | minor | APPID: the application id is `app.diacraft` (the desktop entry, the window's app id and the bundle id), and the page says that the registration of the earlier id is a different entry that is left alone |
 | 2026-11-23 | trivial | Sentences reworded so that each reads whole on its own; nothing they say changes |

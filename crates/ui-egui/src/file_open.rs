@@ -2,7 +2,7 @@
 //!
 //! **Nothing here waits on the UI thread.** The Open dialog runs on a thread of its own (`pick_and_open`), and the file is read on
 //! another (`open_path`): that thread makes a session of its own and runs `file.open` in it, which reads the file whole, checks it
-//! and builds the document. Only a finished session comes back, and the window then puts it in the place of the old one. So **a
+//! and builds the document. A finished session replaces the outgoing drawing only if it is still the version Open began with. So **a
 //! file that cannot be opened leaves the open document exactly as it was**, and a panic in reading is caught on that thread and is
 //! a message, not the end of the app. The window shows a plain progress state while the thread works.
 //!
@@ -14,9 +14,9 @@
 //! name and never the reader's own text. Warnings the reader gave go in the list of the status bar (`findings.rs`), not in a dialog.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use diacraft_engine::{EngineError, OpenProblem, Session, guard, shown};
@@ -52,6 +52,7 @@ struct Opened {
 enum Failure {
     Refused(EngineError),
     Panicked(String),
+    DrawingChanged,
     /// The path is not text a command can be given.
     NotText,
 }
@@ -69,6 +70,8 @@ pub(crate) enum OpenKind {
 /// A file being read on a thread.
 pub(crate) struct OpenJob {
     name: String,
+    /// The drawing Open was allowed to replace. Its history and contents can still be released while the file is being read.
+    outgoing: Weak<diacraft_engine::doc::Document>,
     /// The path being read: a host that keeps something for it lets go when the reading ends.
     path: PathBuf,
     /// When the reading began, by the window's clock.
@@ -110,12 +113,17 @@ pub(crate) struct Opening {
     pub(crate) picker: Option<FilePicker>,
     /// A file to open when the first frame is drawn (`diacraft FILE`).
     start: Option<PathBuf>,
+    /// The native window's pending document requests, including any received during startup.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) desktop: Option<crate::DocumentOpens>,
     /// The message of the last file that could not be opened, until it is dismissed.
     pub(crate) banner: Option<String>,
     /// What the reader said of the file that is open.
     pub(crate) reading: Vec<Finding>,
     /// How many reading threads are alive, the ones whose opening was cancelled included.
     readers: Arc<AtomicUsize>,
+    /// The card of an import over the drawing, and the folder its diagram came from (`open_note.rs`).
+    pub(crate) imports: crate::open_note::Imports,
 }
 
 impl Default for Opening {
@@ -126,9 +134,12 @@ impl Default for Opening {
             pick: None,
             picker: None,
             start: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            desktop: None,
             banner: None,
             reading: Vec::new(),
             readers: Arc::new(AtomicUsize::new(0)),
+            imports: crate::open_note::Imports::default(),
         }
     }
 }
@@ -166,7 +177,7 @@ pub fn refusal_text(name: &str, problem: OpenProblem) -> String {
         OpenProblem::Unreadable => format!("{name} could not be read from the disk."),
         OpenProblem::NotAPackage => {
             format!(
-                "{name} is not a drawing file DiaCraft can open. It opens .diacraft, .diacraft-stencil and .diacraft-template files, .vsdx, .vsdm, .vssx, .vssm, .vstx and .vstm files, and OpenDocument drawings and templates (.odg, .otg and .fodg)."
+                "{name} is not a drawing file DiaCraft can open. It opens .diacraft, .diacraft-stencil and .diacraft-template files, .vsdx, .vsdm, .vssx, .vssm, .vstx and .vstm files, OpenDocument drawings and templates (.odg, .otg and .fodg), and .drawio and .dio files."
             )
         }
         OpenProblem::TooBig => format!("{name} is too big to open safely: it holds more than DiaCraft will read."),
@@ -213,6 +224,9 @@ fn failure_text(name: &str, failure: &Failure, had_document: bool) -> String {
         }
         Failure::Refused(other) => format!("{name} could not be opened: {other}"),
         Failure::NotText => format!("{name} could not be opened: its name is not text DiaCraft can use."),
+        Failure::DrawingChanged => {
+            return format!("The drawing changed while {name} was opening. DiaCraft kept your current drawing. Choose the file again to open it.");
+        }
     };
     if had_document { format!("{what} The drawing that was open is still open.") } else { what }
 }
@@ -313,6 +327,7 @@ impl DiacraftApp {
         }
         // A label being typed is part of the drawing the person is leaving (M1).
         self.commit_pending_text();
+        let outgoing = self.session.document_version();
         let (tx, done) = channel();
         let wake = ctx.clone();
         let reader = self.opening.reader;
@@ -348,7 +363,7 @@ impl DiacraftApp {
             return Err(format!("{name} could not be opened: this build cannot read a file in the background."));
         }
         self.ui.backstage = None;
-        self.opening.job = Some(OpenJob { name, path: name_for_job, started: self.clock.now(), done, reply });
+        self.opening.job = Some(OpenJob { name, outgoing, path: name_for_job, started: self.clock.now(), done, reply });
         ctx.request_repaint();
         Ok(())
     }
@@ -409,11 +424,15 @@ impl DiacraftApp {
     fn finish_open(&mut self, job: OpenJob, outcome: Result<Opened, Failure>) {
         // Whatever the reading was, what the host kept of the file is not needed now: the engine has the bytes, or has refused them.
         self.release_file(&job.path);
+        let outcome = match outcome {
+            Ok(_) if !job.outgoing.ptr_eq(&self.session.document_version()) => Err(Failure::DrawingChanged),
+            other => other,
+        };
         match outcome {
             Ok(opened) => {
                 self.session = opened.session;
                 self.stencils_after_open();
-                self.began_opened_drawing(&opened.result);
+                self.began_opened_drawing(&opened.result, Some(&job.path));
                 // After the drawing's own notices are cleared: the stencils that did not open again are said beside the drawing that was read.
                 if !opened.stencil_notes.is_empty() {
                     self.set_drawing_notice(&crate::stencil_files::notes_message(&opened.stencil_notes));
@@ -439,8 +458,9 @@ impl DiacraftApp {
         }
     }
 
-    /// A file replaced the drawing: it shows its first page, fitted, with its View settings as the drawing holds them (`window_settings.rs`).
-    pub(crate) fn began_opened_drawing(&mut self, result: &Value) {
+    /// A file replaced the drawing: it shows its first page, fitted, with its View settings as the drawing holds them (`window_settings.rs`). `from` is the file, when
+    /// it is known: a draw.io diagram's card says what the open did (`open_note.rs`), and the Save dialog of the drawing made of it starts in the file's folder.
+    pub(crate) fn began_opened_drawing(&mut self, result: &Value, from: Option<&Path>) {
         self.drawing_replaced();
         // A template makes a new unnamed drawing, and is counted as one: whether it came by `file.open` of a template file or by `file.new` with a template
         // that is a file. A file that is not a template has the name of its file.
@@ -471,7 +491,12 @@ impl DiacraftApp {
             .map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
         let total = file.and_then(|f| f.get("warning_count")).and_then(Value::as_u64).unwrap_or(warnings.len() as u64);
+        // An import's `warning_count` adds up the counts of every class (forty shapes are forty), and its warnings are the sentences, one for each class: the list says how many
+        // sentences there are past the first twenty, not how many times something happened.
+        let total = crate::open_note::sentences_of(result).unwrap_or(total);
         self.opening.reading = findings::from_reading(&warnings, total);
+        // The card of an import, and its folder, or none for any other drawing.
+        self.set_import_note(result, from);
     }
 
     /// `engine.execute file.open` from the control channel: read on a thread, answered when the reading ends.
@@ -537,11 +562,13 @@ impl DiacraftApp {
                 self.cancel_open();
             }
         }
-        // The save note is drawn under the message when there is one, in the same place.
+        // The import card and the save note are drawn under the message when there is one, in the same place, the card first.
         let mut below = area.top() + 10.0;
         if let Some(message) = self.opening.banner.clone() {
             below = self.banner_overlay(&ctx, t, area, &message);
         }
+        let both = self.save_note().is_some();
+        below = self.import_note_overlay(&ctx, t, area, below, both);
         self.save_note_overlay(&ctx, t, area, below);
     }
 
@@ -619,6 +646,19 @@ mod tests {
             assert!(!text.contains('_') && !text.contains("::"), "{text}");
             assert!(text.ends_with('.'), "{text}");
         }
+    }
+
+    /// The words for a file that is no drawing list every type `file.open` opens, the diagram's two among them, by their extensions and with no name of the format (the
+    /// words of a refusal hold no product's name that the owner has not allowed: the label of the Open dialog is the one place).
+    #[test]
+    fn the_words_for_a_file_that_is_no_drawing_name_the_two_types_of_a_diagram() {
+        let said = refusal_text("notes.drawio", OpenProblem::NotAPackage);
+        assert!(said.starts_with("notes.drawio is not a drawing file DiaCraft can open."), "{said}");
+        for kind in [".diacraft", ".vsdx", ".vstm", ".odg", ".otg", ".fodg", ".drawio", ".dio"] {
+            assert!(said.contains(kind), "{kind} is not named: {said}");
+        }
+        assert!(!said.to_lowercase().contains("draw.io"), "{said}");
+        assert!(said.ends_with('.'), "{said}");
     }
 
     /// The engine reports a file of a newer version of the format, and one that needs a part it does not know, as `NotAPackage`, and says which in its own words. The window

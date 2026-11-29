@@ -281,7 +281,10 @@ impl<'p> Reader<'p> {
                 Unparsed::Xml(error.class())
             }
         })?;
-        let held = self.xml.note(&root);
+        let mut held = self.xml.note(&root);
+        if root.is("coreProperties") {
+            held = held.saturating_add(crate::props::title_scratch(&root));
+        }
         self.take_exact(held).map_err(|_| Unparsed::Memory)?;
         Ok((root, held))
     }
@@ -396,12 +399,18 @@ impl<'p> Reader<'p> {
         let mut typed = 0usize;
         let mut seen: Vec<&str> = Vec::new();
         let key = root.local();
-        let canonical: &[&str] = if key == "coreProperties" { &crate::props::CORE_ORDER } else { &crate::props::APP_ORDER };
+        let core = key == "coreProperties";
+        let title = if core { crate::props::core_title(root) } else { None };
+        let canonical: &[&str] = if core { &crate::props::CORE_ORDER } else { &crate::props::APP_ORDER };
         let mut rest = std::mem::take(&mut self.held.props_rest);
         let outcome = (|| {
-            for node in &root.children {
+            for (index, node) in root.children.iter().enumerate() {
                 match node {
-                    Node::El(child) if read.contains(&child.local()) && !seen.contains(&child.local()) => {
+                    Node::El(child)
+                        if read.contains(&child.local())
+                            && !seen.contains(&child.local())
+                            && (!child.is("title") || title.is_some_and(|(i, _)| i == index)) =>
+                    {
                         seen.push(child.local());
                         typed += 1;
                         self.hold_field(&mut rest, key, child)?;
@@ -409,6 +418,21 @@ impl<'p> Reader<'p> {
                     Node::El(child) => self.pass_element(&mut kept.kept, typed, child)?,
                     other => self.pass_other(&mut kept.kept, typed, other)?,
                 }
+            }
+            // Keep the title's spelling, including an unqualified legacy title. If the file
+            // binds cp to another vocabulary, its root name keeps that binding available to its children.
+            if core {
+                let mut names = Kept::default();
+                let title_name = title.map(|(_, el)| el.name.as_str());
+                let root_name = root.attr("xmlns:cp").filter(|uri| *uri != crate::props::NS_CORE).map(|_| root.name.as_str());
+                for (field, name, usual) in [("root", root_name, "cp:coreProperties"), ("title", title_name, "dc:title")] {
+                    if let Some(name) = name.filter(|name| *name != usual) {
+                        self.take_items(1)?;
+                        self.take_bytes(price::raw_attr_bytes(names.raw.len(), field.len(), name.len()))?;
+                        names.raw.push(field, name);
+                    }
+                }
+                self.push_rest(&mut rest, "coreProperties/-names", names)?;
             }
             // The fields in the order the file had them, when that is not the order a writer makes them in (`write/props.rs`): the kept nodes are placed by it.
             let wrote: Vec<&str> = canonical.iter().copied().filter(|name| seen.contains(name)).collect();

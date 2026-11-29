@@ -26,7 +26,7 @@ pub mod class {
     pub const ENTITY_REFUSED: &str = "drawio_entity_refused";
     /// XML that does not parse.
     pub const XML_MALFORMED: &str = "xml_malformed";
-    /// Memory ran out while a page was decoded: reported, not an abort.
+    /// Memory ran out while a page was decoded, or the model of the drawing would pass the budget of memory: reported, not an abort.
     pub const OUT_OF_MEMORY: &str = "out_of_memory";
 }
 
@@ -72,6 +72,15 @@ impl DrawioError {
     /// Past a cap on pages, cells, items or work.
     pub(crate) fn too_complex(what: impl fmt::Display) -> DrawioError {
         DrawioError::new(ErrorKind::TooBig, class::TOO_COMPLEX, what.to_string())
+    }
+
+    /// The model the file makes would hold more than the budget of memory a read is given (`Limits::max_model_bytes`).
+    pub(crate) fn too_much_memory(max: u64) -> DrawioError {
+        DrawioError::new(
+            ErrorKind::TooBig,
+            class::OUT_OF_MEMORY,
+            format!("The drawing in this file needs more memory than DiaCraft has for it (more than {} for its shapes).", size_words(max)),
+        )
     }
 
     /// Memory ran out.

@@ -9,49 +9,131 @@
 //! person copies and pastes with other programs (ours): a copy or a cut puts **the text of the shapes' labels** there, one shape to a line,
 //! members of a group after it, in the order of the selection, and every text field's own Copy and Paste use it too (the desktop app builds eframe with
 //! its `clipboard` feature). egui carries **text or an image, one of the two** (the last asked for wins), and an image would need the page drawn from the
-//! shapes alone. A copy of shapes with no text puts nothing there and leaves what another program put. **A paste of shapes is still the session's
+//! shapes alone. Labels use the text the shape shows, including its field results and text inherited from its master. An empty text of its own suppresses the master's.
+//! A copy of shapes with no text puts nothing there and leaves what another program put. **A paste of shapes is still the session's
 //! clipboard**: what another program copied is never pasted as a shape, and a paste in a text field takes the text from the system clipboard.
 //!
 //! **Cut sends the shapes selected and no more** (ours): a connector glued to a shape that is cut stays, its end a plain point
 //! Where the Delete key takes such connectors with the shapes.
 
-use diacraft_engine::doc::{Document, Owner, Shape};
+use diacraft_engine::doc::{Document, Owner, Resolver, TextPart};
+use diacraft_engine::draw::shown_parts_with;
 use diacraft_engine::{EngineError, Result};
 use serde_json::{Value, json};
 
 use crate::app::DiacraftApp;
-use crate::edit::shape_text;
 
 /// The most shapes whose labels go to the system clipboard, and the most characters: a selection of thousands is not a text.
 const MAX_LABEL_SHAPES: usize = 2_000;
 const MAX_LABEL_CHARS: usize = 100_000;
 
-/// The text of the labels of the shapes `ids` of `page` and, after each, of the shapes inside it: one non-empty label to a line.
-pub fn labels_of(doc: &Document, page: u32, ids: &[u32]) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut seen = 0_usize;
-    for id in ids {
-        let Some(at) = doc.find_shape(Owner::Page(page), *id) else { continue };
-        let Some(top) = doc.shape(&at) else { continue };
-        // Depth first, a shape and then its members in order; a stack that is bounded by what is looked at.
-        let mut stack: Vec<&Shape> = vec![top];
-        while let Some(shape) = stack.pop() {
-            seen += 1;
-            if seen > MAX_LABEL_SHAPES {
-                break;
-            }
-            let text = shape_text(shape);
-            if !text.trim().is_empty() {
-                lines.push(text.trim().to_owned());
-            }
-            stack.extend(shape.children.iter().rev().map(|child| &**child));
+/// The most characters and parts of text one copy reads. Shapes share the text of their master, so what they show is not bounded by what the file holds: 2,000
+/// instances of a master whose text is long and blank would read it through 2,000 times.
+const MAX_LABEL_READ: usize = 10 * MAX_LABEL_CHARS;
+
+/// The lines of the labels, one to a shape, as far as the bounds on what goes to the system clipboard and on what is read allow.
+struct Labels {
+    out: String,
+    /// The characters `out` still takes.
+    room: usize,
+    /// The characters and parts of text that may still be read.
+    reads: usize,
+}
+
+impl Labels {
+    fn new() -> Labels {
+        Labels { out: String::new(), room: MAX_LABEL_CHARS, reads: MAX_LABEL_READ }
+    }
+
+    /// Whether nothing more can go in, or be read.
+    fn full(&self) -> bool {
+        self.room == 0 || self.reads == 0
+    }
+
+    /// Spends one read; `false` when none is left.
+    fn read(&mut self) -> bool {
+        let Some(left) = self.reads.checked_sub(1) else { return false };
+        self.reads = left;
+        true
+    }
+
+    /// Puts `c` in if there is room for it.
+    fn put(&mut self, c: char) {
+        if let Some(left) = self.room.checked_sub(1) {
+            self.out.push(c);
+            self.room = left;
         }
     }
-    let mut out = lines.join("\n");
-    if out.chars().count() > MAX_LABEL_CHARS {
-        out = out.chars().take(MAX_LABEL_CHARS).collect();
+
+    /// Adds the label `parts` show on a line of its own: the characters and the results of the fields in order, with no blank at either end. Parts that show
+    /// nothing but blanks add nothing.
+    fn add(&mut self, parts: &[TextPart]) {
+        // The blanks since the last character that is not one: they go in only when another follows, so none ends a label.
+        let mut blanks: Vec<char> = Vec::new();
+        let mut begun = false;
+        for part in parts {
+            if !self.read() {
+                return;
+            }
+            let (TextPart::Chars(text) | TextPart::Fld { text, .. }) = part else { continue };
+            for c in text.chars() {
+                if self.room == 0 || !self.read() {
+                    return;
+                }
+                if c.is_whitespace() {
+                    // No more of them are kept than could go in.
+                    if begun && blanks.len() < self.room {
+                        blanks.push(c);
+                    }
+                    continue;
+                }
+                if !begun && !self.out.is_empty() {
+                    self.put('\n');
+                }
+                begun = true;
+                for blank in blanks.drain(..) {
+                    self.put(blank);
+                }
+                self.put(c);
+            }
+        }
     }
-    out
+}
+
+/// The text of the labels that the shapes `ids` of `page` show and, after each, of the shapes inside it: one non-empty label to a line. A shape shows its own
+/// text, and when it holds none its master's ([`shown_parts_with`]).
+pub fn labels_of(doc: &Document, page: u32, ids: &[u32]) -> String {
+    // One reader for the whole copy: it maps the pages, the masters and the shapes of each master once, however many shapes inherit their text.
+    let res = Resolver::new(doc);
+    let mut labels = Labels::new();
+    let mut seen = 0_usize;
+    'copy: for id in ids {
+        let Some(mut at) = doc.find_shape(Owner::Page(page), *id) else { continue };
+        let mut next = res.shape(&at);
+        // Depth first, a shape and then its members in order. `at` is the path to the shape being read, and `levels` holds the members not yet read of the selected
+        // shape and of each shape on the way down from it. The selected shape's own path is `top` places long.
+        let top = at.path.len();
+        let mut levels = Vec::new();
+        while let Some(shape) = next {
+            seen += 1;
+            if seen > MAX_LABEL_SHAPES || labels.full() {
+                break 'copy;
+            }
+            labels.add(shown_parts_with(&res, &at));
+            levels.push(shape.children.iter().enumerate());
+            next = loop {
+                let depth = levels.len();
+                let Some(members) = levels.last_mut() else { break None };
+                if let Some((n, member)) = members.next() {
+                    at.path.truncate(top + depth - 1);
+                    at.path.push(u32::try_from(n).unwrap_or(u32::MAX));
+                    break Some(member);
+                }
+                levels.pop();
+            };
+        }
+    }
+    labels.out
 }
 
 /// The `ID`s an answer holds under `key`, as numbers.

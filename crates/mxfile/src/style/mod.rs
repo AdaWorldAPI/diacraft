@@ -10,7 +10,8 @@
 //! * A value that is not what its key reads (a number that is text, a colour that is no colour, a word that is none of the key's) is a **bad value**: the key is dropped, so that its
 //!   built-in value applies (a colour: `default`), and one `drawio_style_bad_value` names the key (S-R5, S-R17). A cell is never failed for a style value.
 //! * A key the importer does not read changes nothing, and is counted by name in `drawio_style_keys_ignored` (S-R6, S-R38): [`StyleCache::finish`] puts the twenty most frequent in the
-//!   report, counted once for each cell that has them.
+//!   report, counted once for each cell that has them. **The four effect keys** (`glass`, `sketch`, `comic`, `rough`; [`Key::is_effect`]) are read as flags and are no ignored keys: the
+//!   model task counts each cell that turns one on in `drawio_effect_dropped`.
 //! * [`Style::paints`] resolves the colour keywords against the cell's parent, one level and never a loop (S-R17).
 //!
 //! A style's text is held once, in the [`Style`] that was made from it, and its text values (a picture's data URI, a stencil) are places in it: **a style is never expanded and no
@@ -57,6 +58,9 @@ pub const SHADOW_COLOUR: Colour = Colour::BLACK;
 pub const SHADOW_OPACITY: f64 = 0.25;
 /// The offset of the shadow of S-R9 in px: right and down.
 pub const SHADOW_OFFSET: (f64, f64) = (2.0, 3.0);
+
+/// The family a label has when no style names one (S-R9; draw.io's `DEFAULT_FONTFAMILY`): a list whose first name, `Arial`, is the one the text of a shape takes.
+pub const DEFAULT_FONT_FAMILY: &str = "Arial,Helvetica";
 
 /// A place in a style's text: bytes `start` to `end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +196,13 @@ impl Style {
     /// `strokeWidth` in px: 1 unless set (S-R9).
     pub fn stroke_width(&self) -> f64 {
         self.num(Key::StrokeWidth).unwrap_or(1.0)
+    }
+
+    /// `fontFamily`: the family or the comma list of families the style names, as written, or **`Arial,Helvetica`** when it names none (S-R9: `DEFAULT_FONTFAMILY`, which a label
+    /// takes when its style names no family; the vector V18). The default style gives `Helvetica` where it reaches, so this is the family of a style that starts with `;` and of a key
+    /// that `none` or an empty value took away.
+    pub fn font_family(&self) -> &str {
+        self.text(Key::FontFamily).unwrap_or(DEFAULT_FONT_FAMILY)
     }
 
     /// `fontSize` in px, held to 1 to 500 (E6 of the mapping spec); 11 unless set.
@@ -688,9 +699,6 @@ fn parse_style(source: &str, kind: CellKind, reading: &mut Reading<'_>) -> Resul
                     let end = piece.offset.saturating_add(piece.text.len());
                     let start = end.saturating_sub(value.len());
                     resolver.set(key, value, Val::Text(Span { start: as_u32(start), end: as_u32(end) }));
-                    if key.is_lost() {
-                        ignored.add(key.name());
-                    }
                 }
                 None => ignored.add(name),
             },

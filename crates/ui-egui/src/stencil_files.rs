@@ -1,9 +1,9 @@
 //! Stencil files from the window (over the `stencil.open`, `stencil.close` and `shape.drop {stencil}`).
 //!
 //! **More Shapes, Open Stencil** shows the desktop app's native chooser on a thread of its own (the app gives it with [`DiacraftApp::with_stencil_picker`]; the
-//! crate depends on no dialog library; in the browser the page's host chooses the file and the engine's memory keeps it while the stencil is open, `file_host.rs`), and the file chosen goes to `stencil.open`. The stencil then has a row in the Shapes
-//! window and is the one shown, with a tile for each master that is not hidden; **a close control on the row** sends `stencil.close`. A tile is dragged onto the page
-//! or clicked as the built-in ones are, and sends `shape.drop` with the stencil's id; a master the engine refuses (a picture or another part of the file it
+//! crate depends on no dialog library; in the browser the page's host chooses the file and the engine's memory keeps it while the stencil is open, `file_host.rs`), and the file chosen goes to `stencil.open`. The stencil then has a title row in the Shapes
+//! window and is the one shown, with a tile for each master that is not hidden; **Close on the row's menu** sends `stencil.close`. A tile is dragged onto the page
+//! or inserted with Ctrl+Enter as the built-in ones are, and sends `shape.drop` with the stencil's id; a master the engine refuses (a picture or another part of the file it
 //! cannot carry across, gap F7) is told in the status bar in the engine's words, and the drawing is as it was.
 //!
 //! **The file is read on the window's thread** (the engine's `stencil.open` reads it there: the session is the window's, and the engine has no way to hand a
@@ -183,6 +183,7 @@ impl DiacraftApp {
             self.release_file(path);
         }
         self.ui.stencils.files.retain(|(known, ..)| known != id);
+        self.ui.stencils.order.retain(|known| known != id);
         if self.ui.stencils.current.as_deref() == Some(id) {
             self.ui.stencils.current = None;
         }
@@ -205,6 +206,7 @@ impl DiacraftApp {
     pub(crate) fn stencils_after_open(&mut self) {
         let before = std::mem::take(&mut self.ui.stencils.files);
         let shown_before = self.ui.stencils.current.clone();
+        let order_before = self.ui.stencils.order.clone();
         for (old, path, scope) in before {
             // The engine knows a stencil by the file its name leads to, links followed, and the window keeps the name it was given: the two differ through a
             // link, and on macOS every temporary folder is under one (`/var` is `/private/var`), where the stencil was lost here. A file that is gone
@@ -215,6 +217,12 @@ impl DiacraftApp {
             let Some(id) = found else { continue };
             if shown_before.as_deref() == Some(old.as_str()) {
                 self.ui.stencils.current = Some(id.clone());
+            }
+            // Its place in the title list goes with it.
+            for place in order_before.iter().enumerate().filter(|(_, known)| **known == old).map(|(at, _)| at).collect::<Vec<_>>() {
+                if let Some(slot) = self.ui.stencils.order.get_mut(place) {
+                    *slot = id.clone();
+                }
             }
             self.ui.stencils.files.push((id, path, scope));
         }

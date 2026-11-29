@@ -207,9 +207,11 @@ fn the_size_of_an_arrowhead_is_a_cell_and_a_bigger_class_draws_a_bigger_head() {
     let formatting = |s: &mut Session| run(s, "shape.formatting", json!({"ids": [c]}))["shapes"][0].clone();
     let both = formatting(&mut s);
     assert_eq!((both["begin_arrow_size"].as_u64(), both["end_arrow_size"].as_u64()), (Some(2), Some(2)), "Medium until one is chosen: {both}");
-    // The widest column of dark pixels along the last half inch of the connector: the head's base.
+    // The widest column of dark pixels along the last half inch of the connector: the head's base. The scan stops two pixels short of the
+    // second box's left edge at 5.25, a thin line drawn on the column of pixels after it, whose height is the box's and not the head's.
     let widest = |s: &Session| {
-        (0..60).map(|i| count(&render(s), (4.7 + f64::from(i) * 0.01, 1.5, 4.71 + f64::from(i) * 0.01, 2.5), (0, 0, 0), 120)).max().unwrap_or(0)
+        let r = render(s);
+        (0..53).map(|i| count(&r, (4.7 + f64::from(i) * 0.01, 1.5, 4.71 + f64::from(i) * 0.01, 2.5), (0, 0, 0), 120)).max().unwrap_or(0)
     };
     run(&mut s, "shape.format", json!({"ids": [c], "end_arrow_size": 0}));
     let small = widest(&s);

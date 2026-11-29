@@ -314,3 +314,80 @@ fn an_old_drawings_empty_formats_and_unit_less_texts_are_given_what_a_new_one_ma
     run(&mut s, "file.save", json!({}));
     assert_eq!(dir.read("old.vsdx"), bytes, "an unedited save writes what the first wrote");
 }
+
+/// The VSDX package carries the two field rows and the paragraph in which the author placed them.
+fn dated_vsdx(dir: &Dir) -> Session {
+    let fields = r#"On <text:date text:fixed="false" text:date-value="2026-03-04">4 March 2026</text:date> at <text:time text:time-value="15:28:00">3:28 PM</text:time>"#;
+    let drawing = Drawing::new().page(&rect("dated", (2.0, 3.0, 9.0, 2.0), fields));
+    let mut seed = open_bytes_in(dir, "seed.odg", &bytes_of(&drawing));
+    let bytes = save_as(&mut seed, dir, "input.vsdx");
+    let rows = field_rows(&part(&bytes, "/pages/page1.xml"));
+    assert_eq!(rows.len(), 2);
+    for (row, date) in rows.iter().zip(["2026-03-04T00:00:00", "1899-12-30T15:28:00"]) {
+        assert_eq!(cell(row, "Value"), Some((some(date), some("DATE"), some("NOW()"))));
+    }
+    open_bytes_in(dir, "opened.vsdx", &bytes)
+}
+
+fn dated_shape(session: &Session) -> &diacraft_doc::Shape {
+    session.document().unwrap().pages.iter().flat_map(|p| p.shapes.iter()).find(|s| s.name_u.as_deref() == Some("dated")).unwrap()
+}
+
+/// The standard field elements, their stated values, displayed text and the author's independent attribute.
+fn assert_dated_xml(bytes: &[u8]) {
+    let xml = crate::odg_build::part_of(bytes, "content.xml");
+    let root = parse(xml.as_bytes()).unwrap();
+    let p = ["body", "drawing", "page", "custom-shape", "p"].into_iter().fold(&root, |parent, name| parent.child(name).unwrap());
+    let fields: Vec<_> = p.elements().collect();
+    assert_eq!(fields.len(), 2);
+    let date = fields[0];
+    let time = fields[1];
+    assert_eq!(
+        (date.name.as_str(), date.attr("text:date-value"), date.attr("text:fixed"), date.text()),
+        ("text:date", Some("2026-03-04"), Some("false"), "4 March 2026".to_owned())
+    );
+    assert_eq!((time.name.as_str(), time.attr("text:time-value"), time.text()), ("text:time", Some("15:28:00"), "3:28 PM".to_owned()));
+}
+
+#[test]
+fn a_vsdx_date_and_time_keep_their_values_and_formatting_after_two_odg_saves() {
+    let dir = Dir::new();
+    let mut vsdx = dated_vsdx(&dir);
+    let original = dated_shape(&vsdx).clone();
+    let field = diacraft_doc::SectionKey::new("Field", None);
+    let saved = run(&mut vsdx, "file.save_as", json!({"path": dir.path("first.odg")}));
+    assert_checked_clean(&saved);
+
+    let reopen = |file: &str| {
+        let bytes = dir.read(file);
+        assert_dated_xml(&bytes);
+        let opened = open_bytes_in(&dir, "check.odg", &bytes);
+        let shape = dated_shape(&opened);
+        assert_eq!(shape.sheet.section(&field), original.sheet.section(&field), "{file}: formulas, cached values, units and pictures");
+        assert_eq!(shape.text, original.text, "{file}: field markers, displayed text, paragraph and run metadata");
+        opened
+    };
+    let mut first = reopen("first.odg");
+    save_as(&mut first, &dir, "second.odg");
+    let mut second = reopen("second.odg");
+
+    // A save into another ODG can reuse the file. Force the writer to rebuild the field elements from the reopened model too.
+    let native = save_as(&mut second, &dir, "model.diacraft");
+    let mut model = open_bytes_in(&dir, "opened.diacraft", &native);
+    let rebuilt = run(&mut model, "file.save_as", json!({"path": dir.path("rebuilt.odg")}));
+    assert_checked_clean(&rebuilt);
+    reopen("rebuilt.odg");
+}
+
+#[test]
+fn changing_the_alignment_of_a_paragraph_with_vsdx_fields_still_warns() {
+    let dir = Dir::new();
+    let mut vsdx = dated_vsdx(&dir);
+    let original = vsdx.document().unwrap().clone();
+    let bytes = save_as(&mut vsdx, &dir, "as.odg");
+    let mut reopened = open_bytes_in(&dir, "opened.odg", &bytes);
+    let id = dated_shape(&reopened).id;
+    run(&mut reopened, "text.format", json!({"ids": [id], "align": "right"}));
+    let checked = diacraft_engine::check::compare(&original, reopened.document().unwrap(), false).to_json();
+    assert_eq!(checked["classes"], json!([{"class": "text-formatting", "count": 1, "words": "1 shape differs in the formatting of its text"}]));
+}

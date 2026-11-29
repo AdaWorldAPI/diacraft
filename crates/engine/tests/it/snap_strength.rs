@@ -77,6 +77,16 @@ fn alone(on: &[&str]) -> Session {
 }
 
 /// Where `snap.at` lands the place `(x, y)` at `zoom` screen points to an inch, and what it says it snapped to.
+/// Makes the page's grid a fixed one of a quarter inch on both axes: its lines are the same at every zoom.
+fn quarter_inch_grid(s: &mut Session) {
+    let cell = |name: &str, formula: &str| json!({"page": 1, "cell": name, "formula": formula});
+    run(
+        s,
+        "sheet.set_cells",
+        json!({"writes": [cell("XGridDensity", "0"), cell("YGridDensity", "0"), cell("XGridSpacing", "0.25 in"), cell("YGridSpacing", "0.25 in")]}),
+    );
+}
+
 fn at(s: &mut Session, x: f64, y: f64, zoom: f64) -> (f64, f64, Value) {
     let r = run(s, "snap.at", json!({"page": 1, "x": x, "y": y, "zoom": zoom}));
     (r["x"].as_f64().unwrap(), r["y"].as_f64().unwrap(), r["hits"].clone())
@@ -177,10 +187,12 @@ fn a_strength_outside_0_to_999_or_not_a_whole_number_is_refused_in_words() {
 
 /// **The grid stops pulling from any distance.** The lines at 96 points to an inch are a quarter inch apart: a place 0.04 inch (3.84 pixels) from a line is pulled onto it
 /// by the 5 pixels of the default, and one 0.07 inch (6.72 pixels) from it, or midway between two lines (12 pixels), is left where it is. A strength of 8 reaches the 6.72,
-/// 0 reaches nothing short of the line, and the reach is in pixels: at twice the zoom the same distance is twice as far.
+/// 0 reaches nothing short of the line, and the reach is in pixels: at twice the zoom the same distance is twice as far. **The page's grid is a fixed one of a quarter inch**, so that
+/// its lines are where these numbers put them at every zoom (the variable grid's own pitches are `grid_look.rs`'s).
 #[test]
 fn a_place_farther_than_the_grids_strength_lands_where_it_was_put_and_one_within_it_lands_on_the_line() {
     let mut s = alone(&["grid"]);
+    quarter_inch_grid(&mut s);
     let (x, y, hits) = at(&mut s, 1.04, 1.04, 96.0);
     assert!((x - 1.0).abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "3.84 pixels from the lines: pulled on to them: {x} {y}");
     assert_eq!(hits.as_array().unwrap().len(), 2, "one hit on each axis: {hits}");
@@ -204,7 +216,7 @@ fn a_place_farther_than_the_grids_strength_lands_where_it_was_put_and_one_within
         (x - 1.01).abs() < 1e-9 && (y - 1.01).abs() < 1e-9 && hits.as_array().unwrap().is_empty(),
         "0 pixels: nothing pulls 0.96 pixel: {x} {y} {hits}"
     );
-    // The reach is in pixels at the zoom of the query: 0.04 inch is 3.84 pixels at 96 and 7.68 at 192 (where the lines are an eighth apart and 1.0 is one of them).
+    // The reach is in pixels at the zoom of the query: 0.04 inch is 3.84 pixels at 96 and 7.68 at 192 (where 1.0 is still a line).
     run(&mut s, "snap.set", json!({"strength_grid": 5}));
     let (x, _, _) = at(&mut s, 1.04, 1.04, 192.0);
     assert!((x - 1.04).abs() < 1e-9, "7.68 pixels is past 5: {x}");
@@ -212,6 +224,7 @@ fn a_place_farther_than_the_grids_strength_lands_where_it_was_put_and_one_within
     assert!((x - 1.0).abs() < 1e-9, "3.84 pixels is within 5: {x}");
     // A shape dropped with `snap` goes by the same reach: its sides and middle are 0.04 inch from the lines and are pulled, and 0.09 inch from them (8.64 pixels) they are not.
     let mut s = alone(&["grid"]);
+    quarter_inch_grid(&mut s);
     let close = run(&mut s, "shape.drop", json!({"master": "rectangle", "page": 1, "x": 3.04, "y": 4.04, "snap": true}));
     assert!(near(&close["snap"]["dx"], -0.04) && near(&close["snap"]["dy"], -0.04), "{close}");
     let far = run(&mut s, "shape.drop", json!({"master": "rectangle", "page": 1, "x": 6.09, "y": 4.09, "snap": true}));

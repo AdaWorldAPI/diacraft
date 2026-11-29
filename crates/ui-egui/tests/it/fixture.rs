@@ -565,6 +565,48 @@ pub fn labelled_vsdx() -> Vec<u8> {
         .build()
 }
 
+/// A drawing of one page, "Blocks", 11 by 8.5 inches, for text edited in place. **Shape 1** is a box 3 by 2 inches with its lower left at (2, 5) and a text
+/// block of its own, 2 by 1 inches with its lower left at (2.9, 5.2) on the page, away from the box's middle, holding two lines set left in dark red 18 point.
+/// **Shape 2** is a box 2 by 1 inches centred at (7.5, 6) whose block is the box, holding "Process" in 14.4 point, centred.
+pub fn text_blocks_vsdx() -> Vec<u8> {
+    let block = [
+        ("TxtPinX", "1.9"),
+        ("TxtPinY", "0.7"),
+        ("TxtLocPinX", "1"),
+        ("TxtLocPinY", "0.5"),
+        ("TxtWidth", "2"),
+        ("TxtHeight", "1"),
+        ("TxtAngle", "0"),
+    ]
+    .map(|(name, value)| cell(name, value))
+    .concat();
+    let offset = shape(
+        1,
+        &[
+            placed(2.0, 5.0, 3.0, 2.0),
+            cell("FillForegnd", "#FFF2CC"),
+            block,
+            rectangle(3.0, 2.0),
+            format!(r#"<Section N="Character"><Row IX="0">{}{}</Row></Section>"#, cell("Color", "#C00000"), cell("Size", "0.25")),
+            format!(r#"<Section N="Paragraph"><Row IX="0">{}</Row></Section>"#, cell("HorzAlign", "0")),
+            "<Text>Process\nsecond line</Text>".to_owned(),
+        ]
+        .concat(),
+    );
+    let centred = shape(
+        2,
+        &[
+            placed(6.5, 5.5, 2.0, 1.0),
+            cell("FillForegnd", "#BDD7EE"),
+            rectangle(2.0, 1.0),
+            format!(r#"<Section N="Character"><Row IX="0">{}</Row></Section>"#, cell("Size", "0.2")),
+            "<Text>Process</Text>".to_owned(),
+        ]
+        .concat(),
+    );
+    VsdxBuilder::new().styles(ROOT_STYLE).page(PageSpec::new(1, "Blocks").sheet(&page_sheet(11.0, 8.5)).shapes(&[offset, centred].concat())).build()
+}
+
 /// A drawing of one page with `instances` instances (in rows of 20, half an inch apart) of a master 0.3 inch square whose `Connection` section holds
 /// `rows` rows, with `windows` as its windows part: what a file that turns View > Connection Points on costs the window.
 pub fn pointed_instances_vsdx(rows: u32, instances: u32, windows: Option<&str>) -> Vec<u8> {

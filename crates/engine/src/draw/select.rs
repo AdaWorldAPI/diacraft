@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use diacraft_doc::{CellAddr, Document, Owner, RowKey, ShapeRef, ShapeType, SheetRef};
 use kurbo::{BezPath, PathEl, Shape as _};
 
-use super::layers::{Layer, MemberBudget, read_layers, shape_layers_charged, standing_of};
+use super::layers::{Layer, MemberBudget, read_layers, shape_layers_worked, standing_of};
 use super::{Problem, Reader, require_page, units_per_inch};
 use crate::snap::{Budget, P, Purpose, Rect, outline_for};
 
@@ -290,7 +290,8 @@ pub fn by_type(doc: &Document, page: u32, query: &TypeQuery) -> Result<Picked, P
                 continue;
             }
         }
-        let on = if !needs_lists && wanted.is_empty() { Vec::new() } else { shape_layers_charged(shape, &mut tally)? };
+        let on =
+            if !needs_lists && wanted.is_empty() { Vec::new() } else { shape_layers_worked(reader.worked(), || sheet.clone(), shape, &mut tally)? };
         if !query.layers.is_empty() && !on.iter().any(|ix| wanted.contains(ix)) {
             continue;
         }
@@ -345,7 +346,7 @@ pub fn choices(doc: &Document, page: u32) -> Result<Choices, Problem> {
         }
         if !layers.is_empty() {
             let mut seen = HashSet::new();
-            for ix in shape_layers_charged(shape, &mut tally)? {
+            for ix in shape_layers_worked(reader.worked(), || sheet.clone(), shape, &mut tally)? {
                 if seen.insert(ix) {
                     lookups += 1;
                     if let Some(count) = place.get(&ix).and_then(|at| on_layer.get_mut(*at)) {
@@ -647,7 +648,7 @@ pub fn by_region(doc: &Document, page: u32, polygon: &[P], partial: bool) -> Res
             continue;
         }
         if needs_lists {
-            let standing = standing_of(&shape_layers_charged(shape, &mut tally)?, &table);
+            let standing = standing_of(&shape_layers_worked(reader.worked(), || sheet.clone(), shape, &mut tally)?, &table);
             if standing.locked {
                 out.locked += 1;
                 continue;

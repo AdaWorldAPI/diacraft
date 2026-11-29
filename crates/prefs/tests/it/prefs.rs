@@ -4,14 +4,15 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use craft_settings::Settings;
 use diacraft_prefs::{
     AutoCorrectExceptions, AutoCorrectPrefs, Change, DictionaryEntry, EnginePrefs, FileKind, FileName, LanguagePrefs, LocaleSource, Location,
-    MAX_CONFIG_BYTES, MAX_DICTIONARIES, MAX_EDITING_LANGUAGES, MAX_EXCEPTIONS, OpenOptions, Prefs, PrefsError, Probe, Profile, ProfileChange,
-    ProofingPrefs, Report, SCHEMA_VERSION, diff, location_for,
+    MAX_CONFIG_BYTES, MAX_DICTIONARIES, MAX_EDITING_LANGUAGES, MAX_EXCEPTIONS, MemoryHost, OpenOptions, Prefs, PrefsError, Probe, Profile,
+    ProfileChange, ProofingPrefs, Report, SCHEMA_VERSION, diff, location_for,
 };
 use serde::{Deserialize, Serialize};
 
@@ -390,6 +391,51 @@ fn a_section_that_does_not_fit_falls_back_alone() {
     assert_eq!(p.get().language.editing, vec!["de-DE".to_owned()], "the other section is kept");
     let note = report.notes.join("; ");
     assert!(note.contains("[proofing]") && note.contains("does not fit") && note.contains("defaults"), "{note}");
+}
+
+const NEEDS_RECOVERY: &str = r#"schema_version = 1
+autocorrect = 17
+
+[proofing]
+ignore_uppercase = "yes"
+flag_repeated = 1
+grammar = true
+future_key = "keep this" # my note
+
+[language]
+editing = ["de-DE"]
+"#;
+
+fn check_recovery(open_profile: impl Fn() -> (Profile<EnginePrefs>, Report), saved_text: impl Fn() -> String) {
+    let (mut profile, report) = open_profile();
+    assert_eq!(profile.get().proofing, ProofingPrefs::default(), "a bad key resets its entire section");
+    assert_eq!(profile.get().autocorrect, AutoCorrectPrefs::default());
+    assert_eq!(profile.get().language.editing, ["de-DE"]);
+    let notes = report.notes.join("\n");
+    for target in ["ignore_uppercase in [proofing]", "flag_repeated in [proofing]", "[autocorrect]"] {
+        assert!(notes.contains(target), "{target} in {notes}");
+    }
+    assert!(!notes.contains("[proofing.ignore_uppercase]") && !notes.contains("future_key"), "{notes}");
+
+    profile.flush().unwrap();
+    assert!(saved_text().contains("future_key = \"keep this\" # my note"));
+    let (again, report) = open_profile();
+    assert!(!report.has_problems(), "{report:?}");
+    assert_eq!(again.get(), profile.get());
+}
+
+#[test]
+fn a_hand_written_file_keeps_unknown_keys_when_repairing_sections() {
+    let tmp = TempDir::new();
+    std::fs::write(tmp.config(), NEEDS_RECOVERY).unwrap();
+    check_recovery(|| open(tmp.path()), || tmp.text());
+}
+
+#[test]
+fn a_host_keeps_unknown_keys_when_repairing_sections() {
+    let host = Arc::new(MemoryHost::default());
+    host.set_config(NEEDS_RECOVERY);
+    check_recovery(|| Profile::open_host(host.clone(), fixed("en_US")), || host.config_text().unwrap());
 }
 
 #[test]

@@ -6,7 +6,7 @@
   * installs for the person who runs it, and needs no administrator rights, into %LocalAppData%\Programs\DiaCraft: both programs and the licence files;
   * puts a shortcut to DiaCraft in the Start menu;
   * adds that folder to the person's own PATH, so that diacraft-cli runs from any terminal;
-  * makes DiaCraft a choice in "Open with" for .diacraft, .vsdx and .odg files, and never the program a file opens with by itself: the registrations below are an
+  * makes DiaCraft a choice in "Open with" for .diacraft, .vsdx, .vssx, .vstx and .odg files, and never the program a file opens with by itself: the registrations below are an
     entry in each type's OpenWithProgids and the programs' own keys, and none writes the (Default) value of a type, which is where Windows keeps the program a double-click
     uses. A person who wants DiaCraft to open a type picks it in "Open with" and says "always".
   * replaces an earlier version: the upgrade code below is the product's identity and never changes (a test holds it), and one installer per CPU shares it, so that the
@@ -33,6 +33,41 @@
     <!-- Windows Installer tells a package that it is Windows 8.1 (VersionNT 603, build 9600) on Windows 10 and 11 too, so this cannot be stricter than refusing what
          is older than 8.1; the READMEs and the site say Windows 10 or 11. -->
     <Launch Condition="Installed OR (VersionNT &gt;= 603)" Message="DiaCraft needs Windows 10 or newer." />
+
+    <!-- Only full interactive first installs show the two setup pages. Quiet installs and maintenance use the existing execute sequence. -->
+    <Binary Id="SetupDialog" SourceFile="$(RepoRoot)\packaging\windows\wix\dialog.bmp" />
+    <Binary Id="SetupBanner" SourceFile="$(RepoRoot)\packaging\windows\wix\banner.bmp" />
+    <Property Id="DefaultUIFont" Value="SetupText" />
+    <UI>
+      <TextStyle Id="SetupText" FaceName="Tahoma" Size="9" />
+      <Dialog Id="ArtWelcome" Width="370" Height="270" Title="DiaCraft Setup">
+        <Control Id="Picture" Type="Bitmap" X="0" Y="0" Width="370" Height="234" Text="SetupDialog" TabSkip="yes" />
+        <Control Id="Heading" Type="Text" X="137" Y="38" Width="215" Height="28" Text="Install DiaCraft" Transparent="yes" />
+        <Control Id="Description" Type="Text" X="137" Y="72" Width="210" Height="54" Text="Set up the drawing editor and command line for your Windows account." Transparent="yes" />
+        <Control Id="Next" Type="PushButton" X="235" Y="244" Width="60" Height="18" Default="yes" Text="&amp;Next">
+          <Publish Event="NewDialog" Value="ArtReady" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="302" Y="244" Width="60" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ArtReady" Width="370" Height="270" Title="DiaCraft Setup">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" Text="SetupBanner" TabSkip="yes" />
+        <Control Id="Description" Type="Text" X="14" Y="66" Width="342" Height="56" Text="Select Install to add DiaCraft to the Start menu and diacraft-cli to your PATH." />
+        <Control Id="Install" Type="PushButton" X="235" Y="244" Width="60" Height="18" Default="yes" Text="&amp;Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Back" Type="PushButton" X="168" Y="244" Width="60" Height="18" Text="&amp;Back">
+          <Publish Event="NewDialog" Value="ArtWelcome" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="302" Y="244" Width="60" Height="18" Cancel="yes" Text="Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="ArtWelcome" Before="ExecuteAction" Condition="NOT Installed AND NOT PATCH AND UILevel = 5" />
+      </InstallUISequence>
+    </UI>
 
     <Icon Id="DiaCraft.ico" SourceFile="$(IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="DiaCraft.ico" />
@@ -61,6 +96,14 @@
         <File Id="DiacraftExe" Source="$(BinDir)\diacraft.exe" />
         <File Id="DiacraftCliExe" Source="$(BinDir)\diacraft-cli.exe" />
         <RegistryValue Root="HKCU" Key="Software\DiaCraft\Setup" Name="Programs" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="DocumentIcons" Guid="AC8F175E-55CC-46F6-89CB-5D11853E8C12">
+        <File Id="DocIcon_diacraft" Source="$(RepoRoot)\packaging\windows\icons\diacraft.ico" />
+        <File Id="DocIcon_vsdx" Source="$(RepoRoot)\packaging\windows\icons\vsdx.ico" />
+        <File Id="DocIcon_vssx" Source="$(RepoRoot)\packaging\windows\icons\vssx.ico" />
+        <File Id="DocIcon_vstx" Source="$(RepoRoot)\packaging\windows\icons\vstx.ico" />
+        <File Id="DocIcon_odg" Source="$(RepoRoot)\packaging\windows\icons\odg.ico" />
+        <RegistryValue Root="HKCU" Key="Software\DiaCraft\Setup" Name="DocumentIcons" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="LicenceFiles" Guid="0B02B2FA-644F-48E8-87F3-C67FF33ACB23">
         <File Id="LicenseMit" Source="$(RepoRoot)\LICENSE-MIT" />
@@ -96,16 +139,31 @@
       <Component Id="OpenWithDiacraft">
         <RegistryValue Root="HKCU" Key="Software\Classes\.diacraft\OpenWithProgids" Name="DiaCraft.diacraft" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.diacraft" Type="string" Value="DiaCraft drawing" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.diacraft\DefaultIcon" Type="string" Value="&quot;[#DocIcon_diacraft]&quot;,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.diacraft\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]diacraft.exe&quot; &quot;%1&quot;" />
       </Component>
       <Component Id="OpenWithVsdx">
         <RegistryValue Root="HKCU" Key="Software\Classes\.vsdx\OpenWithProgids" Name="DiaCraft.vsdx" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vsdx" Type="string" Value="VSDX drawing" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vsdx\DefaultIcon" Type="string" Value="&quot;[#DocIcon_vsdx]&quot;,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vsdx\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]diacraft.exe&quot; &quot;%1&quot;" />
+      </Component>
+      <Component Id="OpenWithVssx">
+        <RegistryValue Root="HKCU" Key="Software\Classes\.vssx\OpenWithProgids" Name="DiaCraft.vssx" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vssx" Type="string" Value="VSSX stencil" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vssx\DefaultIcon" Type="string" Value="&quot;[#DocIcon_vssx]&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vssx\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]diacraft.exe&quot; &quot;%1&quot;" />
+      </Component>
+      <Component Id="OpenWithVstx">
+        <RegistryValue Root="HKCU" Key="Software\Classes\.vstx\OpenWithProgids" Name="DiaCraft.vstx" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vstx" Type="string" Value="VSTX template" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vstx\DefaultIcon" Type="string" Value="&quot;[#DocIcon_vstx]&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.vstx\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]diacraft.exe&quot; &quot;%1&quot;" />
       </Component>
       <Component Id="OpenWithOdg">
         <RegistryValue Root="HKCU" Key="Software\Classes\.odg\OpenWithProgids" Name="DiaCraft.odg" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.odg" Type="string" Value="OpenDocument drawing" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.odg\DefaultIcon" Type="string" Value="&quot;[#DocIcon_odg]&quot;,0" />
         <RegistryValue Root="HKCU" Key="Software\Classes\DiaCraft.odg\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]diacraft.exe&quot; &quot;%1&quot;" />
       </Component>
       <Component Id="OpenWithProgram">
@@ -113,6 +171,8 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\diacraft.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]diacraft.exe&quot; &quot;%1&quot;" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\diacraft.exe\SupportedTypes" Name=".diacraft" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\diacraft.exe\SupportedTypes" Name=".vsdx" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\diacraft.exe\SupportedTypes" Name=".vssx" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\diacraft.exe\SupportedTypes" Name=".vstx" Type="string" Value="" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\diacraft.exe\SupportedTypes" Name=".odg" Type="string" Value="" />
       </Component>
     </ComponentGroup>

@@ -870,9 +870,12 @@ impl Call<'_> {
         let frame = self.subject_frame().filter(|_| !matches!(query.subject, Subject::Point(_)));
         let built = targets_for(doc, page, query.moving, objects, frame.is_some(), policy);
         let targets = built.targets;
-        let (k, zoom) = (page.k, query.zoom);
+        let (k, zoom, scaling) = (page.k, query.zoom, self.extras.scaling.unwrap_or(1.0));
         let lattices: Vec<cs::Lattice> = [
-            rules.grid.then(|| lattice(page.grid.grid(Axis::X, k, zoom), page.grid.grid(Axis::Y, k, zoom), cs::Kind::Grid)).flatten(),
+            rules
+                .grid
+                .then(|| lattice(page.grid.grid(Axis::X, k, zoom, scaling), page.grid.grid(Axis::Y, k, zoom, scaling), cs::Kind::Grid))
+                .flatten(),
             rules.ruler.then(|| lattice(page.grid.ruler(Axis::X, k, zoom), page.grid.ruler(Axis::Y, k, zoom), cs::Kind::Ruler)).flatten(),
         ]
         .into_iter()

@@ -173,7 +173,26 @@ impl<'t> Names<'t> {
     /// markup kept whole that uses the prefix without declaring it must declare it itself, or it is written where the prefix means another namespace, or none. `None` for a
     /// prefix the model's declarations bind (as it was read), for one nothing binds, and for a local declaration that binds what the model's do.
     pub(crate) fn local_binding(&self, prefix: &str) -> Option<&'t str> {
-        let floor = self.floor?;
+        self.binding_since(prefix, self.floor?)
+    }
+
+    /// The declaration depth at the current element.
+    pub(super) fn depth(&self) -> usize {
+        self.declared.len()
+    }
+
+    /// Bind a fragment inside this child relative to its enclosing element, which is kept separately.
+    pub(super) fn with_child_locals<T>(&mut self, child: &'t El, visit: impl FnOnce(&Self) -> T) -> T {
+        let previous = self.floor.replace(self.declared.len());
+        let mark = self.enter(child);
+        let result = visit(self);
+        self.leave(mark);
+        self.floor = previous;
+        result
+    }
+
+    /// The binding of a prefix when it differs from its binding at `floor`.
+    pub(super) fn binding_since(&self, prefix: &str, floor: usize) -> Option<&'t str> {
         let stack = self.bound.get(prefix)?;
         let (_, uri, serial) = stack.last()?;
         if *serial < floor {

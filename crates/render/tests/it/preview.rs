@@ -179,6 +179,40 @@ fn the_work_of_a_frame_is_charged_before_it_is_done_and_what_has_no_room_is_cut_
 }
 
 #[test]
+fn snapping_a_thin_staircase_is_charged_before_its_stroke_is_drawn() {
+    let staircase = |steps, weight| {
+        let mut rows = vec![("MoveTo", vec![("X", 0.0), ("Y", 0.0)])];
+        for i in 0..steps {
+            let at = f64::from(i) / f64::from(steps);
+            let next = f64::from(i + 1) / f64::from(steps);
+            rows.push(("LineTo", vec![("X", next), ("Y", at)]));
+            rows.push(("LineTo", vec![("X", next), ("Y", next)]));
+        }
+        one_page(vec![
+            geometry_of(shape_at(1, 0.5, 0.5, 1.0, 1.0), rows).cell("FillPattern", "0").cell("LinePattern", "1").cell("LineWeight", weight),
+        ])
+    };
+    let draw = |doc: &Document, max_work| drawn(Limits { max_work, ..Limits::preview() }, Clock::system(), doc);
+    let (wide, wide_work, _) = draw(&staircase(4, "0.1"), DRAWN);
+    assert_eq!(wide_work, DRAWN);
+    assert!(wide.ink_pixels() > 0 && wide.r.count(SkipKind::WorkLimit) == 0);
+
+    let thin = staircase(4, "0.001");
+    let mut file = Renderer::new();
+    diacraft_render::export::export_png(&mut file, &thin, 1, PPI).unwrap();
+    assert_eq!(file.work_done(), wide_work, "PNG export keeps the paper coordinates");
+    let (full, work, _) = draw(&thin, 128);
+    assert!(work > wide_work, "the thin shaft needs pixel alignment: {work} vs {wide_work}");
+    assert!(full.ink_pixels() > 0 && full.r.count(SkipKind::WorkLimit) == 0);
+    let (cut, spent, _) = draw(&thin, work - 1);
+    assert_eq!((cut.ink_pixels(), spent, cut.r.count(SkipKind::WorkLimit)), (0, DRAWN, 1));
+    let (exact, spent, _) = draw(&thin, work);
+    assert_eq!((exact.r, spent), (full.r, work));
+    let (longer, longer_work, _) = draw(&staircase(6, "0.001"), 128);
+    assert!(longer_work > work && longer.r.count(SkipKind::WorkLimit) == 0);
+}
+
+#[test]
 fn dashes_hatches_metafile_items_and_decodes_are_charged_and_cut_by_the_work_budget() {
     // Each kind alone in a shape: what the shape costs past its entering is that kind's work, and a budget a unit short of it draws nothing of it.
     let tight = |max_work: u64| Limits { max_work, ..Limits::preview() };

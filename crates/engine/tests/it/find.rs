@@ -548,6 +548,223 @@ fn a_text_that_would_be_too_long_is_left_and_the_others_are_replaced() {
     assert_eq!(chars(&s, 1, 4), "w ".repeat(19_000));
 }
 
+// -------------------------------------------------------------------------------------------------------- Text a master gives
+
+/// A master's label: two runs and a field. An instance with no `Text` of its own shows `Shared label 7`.
+const LABEL: &str =
+    r#"<Section N="Field"><Row IX="0"><Cell N="Value" V="7"/></Row></Section><Text><cp IX="0"/>Shared <cp IX="1"/>label <fld IX="0">7</fld></Text>"#;
+
+/// Master 1 is a label, master 2 a group of two labelled members, master 3 a label that nothing uses. Page 1 holds two instances of master 1 with no text (1 and 2), one
+/// with text of its own (3), one with an empty text of its own (4), and an instance of the group (5) whose member 6 has no text and whose member 7 has its own. Page 2
+/// holds one more instance of master 1.
+fn shared() -> (Session, Dir) {
+    let group = shape_with(
+        5,
+        r#" Type="Group""#,
+        &format!("<Shapes>{}{}</Shapes>", shape(6, "<Text>Member shared</Text>"), shape(7, "<Text>Member other shared</Text>")),
+    );
+    let members = format!(
+        "<Shapes>{}{}</Shapes>",
+        shape_with(6, r#" Type="Shape" MasterShape="6""#, ""),
+        shape_with(7, r#" Type="Shape" MasterShape="7""#, "<Text>Typed</Text>")
+    );
+    let page_one = [
+        shape_with(1, r#" Master="1""#, ""),
+        shape_with(2, r#" Master="1""#, ""),
+        shape_with(3, r#" Master="1""#, "<Text>Own shared words</Text>"),
+        shape_with(4, r#" Master="1""#, "<Text/>"),
+        shape_with(5, r#" Type="Group" Master="2""#, &members),
+    ]
+    .concat();
+    let bytes = VsdxBuilder::new()
+        .master(MasterSpec::new(1, "Label").shapes(&shape(1, LABEL)))
+        .master(MasterSpec::new(2, "Pair").shapes(&group))
+        .master(MasterSpec::new(3, "Unused").shapes(&shape(1, "<Text>Orphaned words</Text>")))
+        .page(PageSpec::new(1, "One").shapes(&page_one))
+        .page(PageSpec::new(2, "Two").shapes(&shape_with(1, r#" Master="1""#, "")))
+        .build();
+    let dir = Dir::new();
+    let path = dir.write("shared.vsdx", &bytes);
+    let mut s = Session::new();
+    run(&mut s, "file.open", json!({ "path": path }));
+    (s, dir)
+}
+
+/// The parts of the `Text` a shape holds itself: `None` for a shape that holds none and so shows its master's, and an empty list for an empty `Text` of its own.
+fn own(s: &Session, page: u32, id: u32) -> Option<Vec<String>> {
+    let d = doc(s);
+    let at = d.find_shape(Owner::Page(page), id).unwrap();
+    d.shape(&at).unwrap().text.as_ref().map(|_| parts(s, page, id))
+}
+
+/// The characters a shape shows, its fields left out.
+fn shown(s: &Session, page: u32, id: u32) -> String {
+    diacraft_engine::draw::shown_text_view(doc(s), page, id).unwrap().chars
+}
+
+#[test]
+fn find_lists_the_text_each_instance_shows_from_its_master_once_for_each_instance() {
+    let (mut s, _dir) = shared();
+    let before = snapshot(&s);
+    // Instances 1 and 2, the own text of 3, the member of the group instance, and the instance on page 2. Not the empty text of 4, not the member with its own words,
+    // and not the masters.
+    assert_eq!(
+        found(&mut s, json!({"what": "shared", "scope": "all"})),
+        ["1/1 text 0-6", "1/2 text 0-6", "1/3 text 4-10", "1/6 text 7-13", "2/1 text 0-6"]
+    );
+    // The result of the master's field is in the text, and the offsets count it.
+    let labelled = find(&mut s, json!({"what": "label 7", "scope": "all"}));
+    assert_eq!(words(&labelled), ["1/1 text 7-14", "1/2 text 7-14", "2/1 text 7-14"]);
+    assert_eq!(
+        labelled["matches"][0],
+        json!({"page": 1, "id": 1, "place": "text", "start": 7, "end": 14, "context": "Shared label 7"}),
+        "the answer for an inherited text is the answer for any other"
+    );
+    assert_eq!(
+        found(&mut s, json!({"what": "orphaned", "scope": "all"})),
+        Vec::<String>::new(),
+        "a master is not searched: only what an instance shows"
+    );
+    // The options and the scopes apply to inherited text as to any other.
+    assert_eq!(found(&mut s, json!({"what": "Shared", "scope": "all", "match_case": true})), ["1/1 text 0-6", "1/2 text 0-6", "2/1 text 0-6"]);
+    assert_eq!(found(&mut s, json!({"what": "Label", "scope": "all", "whole_words": true})), ["1/1 text 7-12", "1/2 text 7-12", "2/1 text 7-12"]);
+    assert_eq!(found(&mut s, json!({"what": "hare", "scope": "all", "whole_words": true})), Vec::<String>::new());
+    assert_eq!(found(&mut s, json!({"what": "shared", "page": 2})), ["2/1 text 0-6"]);
+    assert_eq!(found(&mut s, json!({"what": "shared", "scope": "selection", "ids": [2]})), ["1/2 text 0-6"]);
+    assert_eq!(
+        found(&mut s, json!({"what": "shared", "scope": "selection", "ids": [5]})),
+        ["1/6 text 7-13"],
+        "a group instance selected is searched through its members"
+    );
+    // Find Next goes from one instance to the next.
+    let next = find(&mut s, json!({"what": "shared", "scope": "all", "limit": 1, "after": {"page": 1, "id": 1, "place": "text", "offset": 6}}));
+    assert_eq!(words(&next), ["1/2 text 0-6"]);
+    assert_eq!(snapshot(&s), before, "a search gives no instance a text of its own");
+}
+
+#[test]
+fn replace_on_one_instance_gives_it_a_text_of_its_own_and_leaves_the_master_and_the_other_instances() {
+    let (mut s, _dir) = shared();
+    let before = doc(&s).clone();
+    let steps = s.history().unwrap().undo_len();
+    let r = replaced(&mut s, json!({"what": "Shared", "with": "Unique", "at": {"page": 1, "id": 2, "place": "text", "start": 0, "end": 6}}));
+    assert_eq!(
+        (r["replaced"].clone(), r["shapes"].clone(), r["pages"].clone(), r["skipped_total"].clone()),
+        (json!(1), json!(1), json!([1]), json!(0))
+    );
+    assert_eq!(r["next"], json!({"page": 1, "id": 2, "place": "text", "offset": 6}));
+    // The shape's own text is the master's parts with the change in them: its runs and its field.
+    assert_eq!(own(&s, 1, 2).unwrap(), ["cp0", "\"Unique \"", "cp1", "\"label \"", "fld0=7"]);
+    assert_eq!((own(&s, 1, 1), own(&s, 2, 1)), (None, None), "the other instances still show the master's text");
+    assert_eq!(
+        (shown(&s, 1, 1), shown(&s, 1, 2), shown(&s, 2, 1)),
+        ("Shared label ".to_owned(), "Unique label ".to_owned(), "Shared label ".to_owned())
+    );
+    assert_eq!(doc(&s).masters, before.masters, "the masters are as they were");
+    assert_eq!((s.history().unwrap().undo_len(), s.history().unwrap().next_undo_label()), (steps + 1, Some("Replace")));
+    // A search again: the instance shows its new words, and Find Next from the replacement goes on after it.
+    assert_eq!(found(&mut s, json!({"what": "shared", "scope": "all"})), ["1/1 text 0-6", "1/3 text 4-10", "1/6 text 7-13", "2/1 text 0-6"]);
+    assert_eq!(found(&mut s, json!({"what": "unique", "scope": "all"})), ["1/2 text 0-6"]);
+    let next = find(&mut s, json!({"what": "shared", "scope": "all", "limit": 1, "after": r["next"].clone()}));
+    assert_eq!(words(&next), ["1/3 text 4-10"]);
+    let after = doc(&s).clone();
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(*doc(&s), before, "undo gives the inherited text back: the shape holds no text again");
+    assert_eq!(found(&mut s, json!({"what": "shared", "page": 1, "limit": 2})), ["1/1 text 0-6", "1/2 text 0-6"]);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(*doc(&s), after);
+    assert_eq!(check_session(&s), Ok(()));
+}
+
+#[test]
+fn replace_all_replaces_what_the_instances_of_a_page_show_as_one_undo_step() {
+    let (mut s, _dir) = shared();
+    let before = doc(&s).clone();
+    let steps = s.history().unwrap().undo_len();
+    let r = replaced(&mut s, json!({"what": "shared", "with": "common", "page": 1}));
+    assert_eq!((r["replaced"].clone(), r["shapes"].clone(), r["pages"].clone()), (json!(4), json!(4), json!([1])));
+    let label = ["cp0", "\"common \"", "cp1", "\"label \"", "fld0=7"];
+    assert_eq!((own(&s, 1, 1).unwrap(), own(&s, 1, 2).unwrap()), (label.map(str::to_owned).to_vec(), label.map(str::to_owned).to_vec()));
+    assert_eq!(own(&s, 1, 3).unwrap(), ["\"Own common words\""]);
+    assert_eq!(own(&s, 1, 6).unwrap(), ["\"Member common\""], "a member of a group instance");
+    assert_eq!(own(&s, 1, 4).unwrap(), Vec::<String>::new(), "an empty text of its own stays empty");
+    assert_eq!(own(&s, 1, 7).unwrap(), ["\"Typed\""]);
+    assert_eq!((own(&s, 1, 5), own(&s, 2, 1)), (None, None), "no match, and another page: nothing is written");
+    assert_eq!(doc(&s).masters, before.masters);
+    assert_eq!(found(&mut s, json!({"what": "shared", "scope": "all"})), ["2/1 text 0-6"]);
+    assert_eq!((s.history().unwrap().undo_len(), s.history().unwrap().next_undo_label()), (steps + 1, Some("Replace All")));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(*doc(&s), before);
+    assert_eq!(check_session(&s), Ok(()));
+}
+
+#[test]
+fn an_inherited_field_is_left_and_text_taken_out_of_an_instance_stays_out() {
+    let (mut s, _dir) = shared();
+    let before = snapshot(&s);
+    // A match that touches the field of the master's text is left, in words, and the shape is given no text.
+    let error = s.execute("edit.replace", &json!({"what": "7", "with": "8", "at": {"page": 1, "id": 1, "place": "text", "start": 13, "end": 14}}));
+    assert!(error.unwrap_err().to_string().contains("field"));
+    let r = replaced(&mut s, json!({"what": "label 7", "with": "x", "scope": "all"}));
+    assert_eq!((r["replaced"].clone(), r["skipped_total"].clone()), (json!(0), json!(3)));
+    let after = snapshot(&s);
+    assert_eq!((after.document, after.undo_steps), (before.document, before.undo_steps));
+    // Every character taken out: the markers and the field stay.
+    replaced(&mut s, json!({"what": "Shared label ", "with": "", "at": {"page": 1, "id": 1, "place": "text", "start": 0, "end": 13}}));
+    assert_eq!(own(&s, 1, 1).unwrap(), ["cp0", "cp1", "fld0=7"]);
+    // With no marker and no field left, the shape holds an empty text of its own, so that the master's words are not shown again.
+    replaced(&mut s, json!({"what": "Member shared", "with": "", "page": 1}));
+    assert_eq!(own(&s, 1, 6).unwrap(), Vec::<String>::new());
+    assert_eq!(shown(&s, 1, 6), "");
+    assert_eq!(found(&mut s, json!({"what": "member", "scope": "selection", "ids": [6]})), Vec::<String>::new());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((own(&s, 1, 6), shown(&s, 1, 6)), (None, "Member shared".to_owned()));
+    assert_eq!(check_session(&s), Ok(()));
+}
+
+#[test]
+fn an_instance_on_a_locked_layer_is_found_and_keeps_showing_its_masters_text() {
+    let (mut s, _dir) = shared();
+    run(&mut s, "layer.add", json!({"page": 1, "name": "Fixed"}));
+    run(&mut s, "layer.assign", json!({"page": 1, "ids": [2], "layers": ["Fixed"]}));
+    run(&mut s, "layer.set", json!({"page": 1, "layer": "Fixed", "lock": true}));
+    assert_eq!(found(&mut s, json!({"what": "Shared", "match_case": true})), ["1/1 text 0-6", "1/2 text 0-6"]);
+    let refused =
+        s.execute("edit.replace", &json!({"what": "Shared", "with": "x", "at": {"page": 1, "id": 2, "place": "text", "start": 0, "end": 6}}));
+    assert!(refused.unwrap_err().to_string().contains("locked layer"));
+    let r = replaced(&mut s, json!({"what": "Shared", "with": "Kept", "match_case": true}));
+    assert_eq!((r["replaced"].clone(), r["locked"].clone(), r["skipped_total"].clone()), (json!(1), json!(1), json!(1)));
+    assert_eq!(r["skipped"][0]["id"], 2);
+    assert_eq!((own(&s, 1, 2), shown(&s, 1, 2)), (None, "Shared label ".to_owned()));
+    assert_eq!(shown(&s, 1, 1), "Kept label ");
+    assert_eq!(check_session(&s), Ok(()));
+}
+
+#[test]
+fn a_replacement_on_an_instance_is_saved_and_the_others_still_inherit() {
+    for to in ["shared.vsdx", "out.diacraft"] {
+        let (mut s, dir) = shared();
+        let masters = doc(&s).masters.clone();
+        replaced(&mut s, json!({"what": "Shared", "with": "Unique", "at": {"page": 1, "id": 2, "place": "text", "start": 0, "end": 6}}));
+        let path = dir.path(to);
+        if to == "shared.vsdx" {
+            run(&mut s, "file.save", json!({}));
+        } else {
+            run(&mut s, "file.save_as", json!({ "path": path }));
+        }
+        let mut again = reopened(&path);
+        assert_eq!(own(&again, 1, 2).unwrap(), ["cp0", "\"Unique \"", "cp1", "\"label \"", "fld0=7"], "{to}");
+        assert_eq!((own(&again, 1, 1), own(&again, 2, 1)), (None, None), "{to}");
+        assert_eq!(doc(&again).masters.len(), masters.len(), "{to}");
+        assert_eq!(
+            found(&mut again, json!({"what": "shared", "scope": "all"})),
+            ["1/1 text 0-6", "1/3 text 4-10", "1/6 text 7-13", "2/1 text 0-6"],
+            "{to}"
+        );
+        assert_eq!(check_session(&again), Ok(()), "{to}");
+    }
+}
+
 // --------------------------------------------------------------------------------------------------------------------------- Files
 
 /// Replaces in every place of the drawing: text, names, shape data and user-defined cells.

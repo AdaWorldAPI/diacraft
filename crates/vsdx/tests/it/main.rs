@@ -68,6 +68,7 @@ mod shared_embedding;
 mod sheet_edits;
 mod snap_settings;
 mod solution_prolog;
+mod stencil_title;
 mod string_units;
 mod theme_entries;
 mod theme_orphan;

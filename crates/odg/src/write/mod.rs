@@ -97,6 +97,7 @@ mod manifest;
 mod marker_art;
 mod markers;
 mod media;
+mod member_places;
 mod meta;
 mod mirrors;
 mod model;
@@ -115,6 +116,7 @@ mod scan;
 mod shapes;
 mod splice;
 mod structure;
+pub use self::geometry::matches_flipped_outline;
 pub(crate) use self::model::style_group_of_cells;
 pub use self::model::{model_refusal, without_carried_objects};
 pub(crate) use self::scan::is_legacy;
@@ -731,6 +733,9 @@ pub struct WriteWork {
     pub(crate) formats: std::collections::HashMap<(usize, u32), crate::ext::fingerprint::Fp>,
     /// How many new shapes carried their text in DiaCraft's data: the model writer makes its second pass only when there are some.
     pub(crate) carried_texts: u64,
+    /// A grouped member carries a formula for a native position, or the input already marks one.
+    pub(crate) member_positions: bool,
+    pub(crate) member_group_edits: HashSet<(usize, u32)>,
     /// The form of each style sheet the model writer writes in ODF 1.4's form where the drawing holds an earlier version's, by its place (`ext::odf14::prepare`): worked out
     /// once a save, before anything is written, and read by the step that writes the styles and by the document file's. Empty for a save into a file.
     pub(crate) odf14: std::sync::Arc<Vec<Option<std::sync::Arc<crate::ext::odf14::Form14>>>>,
@@ -823,6 +828,8 @@ impl Default for WriteWork {
             text_names_written: std::collections::HashSet::new(),
             formats: std::collections::HashMap::new(),
             carried_texts: 0,
+            member_positions: false,
+            member_group_edits: HashSet::new(),
             odf14: std::sync::Arc::new(Vec::new()),
             forms_1_4: false,
             carried_shapes: 0,
@@ -1030,6 +1037,8 @@ pub fn write_counted(
     // No original: the drawing is written from the model alone (`model`).
     let Some(original) = original else { return model::write(doc, options, work) };
     let limits = &options.limits;
+    work.member_positions = false;
+    work.member_group_edits.clear();
     work.step_cap = limits.max_write_steps;
     work.byte_cap = limits.max_write_bytes;
     // A save into a file whose macro project of the other format the caller chose to leave out leaves it out of DiaCraft's document file (the file a model save made with
@@ -1571,10 +1580,16 @@ fn edited(opened: &mut Opened<'_>, original: &OriginalPackage<'_>, saving: Savin
     if let Some(retype) = retype {
         media::check_made(&bytes, retype, limits, work)?;
     }
-    let index = new_index(original.index, &outs, cost, doc, diff, fingerprint_of_made(&bytes, limits, work)?);
-    check_pages(&bytes, false, &pages_plan, limits, work)?;
-    // The parts made are in the package now: what holds them again goes before the check inflates one.
+    let mut index = new_index(original.index, &outs, cost, doc, diff, fingerprint_of_made(&bytes, limits, work)?);
     drop(changes);
+    let bytes = if let Some(stamped) = member_places::stamp(&bytes, false, doc, &index, &outs, limits, work)? {
+        index = index.with_fingerprint(fingerprint_of_made(&stamped, limits, work)?);
+        stamped
+    } else {
+        bytes
+    };
+    check_pages(&bytes, false, &pages_plan, limits, work)?;
+
     let mut tags: Vec<EditedTag> = Vec::new();
     let held: usize = outs.iter().map(|(_, out)| out.edited.len()).sum();
     tags.try_reserve_exact(held).map_err(|_| WriteError::Limit { what: "memory for the attributes written", max: held as u64 })?;

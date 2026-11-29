@@ -104,7 +104,8 @@ fn is_plain_place(cell: &Cell) -> bool {
 /// the application needs them: `_WALKGLUE` in the end cell that holds none, with its place as the result, and the trigger naming the target where the end has no
 /// formula of its own there. A drawing that DiaCraft made before this change and one read from an `.odg` file (gives a whole-shape end plain values) have such ends,
 /// and so has a file of another program that wrote none: **the caller says whose shape this is** (a save across to a VSDX type gives them to a connector of DiaCraft's, the route marker, and
-/// not to a file's own); a drawing's own formulas, a file's `_WALKGLUE` among them, are left as they are. `None` when the shape needs none.
+/// not to a file's own); a drawing's own formulas, a file's `_WALKGLUE` among them, are left as they are. A save into a VSDX file that writes it again (`cmd/file.rs`)
+/// gives them as a save across does. `None` when the shape needs none.
 pub(crate) fn dress_shape(shape: &Shape, ends: &[Option<u32>; 2]) -> Option<Shape> {
     let mut own: Option<Shape> = None;
     for (which, target) in [Which::Begin, Which::End].into_iter().zip(ends) {
@@ -118,8 +119,15 @@ pub(crate) fn dress_shape(shape: &Shape, ends: &[Option<u32>; 2]) -> Option<Shap
         if cells.is_empty() {
             continue;
         }
-        if shape.sheet.cell(trigger_name(which)).is_none_or(|c| matches!(c.formula, FormulaSlot::Absent)) {
-            cells.push((trigger_name(which), trigger_cell(target)));
+        let held = shape.sheet.cell(trigger_name(which));
+        if held.is_none_or(|c| matches!(c.formula, FormulaSlot::Absent)) {
+            let mut trigger = trigger_cell(target);
+            // What DiaCraft does not know in a cell with no formula is kept.
+            if let Some(held) = held {
+                trigger.raw = held.raw.clone();
+                trigger.extra = held.extra.clone();
+            }
+            cells.push((trigger_name(which), trigger));
         }
         let copy = own.get_or_insert_with(|| shape.clone());
         let mut counted = copy.counted_sheet();

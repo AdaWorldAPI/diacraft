@@ -854,14 +854,21 @@ pub(crate) fn text_odf(r: &mut Reader, set: &StyleSet, sheet: &Sheet, paras: &[P
             });
         }
         let own = para.own_row.map(|ix| (ix, row_of("Character", ix)));
-        let spelled = {
+        let mut spelled = {
             let values = spelling.paragraph(r, set, para.style, own)?;
             let (count, values) = (values.len(), values.to_vec());
             r.take_items(count)?;
             values
         };
+        let row = row_of("Paragraph", para.row);
+        if !para.levels.is_empty()
+            && let Some(at) = para.style
+            && row.cells.get("Bullet").and_then(|cell| cell.value.as_ref()?.number()).is_some_and(|n| n != 0.0)
+        {
+            spelling.hold_list_indents(r, set, at, row, &mut spelled)?;
+        }
         paragraphs.push(OdfParagraph {
-            style: text_style(set, para.style, para.name.clone(), row_of("Paragraph", para.row), spelled),
+            style: text_style(set, para.style, para.name.clone(), row, spelled),
             characters: Some(para.characters),
             runs,
             element: para.element.clone(),

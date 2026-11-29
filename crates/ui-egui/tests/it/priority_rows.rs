@@ -25,7 +25,7 @@ fn the_zoom_keys_of_the_inventory_zoom_in_out_and_fit() {
     w.ctx.set_os(OperatingSystem::Windows);
     run_command(&mut w, "view.zoom", json!({"percent": 100}));
     key(&mut w, Key::F6, Modifiers::ALT);
-    assert_eq!(zoom_percent(&w), 125.0, "Alt+F6 zooms in");
+    assert_eq!(zoom_percent(&w), 133.3, "Alt+F6 zooms in, to the next preset a quarter away");
     key(&mut w, Key::F6, Modifiers::ALT | Modifiers::SHIFT);
     assert_eq!(zoom_percent(&w), 100.0, "Alt+Shift+F6 zooms out");
     // The page is fitted to the window: not the zoom it was, and the same as the command's.
@@ -39,7 +39,7 @@ fn the_zoom_keys_of_the_inventory_zoom_in_out_and_fit() {
     // The keys the window had.
     run_command(&mut w, "view.zoom", json!({"percent": 100}));
     key(&mut w, Key::Equals, Modifiers::COMMAND);
-    assert_eq!(zoom_percent(&w), 125.0);
+    assert_eq!(zoom_percent(&w), 133.3);
     key(&mut w, Key::Minus, Modifiers::COMMAND);
     assert_eq!(zoom_percent(&w), 100.0);
 }
@@ -86,10 +86,10 @@ fn on_a_mac_command_plus_zooms_the_drawing_in() {
     w.ctx.set_os(OperatingSystem::Mac);
     run_command(&mut w, "view.zoom", json!({"percent": 100}));
     key(&mut w, Key::Plus, command);
-    assert_eq!((zoom_percent(&w), w.ctx.zoom_factor()), (125.0, 1.0), "Command+Plus zooms the drawing, not the window");
+    assert_eq!((zoom_percent(&w), w.ctx.zoom_factor()), (133.3, 1.0), "Command+Plus zooms the drawing, not the window");
     key(&mut w, Key::Equals, command);
     let twice = zoom_percent(&w);
-    assert!(twice > 125.0, "Command+= still zooms in: {twice}");
+    assert!(twice > 133.3, "Command+= still zooms in: {twice}");
     key(&mut w, Key::Minus, command);
     assert!(zoom_percent(&w) < twice);
     w.ctx.set_os(OperatingSystem::Windows);
@@ -243,72 +243,88 @@ fn open_more_shapes(w: &mut Window) {
 
 /// A category menu opens any stencil in any drawing, with check marks on those that
 /// are open. A drawing made from a template has the stencils its kind needs open and the rest of the built-in ones available: before, the menu named only the open ones, so
-/// nothing in the window could open the others. Now the menu files all five under their categories, marks the open ones, and a choice of one that is not open opens it and
-/// shows its masters.
+/// nothing in the window could open the others. The categories are submenus in alphabetical order; the open stencils are checked, and a
+/// choice of one that is not open opens it and shows its masters.
 #[test]
 fn more_shapes_files_every_built_in_stencil_by_category_checks_the_open_ones_and_opens_the_rest() {
+    const CATEGORIES: [&str; 5] = ["Business", "Flowchart", "General", "Network", "Software and Database"];
     let mut w = edit_window([1280.0, 900.0]);
-    // A new drawing from Basic Flowchart opens two of the five.
+    // A new drawing from Basic Flowchart opens two of the stencils.
     run_command(&mut w, "file.new", json!({"template": "basic_flowchart"}));
     w.rest();
     open_more_shapes(&mut w);
-    assert_eq!(
-        drawn_names(&w, "shapes.category."),
-        ["Flowchart", "General", "Software and Database", "Business", "Network"],
-        "the categories, the open ones' first"
-    );
+    assert_eq!(drawn_names(&w, "shapes.category."), CATEGORIES, "the categories, in alphabetical order");
+    close_menus(&mut w);
+    let (mut rows, mut checked) = (Vec::new(), Vec::new());
+    for category in CATEGORIES {
+        open_category(&mut w, category);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+        assert!(screen.contains_rect(rect_of(&w, "shapes.submenu")), "{category}: the submenu is inside the window");
+        rows.extend(drawn_names(&w, "shapes.more.").into_iter().filter(|n| n != "open"));
+        checked.extend(drawn_names(&w, "shapes.open."));
+        close_menus(&mut w);
+    }
     let mut all: Vec<&str> = diacraft_engine::stencil::stencils().iter().map(|s| s.name).collect();
     all.sort_unstable();
     assert!(all.len() >= 9 && all.contains(&"Network Devices"), "the shipped stencils: {all:?}");
-    let mut rows: Vec<String> = drawn_names(&w, "shapes.more.").into_iter().filter(|n| n != "open").collect();
     rows.sort();
-    assert_eq!(rows, all, "every built-in stencil has a row, open or not");
-    let mut checked = drawn_names(&w, "shapes.open.");
+    assert_eq!(rows, all, "every built-in stencil has a row in its category, open or not");
     checked.sort();
     assert_eq!(checked, ["Basic Flowchart", "Basic Shapes"], "the check marks are on the two the template opened");
-    // The rows stand under their category: Flowchart's first, then General's, then Software and Database's.
-    let y = |name: &str| rect_of(&w, name).center().y;
-    assert!(y("shapes.category.Flowchart") < y("shapes.more.Basic Flowchart") && y("shapes.more.Basic Flowchart") < y("shapes.category.General"));
-    assert!(
-        y("shapes.category.General") < y("shapes.more.Arrow Shapes") && y("shapes.more.Arrow Shapes") < y("shapes.category.Software and Database")
-    );
-    assert!(y("shapes.category.Software and Database") < y("shapes.more.Gane-Sarson"));
-    // The popup is inside the window.
-    let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
-    assert!(screen.contains_rect(rect_of(&w, "shapes.catalogue")), "the menu is inside the window");
     // A stencil that is not open: a click opens it, the window shows its masters, and it carries a check mark from then on.
     let engine_open = |w: &mut Window| -> Vec<String> {
         let list = w.state_mut().execute("stencil.list", &json!({})).expect("stencil.list");
         list["stencils"].as_array().expect("stencils").iter().filter_map(|s| s["id"].as_str().map(str::to_owned)).collect()
     };
     assert_eq!(engine_open(&mut w), ["flowchart", "basic"]);
+    open_category(&mut w, "General");
     click_on(&mut w, "shapes.more.Arrow Shapes");
     assert_eq!(engine_open(&mut w), ["flowchart", "basic", "arrows"], "the engine opened it, after the others");
     assert_eq!(w.state().window_state()["stencil"], "arrows", "and the window shows it");
     assert!(w.state().element("shapes.tile.Right Arrow").is_some(), "its masters are in the window");
-    open_more_shapes(&mut w);
+    open_category(&mut w, "General");
     let mut checked = drawn_names(&w, "shapes.open.");
     checked.sort();
-    assert_eq!(checked, ["Arrow Shapes", "Basic Flowchart", "Basic Shapes"]);
+    assert_eq!(checked, ["Arrow Shapes", "Basic Shapes"]);
+    close_menus(&mut w);
     // A stencil that is open is shown by a click and nothing is opened again.
+    open_category(&mut w, "Flowchart");
     click_on(&mut w, "shapes.more.Basic Flowchart");
     assert_eq!(w.state().window_state()["stencil"], "flowchart");
     assert_eq!(engine_open(&mut w), ["flowchart", "basic", "arrows"]);
     assert_eq!(w.state().ui_panics(), 0);
 }
 
-/// A narrow window: the menu keeps inside it and every row has room for its name.
+/// More Shapes, then the submenu of `category`.
+fn open_category(w: &mut Window, category: &str) {
+    open_more_shapes(w);
+    click_on(w, &format!("shapes.category.{category}"));
+    w.rest();
+}
+
+/// Escape closes the submenu and then the menu.
+fn close_menus(w: &mut Window) {
+    for _ in 0..2 {
+        crate::editing::key(w, egui::Key::Escape, egui::Modifiers::NONE);
+    }
+}
+
+/// A narrow window: the menus keep inside it and every row has room for its name.
 #[test]
 fn the_more_shapes_menu_fits_a_narrow_window() {
     let mut w = edit_window([700.0, 600.0]);
     run_command(&mut w, "file.new", json!({"template": "basic_flowchart"}));
     w.rest();
-    open_more_shapes(&mut w);
     let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
-    let catalogue = rect_of(&w, "shapes.catalogue");
-    assert!(screen.contains_rect(catalogue), "{catalogue:?} is inside {screen:?}");
-    for name in drawn_names(&w, "shapes.more.").into_iter().filter(|n| n != "open") {
-        let row = rect_of(&w, &format!("shapes.more.{name}"));
-        assert!(row.width() >= 100.0 && row.height() >= 20.0, "{name} has room: {row:?}");
+    for category in ["Flowchart", "General", "Software and Database"] {
+        open_category(&mut w, category);
+        let submenu = rect_of(&w, "shapes.submenu");
+        assert!(screen.contains_rect(submenu), "{category}: {submenu:?} is inside {screen:?}");
+        let names = drawn_names(&w, "shapes.more.");
+        for name in names.into_iter().filter(|n| n != "open") {
+            let row = rect_of(&w, &format!("shapes.more.{name}"));
+            assert!(row.width() >= 100.0 && row.height() >= 20.0, "{name} has room: {row:?}");
+        }
+        close_menus(&mut w);
     }
 }

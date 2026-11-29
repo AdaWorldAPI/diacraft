@@ -21,7 +21,7 @@
 //! **guide** (`guides.rs`) selects it, and its drag is `guide.move`.
 
 use diacraft_engine::snap::{Axis, BoxAt, Extras, OwnFrame, Rect, Use, is_square, rotation_step, snaps_in_its_own_axes};
-use egui::{CursorIcon, Modifiers, Pos2};
+use egui::{Context, CursorIcon, Modifiers, Pos2};
 use serde_json::{Value, json};
 
 use super::autoconnect::Side;
@@ -124,8 +124,8 @@ pub(super) enum Mode {
     Draw { tool: diacraft_engine::draw::pen::Tool, stroke: Vec<P>, onto: Option<super::draw::Onto> },
 }
 
-/// What a drag's landing was worked out for: the pointer's place, Shift, Alt, the document's revision, the zoom (which sets how far a target pulls and the grid's
-/// pitch: a zoom with the pointer still lands the drag elsewhere), the view (which a size match looks in) and how many answers the page's reader has given (a page
+/// What a drag's landing was worked out for: the pointer's place, Shift, Alt, the document's revision, the zoom (which sets how far a target pulls), the display
+/// scaling (which, with zoom, sets the grid pitch), the view (which a size match looks in) and how many answers the page's reader has given (a page
 /// that has just been made ready lands the drag again).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LandKey {
@@ -134,6 +134,7 @@ struct LandKey {
     alt: bool,
     revision: u64,
     scale: f64,
+    scaling: f64,
     view: [f64; 4],
     reads: u64,
 }
@@ -730,6 +731,7 @@ impl DiacraftApp {
             alt: gesture.alt,
             revision: self.session.revision(),
             scale: cx.view.scale(),
+            scaling: self.scaling(),
             view: view_of(cx),
             reads: self.ui.edit.reads_done,
         };
@@ -1017,9 +1019,10 @@ impl DiacraftApp {
         }
     }
 
-    /// The `snap` a command of the drag is sent with: the view's zoom and the visible part of the page, so that the engine snaps as the preview did.
-    pub(super) fn snap_param(cx: &Cx) -> Value {
-        json!({"zoom": cx.view.scale(), "view": view_of(cx)})
+    /// The `snap` a command of the drag is sent with: the view's zoom, the display's scaling (the grid drawn depends on it) and the visible part of the page, so that the
+    /// engine snaps as the preview did.
+    pub(super) fn snap_param(&self, cx: &Cx) -> Value {
+        json!({"zoom": cx.view.scale(), "scaling": self.scaling(), "view": view_of(cx)})
     }
 
     /// Keeps the `snap` of a command's answer, for `ui.inspect` and the tests: what the release snapped to and the shapes it held to guides.
@@ -1040,9 +1043,14 @@ impl DiacraftApp {
     }
 
     /// The button came up: the drag ends, and the one command it makes goes.
-    pub(super) fn finish_gesture(&mut self, cx: &Cx, at: Pos2, mods: Modifiers) {
+    pub(super) fn finish_gesture(&mut self, ctx: &Context, cx: &Cx, at: Pos2, mods: Modifiers) {
         self.update_gesture(cx, at, mods);
         let Some(gesture) = self.ui.edit.gesture.take() else { return };
+        // An actual primary drag on the drawing hands the keyboard to it: the search box keeps its words and results, but no longer takes Ctrl+Z, Delete and the
+        // drawing's other keys. A drag that stays over the pane starts no gesture, a pan and a scroll start none either, and Escape cancels one without reaching here.
+        if gesture.active {
+            self.give_keyboard_to_drawing(ctx);
+        }
         // The Text tool's press ends in a text box that is open, whether it was a click or a drag.
         if let Mode::TextBox { on } = gesture.mode {
             self.finish_text_box(cx, &gesture, on);
@@ -1145,7 +1153,7 @@ impl DiacraftApp {
         // With `snap` the distance the pointer gave is sent, with the axis Shift keeps it to (`lock`), and the engine holds and snaps it as the preview did, and holds the
         // shapes to a guide it pulled them to; without, the distance the preview showed (held to its axis by the window).
         let params = if landing.snap && landing.worked_out() {
-            let mut snap = Self::snap_param(cx);
+            let mut snap = self.snap_param(cx);
             if let (Some(axis), Some(words)) = (landing.lock, snap.as_object_mut()) {
                 words.insert("lock".to_owned(), json!(axis.name()));
             }
@@ -1175,7 +1183,7 @@ impl DiacraftApp {
         let mut params = json!({"id": id, "x": inch(x), "y": inch(y), "width": inch(width), "height": inch(height), "page": cx.page});
         if let (true, Some(map)) = (landing.snap, params.as_object_mut()) {
             // `keep` is the proportions a corner always keeps and a side with Shift: the engine works the kept box out of the box the handle made.
-            let mut snap = Self::snap_param(cx);
+            let mut snap = self.snap_param(cx);
             if let (true, Some(words)) = (landing.keep, snap.as_object_mut()) {
                 words.insert("keep".to_owned(), json!("proportions"));
             }
@@ -1196,7 +1204,7 @@ impl DiacraftApp {
         }
         let params = match gesture.landing.turn.filter(|_| gesture.landing.snap && gesture.landing.worked_out()) {
             Some(turning) => {
-                let mut snap = Self::snap_param(cx);
+                let mut snap = self.snap_param(cx);
                 if let Some(words) = snap.as_object_mut() {
                     words.insert("radius".to_owned(), json!(turning.radius));
                 }
@@ -1223,7 +1231,7 @@ impl DiacraftApp {
         let (x, y, width, height) = if landing.snap { raw } else { sized };
         let mut params = json!({"ids": ids, "x": inch(x), "y": inch(y), "width": inch(width), "height": inch(height), "page": cx.page});
         if let (true, Some(map)) = (landing.snap, params.as_object_mut()) {
-            let mut snap = Self::snap_param(cx);
+            let mut snap = self.snap_param(cx);
             if let (true, Some(words)) = (landing.keep, snap.as_object_mut()) {
                 words.insert("keep".to_owned(), json!("proportions"));
             }
@@ -1258,7 +1266,7 @@ impl DiacraftApp {
         // A free end is sent where the pointer was, with `snap`: the engine snaps it as the preview did, onto a connection point as glue.
         let mut params = json!({"from": from.param(), "to": to.param(), "page": cx.page});
         if let (true, Some(map)) = (gesture.landing.snap, params.as_object_mut()) {
-            map.insert("snap".to_owned(), Self::snap_param(cx));
+            map.insert("snap".to_owned(), self.snap_param(cx));
         }
         if let Some(answer) = self.run_edit("connector.add", &params)
             && let Some(id) = answer.get("id").and_then(serde_json::Value::as_u64).and_then(|id| u32::try_from(id).ok())
@@ -1294,7 +1302,7 @@ impl DiacraftApp {
     fn finish_reshape(&mut self, cx: &Cx, gesture: &Gesture, id: u32, end: Which) {
         let mut params = json!({"id": id, "end": end.word(), "target": gesture.target.param(), "page": cx.page});
         if let (true, Some(map)) = (gesture.landing.snap, params.as_object_mut()) {
-            map.insert("snap".to_owned(), Self::snap_param(cx));
+            map.insert("snap".to_owned(), self.snap_param(cx));
         }
         if let Some(answer) = self.run_edit("connector.reconnect", &params) {
             self.noted_snap(&answer);
@@ -1308,10 +1316,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stationary_drag_relands_on_the_new_displays_grid() {
+        let mut session = diacraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session
+            .execute("snap.set", &json!({"snap": true, "grid": true, "ruler": false, "guides": false, "dynamic_grid": false, "strength_grid": 20}))
+            .unwrap();
+        let made = session.execute("shape.draw", &json!({"page": 1, "tool": "rectangle", "points": [[3.0, 4.0], [4.2, 5.0]]})).unwrap();
+        let id = u32::try_from(made["id"].as_u64().unwrap()).unwrap();
+        let mut app = DiacraftApp::new(session, None).with_snap_reader(crate::snap_reader::SnapReader::inline());
+        let cx = Cx {
+            area: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
+            view: crate::canvas::view::View { center: (3.6, 4.5), ..Default::default() },
+            page: 1,
+            settings: app.page_settings_now(1).unwrap(),
+        };
+        assert!(app.ensure_scene(1));
+        let from = cx.area.center();
+        let to = cx.screen_at((3.73, 4.5));
+        app.begin_gesture(&cx, from, Modifiers::NONE);
+        // Warm the move's targets and settle the inline reader answer before changing the display.
+        app.update_gesture(&cx, to, Modifiers::NONE);
+        for (scaling, want) in [(1.0, 0.2), (1.25, 0.1), (1.0, 0.2), (1.25, 0.1)] {
+            app.ui.scaling = scaling;
+            app.update_gesture(&cx, to, Modifiers::NONE);
+            let dx = app.drag_preview().unwrap().delta.unwrap().0;
+            assert!((dx - want).abs() < 1e-6, "at {scaling} the preview moved {dx}, expected {want}");
+        }
+        app.finish_gesture(&Context::default(), &cx, to, Modifiers::NONE);
+        let shape = diacraft_engine::draw::shape_frame(app.session().document().unwrap(), 1, id).unwrap();
+        assert!((shape.x - 3.1).abs() < 1e-6, "the release follows the preview");
+    }
+
+    #[test]
     fn a_handle_is_found_within_reach_and_the_nearest_wins() {
         let cx = Cx {
             area: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)),
-            view: crate::canvas::view::View { zoom: 1.0, center: (2.0, 1.5), fitted: false },
+            view: crate::canvas::view::View { zoom: 1.0, center: (2.0, 1.5), ..crate::canvas::view::View::default() },
             page: 1,
             settings: crate::canvas::page_drawing::PageSettings::default(),
         };

@@ -57,14 +57,14 @@ env:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: 1
   # The same release as the gate's and the CI jobs': move all three together (docs/development.md).
-  RUST_VERSION: 1.100.0
+  RUST_VERSION: 1.100.1
 
 jobs:
   # What is being built: the tag (the name of the release and the build's own git release), the version in the file names (the tag without its `v`), the year of its commit,
   # and whether files are uploaded.
   plan:
     name: Plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       name: ${{ steps.plan.outputs.name }}
@@ -125,7 +125,7 @@ jobs:
   draft:
     name: Draft release
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -574,7 +574,7 @@ jobs:
     needs: [plan, draft]
     # Apple silicon. The Intel build is made on the same machine (a cross build, for the Intel Macs). Each build is packaged on its own, as a zip and a disk image (the owner,
     # 2026-11-25: there is no universal download, one program for both chips).
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       contents: write
@@ -778,7 +778,7 @@ jobs:
   site:
     name: Website and web app
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
       contents: read
@@ -839,7 +839,7 @@ jobs:
     name: SHA256SUMS.txt
     needs: [plan, linux, windows, macos]
     if: needs.plan.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -901,7 +901,7 @@ jobs:
     name: Deploy the websites
     needs: [plan, site, linux, windows, macos, checksums]
     if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.prerelease == 'false'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -911,7 +911,7 @@ jobs:
       cancel-in-progress: false
     env:
       NAME: ${{ needs.plan.outputs.name }}
-      WRANGLER_VERSION: 4.166.0
+      WRANGLER_VERSION: 4.169.0
       # wrangler sends Cloudflare a report of each command unless told not to.
       WRANGLER_SEND_METRICS: "false"
     steps:

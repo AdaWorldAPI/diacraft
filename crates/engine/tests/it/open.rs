@@ -41,7 +41,7 @@ impl Drop for Dir {
 
 fn drawing() -> Vec<u8> {
     VsdxBuilder::new()
-        .core("<cp:coreProperties xmlns:cp=\"urn:x\" xmlns:dc=\"urn:y\"><dc:title>Plant A</dc:title></cp:coreProperties>")
+        .core("<cp:coreProperties xmlns:cp=\"urn:x\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Plant A</dc:title></cp:coreProperties>")
         .master(MasterSpec::new(1, "M").shapes(&shape(4, "")))
         .page(PageSpec::new(1, "First").shapes(&shape(5, r#"<Cell N="Width" V="2"/>"#)))
         .page(PageSpec::new(2, "Second"))

@@ -31,7 +31,7 @@ pub(super) const SERIES: u8 = 8;
 pub const ID: &str = "orgchart";
 
 /// The name of the stencil, as the Shapes window shows it.
-pub const NAME: &str = "Organization Chart Shapes";
+pub const NAME: &str = super::names::stencil("orgchart");
 
 /// The user row that makes a shape a position of an org chart, and the value it holds: the kind of position.
 pub const MARKER_ROW: &str = "DiaCraftOrgPosition";
@@ -70,12 +70,12 @@ const fn master(at: u16, id: &'static str, name: &'static str, width: f64, heigh
 }
 
 pub(super) static MASTERS: [MasterSpec; 6] = [
-    master(1, "orgchart.executive", "Executive", 2.2, 1.0),
-    master(2, "orgchart.manager", "Manager", 2.0, 0.9),
-    master(3, "orgchart.position", "Position", 1.8, 0.8),
-    master(4, "orgchart.assistant", "Assistant", 1.6, 0.7),
-    master(5, "orgchart.consultant", "Consultant", 1.8, 0.8),
-    master(6, "orgchart.vacancy", "Vacancy", 1.8, 0.8),
+    master(1, "orgchart.executive", super::names::master("orgchart.executive"), 2.2, 1.0),
+    master(2, "orgchart.manager", super::names::master("orgchart.manager"), 2.0, 0.9),
+    master(3, "orgchart.position", super::names::master("orgchart.position"), 1.8, 0.8),
+    master(4, "orgchart.assistant", super::names::master("orgchart.assistant"), 1.6, 0.7),
+    master(5, "orgchart.consultant", super::names::master("orgchart.consultant"), 1.8, 0.8),
+    master(6, "orgchart.vacancy", super::names::master("orgchart.vacancy"), 1.8, 0.8),
 ];
 
 /// The look of the master `at` (its number in the series). **Every line is solid**: a dashed outline can leave a gap at the middle of a side, where a connector meets the shape, and the

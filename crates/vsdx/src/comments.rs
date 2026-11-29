@@ -9,12 +9,21 @@
 //! the part that is neither of the two lists, or a list's child that is neither entry, is not kept (`comments_unread_elements`, with the count), and a save that rewrites the part
 //! says so again.
 //!
-//! **Written** by [`root`]: `Comments` in the VSDX namespace, with the `ShowCommentTags` the model holds, then both lists. DiaCraft's replies ride as comments of the same page and
-//! shape after their comment (VSDX's part has no thread: `docs/diacraft-format.md`, the save note of comments), in the order the model holds them.
+//! **Written** by [`root`]: `Comments` in the VSDX namespace, with the `ShowCommentTags` the model holds, then both lists, the comments in `CommentID` order. VSDX's part has no thread,
+//! so a reply is written as a comment on the page and shape of its thread's first comment, with nothing that links the two, as the reference application writes one in a local
+//! file. Which comment answers which stays in DiaCraft's own record (`docs/diacraft-format.md`, the item `comments`), written when [`needs_record`] says so.
+//!
+//! **Threads on a read** ([`finish_threads`], once DiaCraft's record has been judged). With no record that fits the part, **each page-and-shape anchor is one thread**, the earliest
+//! `Date` first and the others replies to it, ties in `CommentID` order, as the reference application shows a file (the ruling on the open question Q7). Each thread's
+//! comments are then in the order of their dates, in the places the thread has.
+//!
+//! **Dates** are compared as instants ([`instant`]): a date with a `Z` or an offset says one, and a date with neither (the reference application's) is taken as UTC, as the
+//! digits of DiaCraft's own dates are. A date that says no instant comes after every one that does.
 //!
 //! **Never crash.** The tree is held in the pool and its items are charged before a comment is made; the count of authors and comments is checked against the caps before the list
 //! is built, and the text of each against the caps of the model ([`Comments::from_parts`] checks them all again).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use diacraft_doc::{
@@ -22,6 +31,9 @@ use diacraft_doc::{
 };
 use diacraft_opc::xml::{El, Node};
 use diacraft_sheetxml::price::{arc_str, raw_attr_bytes};
+use jiff::Timestamp;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 
 use crate::error::VsdxError;
 use crate::ns::{NS_2012, NS_REL, Scope, ScopeExt};
@@ -39,6 +51,83 @@ const MAX_CANDIDATES: usize = 4;
 /// What a comment costs the model beside its strings: the entry, its place in a chunk of the list and the `Arc` it is behind, at the codec's price for it.
 const COMMENT_BYTES: u64 = 352;
 const AUTHOR_BYTES: u64 = 256;
+
+/// The longest text read as a date: a date and time with a fraction and an offset is about 35 bytes, and a longer text is not looked into.
+const MAX_DATE_BYTES: usize = 64;
+
+/// The instant a comment's `Date` says: with a `Z` or an offset that instant, with neither the digits taken as UTC (see the module). `None` for any other text.
+fn instant(date: &str) -> Option<Timestamp> {
+    let date = date.trim();
+    if date.len() > MAX_DATE_BYTES {
+        return None;
+    }
+    date.parse::<Timestamp>().ok().or_else(|| Offset::UTC.to_timestamp(date.parse::<DateTime>().ok()?).ok())
+}
+
+/// The first whole second, in seconds since 1970 (UTC), that is at least a second after the date `date`: the earliest date of a reply to the comment dated so (R62 rule 4), or of an
+/// edit of it. `None` for text that says no date and time.
+#[must_use]
+pub fn second_after(date: &str) -> Option<i64> {
+    let at = instant(date)?;
+    // `as_second` cuts a fraction toward zero: a fraction after 1970 makes the next whole second the first that is not before the date.
+    at.as_second().checked_add(i64::from(at.subsec_nanosecond() > 0))?.checked_add(1)
+}
+
+/// The order of the comments of a thread (the ruling on Q7): by the instant of the date, one that says none last, then by `CommentID`.
+fn date_order(c: &Comment) -> (bool, Option<Timestamp>, u32) {
+    let at = instant(&c.date);
+    (at.is_none(), at, c.id)
+}
+
+/// The threads a comments part says by itself (the ruling on Q7): one for each page-and-shape anchor, its first comment the first in [`date_order`] and every other a reply to it.
+/// `(reply, first comment)` pairs. One sort of the list.
+fn anchor_links(comments: &Comments) -> Vec<(u32, u32)> {
+    let mut list: Vec<_> = comments.iter().map(|c| ((c.page, c.shape), date_order(c))).collect();
+    list.sort_unstable();
+    let mut links = Vec::new();
+    let mut thread = None;
+    for (anchor, (_, _, id)) in list {
+        match thread {
+            Some((of, first)) if of == anchor => links.push((id, first)),
+            _ => thread = Some((anchor, id)),
+        }
+    }
+    links
+}
+
+/// The threads of comments just read, once DiaCraft's record has been judged: with no record, each anchor is a thread; then each thread is in the order of its dates (see the module).
+pub(crate) fn finish_threads(comments: &mut Comments) {
+    if !comments.threads_recorded {
+        let links = anchor_links(comments);
+        comments.apply_threads(&links);
+    }
+    comments.order_threads(date_order);
+}
+
+/// Whether a save writes DiaCraft's record of the threads: when the threads are DiaCraft's own ([`Comments::threads_recorded`]), or when the comments part alone would be read as other
+/// threads than the drawing's (two threads on one anchor, a thread whose first comment is not its earliest). Threads read from the anchors alone, and still what the anchors say,
+/// are another program's and need none.
+pub(crate) fn needs_record(comments: &Comments) -> bool {
+    if comments.threads_recorded && comments.iter().any(|c| c.parent.is_some()) {
+        return true;
+    }
+    let read: HashMap<u32, u32> = anchor_links(comments).into_iter().collect();
+    comments.iter().any(|c| c.parent != read.get(&c.id).copied())
+}
+
+/// The comments as the part says them (R62 rules 1 and 3), each with its page and shape there: in `CommentID` order, and a reply on the anchor of its thread's first comment.
+pub(crate) fn written(comments: &Comments) -> Vec<(&Comment, u32, Option<u32>)> {
+    let firsts: HashMap<u32, (u32, Option<u32>)> = comments.iter().filter(|c| c.parent.is_none()).map(|c| (c.id, (c.page, c.shape))).collect();
+    let mut out: Vec<(&Comment, u32, Option<u32>)> = comments
+        .iter()
+        .map(|c| {
+            let (page, shape) = c.parent.and_then(|first| firsts.get(&first).copied()).unwrap_or((c.page, c.shape));
+            (&**c, page, shape)
+        })
+        .collect();
+    out.sort_by_key(|(c, _, _)| c.id);
+    out
+}
 
 /// The relationship type of the comments part.
 #[must_use]
@@ -351,11 +440,11 @@ pub fn root(c: &Comments) -> El {
             Node::El(El { name: "AuthorEntry".to_owned(), attrs, children: Vec::new() })
         })
         .collect();
-    let entries: Vec<Node> = c
-        .iter()
-        .map(|m| {
-            let mut attrs = vec![("AuthorID".to_owned(), m.author.to_string()), ("PageID".to_owned(), m.page.to_string())];
-            if let Some(shape) = m.shape {
+    let entries: Vec<Node> = written(c)
+        .into_iter()
+        .map(|(m, page, shape)| {
+            let mut attrs = vec![("AuthorID".to_owned(), m.author.to_string()), ("PageID".to_owned(), page.to_string())];
+            if let Some(shape) = shape {
                 attrs.push(("ShapeID".to_owned(), shape.to_string()));
             }
             attrs.push(("Date".to_owned(), m.date.to_string()));

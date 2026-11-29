@@ -1,11 +1,13 @@
-//! The tiles of the Shapes window: dragged onto the page they drop a shape, clicked they drop one at the middle of what is in view.
+//! The tiles of the Shapes window: dragged onto the page they drop a shape; the masters selected are inserted by Ctrl+Enter at the middle of what is in
+//! view. A click selects and places nothing (`shapes_window.rs`, and -35).
 //!
-//! A tile is enabled when it stands for a master that `stencil.list` gives and a drawing is open; the figures the stencil has no master for
-//! stay drawn and quiet. The master is dropped by its id, whatever stencil it is in. The drop is `shape.drop`, one undo step; the new shape
+//! A tile is enabled when it stands for a master that `stencil.list` gives and a drawing is open. The master is dropped by its id, whatever stencil it is in. The drop is `shape.drop`, one undo step; the new shape
 //! is selected. **It is sent with `snap`**: the engine snaps the new shape's box by the document's Snap and Glue settings and holds it to
 //! a guide it is pulled to, and the ghost that follows the pointer is shown where the engine's snap puts its box (`snapping.rs`), worked out once for
 //! each place of the pointer ([`TileLanding`]), with the master's own connection points pulled with it as `shape.drop` pulls the new shape's. Alt held
 //! drops it where it is.
+//!
+//! **The ghost is the shape's outline, dashed, at the size the drop makes**.
 //!
 //! **The ghost is the shape the drop makes** (U49). A master is not dropped at the size it is listed at: beyond the range of eight of the page's drawing scale it keeps its size
 //! on paper, and a group whose height follows its text has the height of its text. So the engine drops the master on a copy of the document
@@ -16,8 +18,8 @@ use std::sync::Arc;
 
 use diacraft_engine::draw::units_per_inch;
 use diacraft_engine::snap::{DropMaster, DropPreview, Extras, Rect as SnapRect, drop_preview, size_on_paper};
-use egui::{CursorIcon, Id, LayerId, Order, Rect, Response, Stroke, Ui, vec2};
-use serde_json::json;
+use egui::{CursorIcon, Id, LayerId, Order, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2};
+use serde_json::{Value, json};
 
 use super::geom::{self, P};
 use super::inch;
@@ -26,10 +28,18 @@ use crate::app::DiacraftApp;
 use crate::stencils::MasterInfo;
 use crate::theme::Tokens;
 
-/// How many steps down and to the right a click on a tile looks for a free place before it settles for the middle.
+/// How many steps down and to the right an insert looks for a free place before it settles for the middle.
 const FREE_PLACE_TRIES: u32 = 24;
 /// How near, in inches, another shape's middle may be for a place to count as taken.
 const TAKEN: f64 = 0.2;
+/// The dash and the gap of the preview's outline, in points.
+const DASH: f32 = 4.0;
+const GAP: f32 = 3.0;
+
+/// The shape a `shape.drop` answered with.
+fn new_shape(answer: &Value) -> Option<u32> {
+    answer.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok())
+}
 
 /// A tile being dragged from the Shapes window.
 #[derive(Clone)]
@@ -39,6 +49,17 @@ pub struct TileDrag {
 
 /// Where a master dropped now would land: the page, its centre there, and what the snap pulled it to.
 type DropLanding = (u32, P, Vec<Mark>);
+
+/// The master, page, drawing generation and revision used for a preview.
+type TileSource = (String, u32, u64, u64);
+
+/// The view parameters supplied to both the preview snap and the engine drop that commits it.
+#[derive(Clone, Copy, PartialEq)]
+struct DropView {
+    zoom: f64,
+    scaling: f64,
+    bounds: [f64; 4],
+}
 
 /// What dropping the master of the tile being dragged would make, on one page: the box's size on paper (the engine's drop on a copy of the document: `preview`, or, when the drop
 /// cannot be made there, the size the range of eight gives the master) and the preview, which gives the places the master brings.
@@ -52,14 +73,23 @@ pub struct TileShape {
 
 /// A [`TileShape`] and what it was made for: the master, the page, and the drawing's generation and revision. A frame with all of them as they were makes no drop.
 pub struct TileShapeKept {
-    key: (String, u32, u64, u64),
+    key: TileSource,
     shape: TileShape,
 }
 
-/// Where the tile being dragged would land, and what that was worked out for: the master, the page and the place under the pointer, Alt, the zoom, the
-/// drawing's generation and revision, the view, and how many answers the page's reader has given. A frame with all of them as they were asks the snap nothing.
+/// The inputs to a held frame's snap. An unchanged frame reuses the landing.
+#[derive(PartialEq)]
+struct LandingKey {
+    source: TileSource,
+    at: P,
+    alt: bool,
+    view: DropView,
+    reads_done: u64,
+}
+
+/// The last page landing shown for the dragged tile.
 pub struct TileLanding {
-    key: (String, u32, P, bool, f64, u64, u64, [f64; 4], u64),
+    key: LandingKey,
     landing: DropLanding,
     /// Whether the landing is the engine's snap, and not the drop as the pointer made it (Alt held, or the page not ready yet): **the release is sent with `snap` only when
     /// the ghost it shows was snapped**, since a release that snapped what the ghost did not would land somewhere the ghost never was.
@@ -88,7 +118,10 @@ impl DiacraftApp {
             let over = self.canvas_page_point(&ctx);
             ctx.set_cursor_icon(if over.is_some() { CursorIcon::Copy } else { CursorIcon::NoDrop });
             let shape = self.tile_shape(master, over.map(|(_, at)| (sent(at.0), sent(at.1))));
-            let landing = over.map(|(page, at)| self.drop_landing(&ctx, page, master, at, shape.as_ref()));
+            let landing = over.map(|(cx, at)| self.drop_landing(&ctx, &cx, master, at, shape.as_ref()));
+            if landing.is_none() {
+                self.ui.edit.tile_landing = None;
+            }
             self.ui.edit.tile_ghost = self.paint_tile_ghost(&ctx, master, landing.as_ref(), shape.as_ref());
         }
         if response.drag_stopped() && self.ui.edit.tile.take().is_some() {
@@ -103,27 +136,36 @@ impl DiacraftApp {
             if self.auto_drop_master(&ctx, master) {
                 return;
             }
-            if let Some((page, at)) = self.canvas_page_point(&ctx) {
+            if let Some((cx, at)) = self.canvas_page_point(&ctx) {
                 let alt = ctx.input(|i| i.modifiers.alt);
-                match shown.filter(|t| !alt && t.key.1 == page) {
-                    // **The drop is the ghost**: the place the ghost was worked out for, with `snap` only if the ghost was snapped. A ghost that went as the pointer
-                    // made it (the reader had not answered yet) is dropped where it was, with no `snap`, whatever the page has become ready for since.
-                    Some(t) => self.drop_master(page, master, t.key.2, t.snapped),
-                    // No ghost was shown (the button came up before one was), or Alt is held: where the pointer is, snapped unless Alt says not.
-                    None => self.drop_master(page, master, (sent(at.0), sent(at.1)), !alt),
+                let (centre, snap) = match shown.filter(|t| !alt && t.key.source == self.tile_source(cx.page, master)) {
+                    // The command repeats the last visible snap, even if the display changed on release.
+                    // A ghost drawn before the reader was ready still goes without snap.
+                    Some(t) => (t.key.at, t.snapped.then_some(t.key.view)),
+                    None => ((sent(at.0), sent(at.1)), (!alt).then(|| self.drop_view(&cx))),
+                };
+                // A master that reached the page takes the keyboard with it: the search box stays as it is, and the keys that act on the drawing are the drawing's.
+                if self.drop_master(cx.page, master, centre, snap) {
+                    self.give_keyboard_to_drawing(&ctx);
                 }
             }
-        } else if response.clicked() {
-            self.drop_at_middle(master);
         }
     }
 
     /// The page on view and the point of it under the pointer, if the pointer is over the drawing area.
-    fn canvas_page_point(&mut self, ctx: &egui::Context) -> Option<(u32, P)> {
+    fn canvas_page_point(&mut self, ctx: &egui::Context) -> Option<(super::Cx, P)> {
         let page = self.current_page()?;
         let cx = self.cx_of(page)?;
         let pointer = ctx.input(|i| i.pointer.latest_pos())?;
-        cx.area.contains(pointer).then(|| (page, cx.page_at(pointer)))
+        cx.area.contains(pointer).then(|| (cx, cx.page_at(pointer)))
+    }
+
+    fn tile_source(&self, page: u32, master: &MasterInfo) -> TileSource {
+        (master.key(), page, self.ui.generation, self.session.revision())
+    }
+
+    fn drop_view(&self, cx: &super::Cx) -> DropView {
+        DropView { zoom: cx.view.scale(), scaling: self.scaling(), bounds: view_of(cx) }
     }
 
     /// What dropping `master` on the page on view would make, worked out **once for a drag**: the engine drops the master on a copy of the document (`snap::drop_preview`, which
@@ -132,13 +174,12 @@ impl DiacraftApp {
     /// places are the same wherever the shape goes, moved by the distance (`DropPreview::rect_at`, `points_at`). `None` with no drawing, or no page.
     fn tile_shape(&mut self, master: &MasterInfo, centre: Option<P>) -> Option<TileShape> {
         let page = self.current_page()?;
-        let key = (master.key(), page, self.ui.generation, self.session.revision());
+        let key = self.tile_source(page, master);
         if let Some(kept) = self.ui.edit.tile_shape.as_ref().filter(|kept| kept.key == key) {
             return Some(kept.shape.clone());
         }
         let doc = self.session.document()?;
-        let centre =
-            centre.or_else(|| crate::canvas::page_drawing::page_settings(doc, page).map(|s| (sent(s.size.0 / 2.0), sent(s.size.1 / 2.0))))?;
+        let centre = centre.or_else(|| self.page_settings_now(page).map(|s| (sent(s.size.0 / 2.0), sent(s.size.1 / 2.0))))?;
         let preview = match &master.stencil {
             None => diacraft_engine::stencil::find_master(&master.id).and_then(|spec| drop_preview(doc, page, DropMaster::Stock(spec), centre)),
             Some(file) => {
@@ -158,12 +199,12 @@ impl DiacraftApp {
     /// Where a master dropped centred at `at` lands: its box (`shape`'s size, which is the size of the shape the drop makes) snapped by the engine's snap on the kept page, as `shape.drop`
     /// snaps it, with the master's own connection points pulled with it (the places the new shape will have, which the command reads off the shape it makes: `shape`'s preview, moved
     /// to `at`). Alt held leaves it where it is. Worked out again only when the pointer, Alt, the zoom, the view or the drawing changed.
-    fn drop_landing(&mut self, ctx: &egui::Context, page: u32, master: &MasterInfo, at: P, shape: Option<&TileShape>) -> DropLanding {
+    fn drop_landing(&mut self, ctx: &egui::Context, cx: &super::Cx, master: &MasterInfo, at: P, shape: Option<&TileShape>) -> DropLanding {
         let at = (sent(at.0), sent(at.1));
         let alt = ctx.input(|i| i.modifiers.alt);
-        let Some(cx) = self.cx_of(page) else { return (page, at, Vec::new()) };
-        let view = view_of(&cx);
-        let key = (master.key(), page, at, alt, cx.view.scale(), self.ui.generation, self.session.revision(), view, self.ui.edit.reads_done);
+        let page = cx.page;
+        let view = self.drop_view(cx);
+        let key = LandingKey { source: self.tile_source(page, master), at, alt, view, reads_done: self.ui.edit.reads_done };
         if let Some(kept) = self.ui.edit.tile_landing.as_ref().filter(|t| t.key == key) {
             return kept.landing.clone();
         }
@@ -183,7 +224,7 @@ impl DiacraftApp {
                         Vec::new(),
                     ),
                 };
-                match self.snap_box(page, rect, &[], &own, cx.view.scale(), Extras { view: Some(view), ..Extras::default() }) {
+                match self.snap_box(page, rect, &[], &own, view.zoom, Extras { view: Some(view.bounds), ..Extras::default() }) {
                     Some(snapped) => ((page, (at.0 + snapped.dx, at.1 + snapped.dy), snapped.marks), true),
                     None => ((page, at, Vec::new()), false),
                 }
@@ -195,50 +236,101 @@ impl DiacraftApp {
         landing
     }
 
-    /// Drops the master centred at `centre` on `page` and selects it; with `snap`, the engine snaps it by the document's settings, at the view's zoom.
-    fn drop_master(&mut self, page: u32, master: &MasterInfo, centre: P, snap: bool) {
+    /// Drops the master centred at `centre` on `page` and selects it; with `snap`, the engine snaps it by the document's settings in that view. → whether
+    /// the drop made a shape.
+    fn drop_master(&mut self, page: u32, master: &MasterInfo, centre: P, snap: Option<DropView>) -> bool {
+        let params = Self::drop_params(page, master, centre, snap);
+        let Some(answer) = self.run_edit("shape.drop", &params) else { return false };
+        self.ui.edit.last_snap = answer.get("snap").cloned();
+        let Some(id) = new_shape(&answer) else { return false };
+        self.keep_preview(page, &[id]);
+        self.select(&[id]);
+        // A master that holds a field with Ask on drop has the values asked for (`shape_data.rs`).
+        self.ask_for_data(page, id);
+        true
+    }
+
+    /// What `shape.drop` takes to drop `master` centred at `centre` on `page`.
+    fn drop_params(page: u32, master: &MasterInfo, centre: P, snap: Option<DropView>) -> Value {
         let mut params = json!({"master": master.id, "page": page, "x": inch(centre.0), "y": inch(centre.1)});
         // A master of a stencil file is dropped from that stencil.
         if let (Some(stencil), Some(map)) = (&master.stencil, params.as_object_mut()) {
             map.insert("stencil".to_owned(), json!(stencil));
         }
-        // `snap` carries the zoom and the visible part of the page (`view`: a drop has no use for it, and the window sends it with every snapping command).
-        let view = self.ui.page.and_then(|p| self.cx_of(p)).map(|cx| view_of(&cx));
-        if let (true, Some(zoom), Some(map)) = (snap, self.current_scale(), params.as_object_mut()) {
-            map.insert("snap".to_owned(), view.map_or_else(|| json!({"zoom": zoom}), |view| json!({"zoom": zoom, "view": view})));
+        // `snap` carries the zoom, the display's scaling and the visible part of the page (`view`: a drop has no use for it, and the window sends it with every snapping
+        // command).
+        if let (Some(view), Some(map)) = (snap, params.as_object_mut()) {
+            map.insert("snap".to_owned(), json!({"zoom": view.zoom, "scaling": view.scaling, "view": view.bounds}));
         }
-        let Some(answer) = self.run_edit("shape.drop", &params) else { return };
-        self.ui.edit.last_snap = answer.get("snap").cloned();
-        if let Some(id) = answer.get("id").and_then(serde_json::Value::as_u64).and_then(|id| u32::try_from(id).ok()) {
-            self.keep_preview(page, &[id]);
-            self.select(&[id]);
-            // A master that holds a field with Ask on drop has the values asked for (`shape_data.rs`).
-            self.ask_for_data(page, id);
+        params
+    }
+
+    /// Inserts `masters` on the page on view (Ctrl+Enter), in **one undo step**: each at the middle of the part of the page in view, a
+    /// step of the grid down and to the right of the one before while that place is taken (where the reference puts them is not known). The new
+    /// shapes are selected.
+    pub(crate) fn insert_masters(&mut self, masters: &[MasterInfo]) {
+        let Some(page) = self.current_page() else { return };
+        let Some(cx) = self.cx_of(page) else { return };
+        let snap = Some(self.drop_view(&cx));
+        let places = self.free_places(page, &cx, masters.len());
+        if let ([master], [at]) = (masters, places.as_slice()) {
+            self.drop_master(page, master, *at, snap);
+            return;
+        }
+        let steps: Vec<Value> = masters
+            .iter()
+            .zip(&places)
+            .map(|(master, at)| json!({"command": "shape.drop", "params": Self::drop_params(page, master, *at, snap)}))
+            .collect();
+        let Some(answer) = self.run_edit("command.batch", &json!({"commands": steps, "label": "Insert Shapes"})) else { return };
+        let ids: Vec<u32> =
+            answer.get("results").and_then(Value::as_array).map(|results| results.iter().filter_map(new_shape).collect()).unwrap_or_default();
+        if !ids.is_empty() {
+            self.keep_preview(page, &ids);
+            self.select(&ids);
+            self.ask_for_inserted_data(page, ids.into_iter());
         }
     }
 
-    /// A click on a tile: **Assumed: it drops the shape at the middle of the part of the page in view** (the pointer is not on the page), a
-    /// step of the grid down and to the right of the last one while that place is taken. The place is snapped by the engine, as a drop by the pointer is.
-    fn drop_at_middle(&mut self, master: &MasterInfo) {
-        let Some(page) = self.current_page() else { return };
-        let Some(cx) = self.cx_of(page) else { return };
+    /// `count` places on the page: the first free one from the middle of what is in view, stepping a grid pitch down and to the right, then the next
+    /// free one after it, and so on. A place is taken by a shape whose middle, or by a place already chosen, lies within [`TAKEN`]. Once the steps
+    /// run off the page the rest go to the middle. The walk looks at no more than [`FREE_PLACE_TRIES`] places more than it needs.
+    fn free_places(&mut self, page: u32, cx: &super::Cx, count: usize) -> Vec<P> {
         self.ensure_scene(page);
         let (w, h) = cx.settings.size;
         let middle = cx.page_at(cx.area.center());
         let base = (sent(middle.0.clamp(0.0, w)), sent(middle.1.clamp(0.0, h)));
-        let (gx, gy) = self.grid_pitch(&cx);
+        let (gx, gy) = self.grid_pitch(cx);
         let taken = |p: P| self.ui.edit.scene.as_ref().is_some_and(|s| s.items.iter().any(|i| geom::distance(i.centre(), p) < TAKEN));
-        let centre = (0..FREE_PLACE_TRIES)
-            .map(|k| (base.0 + f64::from(k) * gx, base.1 - f64::from(k) * gy))
-            .find(|p| !taken(*p) && p.0 <= w && p.1 >= 0.0)
-            .unwrap_or(base);
-        self.drop_master(page, master, centre, true);
+        let last = FREE_PLACE_TRIES.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
+        let mut places: Vec<P> = Vec::with_capacity(count);
+        let mut step = 0;
+        for _ in 0..count {
+            let mut chosen = base;
+            while step < last {
+                let p = (base.0 + f64::from(step) * gx, base.1 - f64::from(step) * gy);
+                step += 1;
+                if p.0 <= w && p.1 >= 0.0 && !taken(p) && !places.iter().any(|q| geom::distance(*q, p) < TAKEN) {
+                    chosen = p;
+                    break;
+                }
+            }
+            places.push(chosen);
+        }
+        places
     }
 
-    /// The outline of the shape that would be dropped, at the page's zoom and the size the drop makes it: over the page where the snap puts it, with what it snapped to; elsewhere
-    /// following the pointer.
-    fn paint_tile_ghost(&self, ctx: &egui::Context, master: &MasterInfo, landing: Option<&DropLanding>, shape: Option<&TileShape>) -> Option<Rect> {
+    /// The preview of the shape that would be dropped: its outline at the page's zoom and the size the drop makes it, filled with the
+    /// editing tint and drawn dashed; over the page where the snap puts it, with what it snapped to, elsewhere following the pointer.
+    fn paint_tile_ghost(
+        &mut self,
+        ctx: &egui::Context,
+        master: &MasterInfo,
+        landing: Option<&DropLanding>,
+        shape: Option<&TileShape>,
+    ) -> Option<Rect> {
         let (Some(pointer), Some(scale)) = (ctx.input(|i| i.pointer.latest_pos()), self.current_scale()) else { return None };
+        let outline = if master.directed_preview() { None } else { self.outline_of(master) };
         let t = Tokens::get(ctx);
         // The size of the shape the drop makes, in paper inches (`tile_shape`): the master's own only when there is no drawing to drop it on.
         let (width, height) = shape.map_or((master.width, master.height), |s| (s.width, s.height));
@@ -248,14 +340,38 @@ impl DiacraftApp {
         let rect = Rect::from_center_size(centre, size);
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("tile_ghost")));
         let colour = if over.is_some() { t.edit_line } else { t.text_disabled };
+        let pen = Stroke::new(1.0, colour);
+        let dashed = |path: &[Pos2]| painter.extend(Shape::dashed_line(path, pen, DASH, GAP));
         if master.directed_preview() {
-            painter.arrow(rect.left_center(), rect.right_center() - rect.left_center(), Stroke::new(1.5, colour));
+            dashed(&[rect.left_center(), rect.right_center()]);
+        } else if let Some(figure) = outline {
+            // The figure's box (its longer side 1, y up) stretched over the shape's.
+            let (across, up) = figure.aspect;
+            let place = |p: &P| {
+                let along = |value: f64, side: f64| if side > 1.0e-9 { (value / side) as f32 } else { 0.5 };
+                pos2(rect.left() + along(p.0, across) * rect.width(), rect.bottom() - along(p.1, up) * rect.height())
+            };
+            for (points, triangles) in &figure.areas {
+                let mut mesh = egui::Mesh::default();
+                for p in points {
+                    mesh.colored_vertex(place(p), t.edit_fill);
+                }
+                for [a, b, c] in triangles {
+                    if let (Ok(a), Ok(b), Ok(c)) = (u32::try_from(*a), u32::try_from(*b), u32::try_from(*c))
+                        && [a, b, c].iter().all(|n| (*n as usize) < points.len())
+                    {
+                        mesh.add_triangle(a, b, c);
+                    }
+                }
+                painter.add(Shape::mesh(mesh));
+                dashed(&points.iter().map(&place).collect::<Vec<_>>());
+            }
+            for line in &figure.lines {
+                dashed(&line.iter().map(&place).collect::<Vec<_>>());
+            }
         } else {
             painter.rect_filled(rect, 2.0, t.edit_fill);
-            painter.add(egui::Shape::closed_line(
-                vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()],
-                Stroke::new(1.5, colour),
-            ));
+            dashed(&[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()]);
         }
         if let Some((cx, _, marks)) = &over {
             super::paint::paint_marks(&painter.with_clip_rect(cx.area), &t, cx, marks);

@@ -63,6 +63,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
              ids: array of whole numbers, optional, the shapes that move (never a target, and with a box their connection points are pulled with it, where the box would put them), one shape with keep or rotate; \
              connect: boolean, optional, the place is the end of a connector (glue targets as well), and goes with x and y alone: not with a box, edges, nudge, keep or rotate; \
              zoom: number, optional, screen points to an inch (default 96); \
+             scaling: number, optional, the screen's device pixels to a point (default 1 at 100% display scaling, 1.25 at 125%), which the grid's lines depend on; \
              edges: array of text, optional, with a box: the sides of it that a resize moves, from left, bottom, right and top, and the answer's box is the one the resize comes to; \
              keep: text, optional, proportions, with edges: the resize keeps the proportions of the one shape in ids and snaps inside them, the answer's landed being the box; \
              lock: text, optional, x or y, with a place or a box: the move keeps to that page axis, the snap goes along it only, and the box is where the move keeps it; \
@@ -314,6 +315,7 @@ fn at(s: &mut Session, p: &Value) -> Result<Value> {
     if !crate::snap::takes_zoom(zoom) {
         return Err(bad(ID, format!("`zoom` must be a number above 0, {}", snap_params::ZOOM_WORDS)));
     }
+    let scaling = snap_params::scaling_word(p.get("scaling"), ID, "scaling")?;
     let has_box = left.is_some() || bottom.is_some() || right.is_some() || top.is_some();
     // The end of a connector is a place: with a box, a resize, a press, a kept ratio or a turn it would be taken for something it does not do (a box asked as the end of a connector is
     // pulled by no place of the shapes it lines up with, and the words of a resize, a press and a turn have no end to glue), so it is refused in words.
@@ -376,7 +378,7 @@ fn at(s: &mut Session, p: &Value) -> Result<Value> {
     let press = words.nudge.map(|(axis, forward, tick)| Nudge {
         axis,
         forward,
-        tick: tick.unwrap_or_else(|| snap_params::ruler_tick(read.as_deref(), axis, zoom)),
+        tick: tick.unwrap_or_else(|| snap_params::ruler_tick(read.as_deref(), axis, zoom, scaling)),
     });
     // The box the shapes align by is the box `shape.move` snaps (the box round a turned shape's paths), and the connection points of the shapes named in `ids` are pulled
     // with a box, where the box would put them.
@@ -394,7 +396,7 @@ fn at(s: &mut Session, p: &Value) -> Result<Value> {
             .map(|f| OwnFrame { centre: (f.centre.0 + r.x0 - b.rect.x0, f.centre.1 + r.y0 - b.rect.y0), ..f }),
         _ => None,
     };
-    let ask = Ask { lock: words.lock, view: words.view, keep: words.keep, ratio, pressed: press, frame, ..Ask::at_zoom(zoom) };
+    let ask = Ask { scaling, lock: words.lock, view: words.view, keep: words.keep, ratio, pressed: press, frame, ..Ask::at_zoom(zoom) };
     let mut snapped = snap_params::run_with(doc, read.as_deref(), subject, using, &moving, &own, ask);
     if let Some(b) = &bounds {
         snapped.corner_boxes = b.by_corners;

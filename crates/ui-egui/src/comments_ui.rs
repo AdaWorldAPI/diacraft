@@ -118,7 +118,8 @@ fn row_of(v: &Value) -> Option<Row> {
         initials: text("initials"),
         text: text("text"),
         date: age_of(v.get("date").and_then(Value::as_str).unwrap_or("")),
-        edited: v.get("edit_date").is_some_and(|d| !d.is_null()),
+        // A comment never edited has its date as its edit date.
+        edited: v.get("edit_date").is_some_and(|d| !d.is_null() && Some(d) != v.get("date")),
         done: v.get("done").and_then(Value::as_bool).unwrap_or(false),
         anchor: (at("x"), at("y")),
         head: v.get("shape_text").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
@@ -755,6 +756,15 @@ mod tests {
 
     fn area() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))
+    }
+
+    #[test]
+    fn a_comment_is_said_to_be_edited_only_when_its_edit_date_is_not_its_date() {
+        // A comment never edited has its date as its edit date.
+        let edited = |edit: Value| row_of(&json!({"id": 1, "page": 1, "date": "2031-03-07T10:00:00Z", "edit_date": edit})).unwrap().edited;
+        assert!(!edited(Value::Null));
+        assert!(!edited(json!("2031-03-07T10:00:00Z")));
+        assert!(edited(json!("2031-03-07T10:00:01Z")));
     }
 
     /// 96 points to the inch, from the page's lower left at the area's lower left.

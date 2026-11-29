@@ -55,7 +55,9 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ["File"],
             Some("Cmd+O"),
             "path: the drawing, stencil or template file to open (.diacraft, .diacraft-stencil or .diacraft-template, DiaCraft's own, or .vsdx, .vsdm, .vssx, .vssm, .vstx or .vstm), \
-             or an OpenDocument drawing (.odg) or drawing template (.otg): the file's own type decides, not its extension, and a flat drawing .fodg is read, saved back as a flat file by file.save, and saved by file.save_as as a .diacraft file, an .odg or a VSDX type, as any drawing is, but never as a .fodg; \
+             or an OpenDocument drawing (.odg) or drawing template (.otg): the file's own type decides, not its extension, and a flat drawing .fodg is read, saved back as a flat file by file.save, and saved by file.save_as as a .diacraft file, an .odg or a VSDX type, as any drawing is, but never as a .fodg, \
+             or a draw.io diagram (.drawio or .dio, and any file whose bytes are one, a .xml among them, since the bytes decide and the window's Open dialog lists only .drawio and .dio): it opens as a new drawing that has no file, \
+             clean and with nothing to undo, which file.save_as writes as a .diacraft file, an .odg or a VSDX type, and the result's imported field says what the open left out, drew plainly or routed again (the diagram's own file is never written); \
              edit_template: true to open a template file itself, to change the template (false when left out: a template opens as a new drawing made from it, \
              which has no file until it is saved with file.save_as)",
             always,
@@ -521,6 +523,16 @@ fn make_save(s: &Session, cmd: &str, path: &Path, by_extension: bool, force: boo
     let ordered: Option<Arc<Document>> = if original.is_none() || by_extension { doc.pages_background_first().map(Arc::new) } else { None };
     let reordered = ordered.is_some();
     let settled: Arc<Document> = ordered.unwrap_or_else(|| Arc::clone(&doc));
+    // **An old whole-shape glue is given its formulas by a save that writes the file again**. The application drops a whole-shape `Connect` row whose end cells
+    // hold no glue formula, and a file of an earlier build can hold plain places there. A save into the file after a change, and any Save As, give the ends of a connector of DiaCraft's the cells
+    // that a save across gives them (another program's own ends are kept), on every page, as `write/diacraft.rs` takes an old declaration out of DiaCraft's part. **A Save As also
+    // gives an old connector of DiaCraft's the cells that make it one the application routes**, which a Save into the file gives only to a connector an edit
+    // routed again. The cells **become the drawing's**, like the order above (no undo step), so that the next save compares the file with a drawing that holds them. A Save with no change writes
+    // the pages as they were read. (A save from the model dresses its own copy below.)
+    let dressed =
+        if original.is_some() { across::onto::for_splice(&settled, by_extension, s.is_dirty()).map_err(|why| failed(cmd, why))? } else { None };
+    let adopts_what_was_settled = reordered || dressed.is_some();
+    let settled: Arc<Document> = dressed.map(Arc::new).unwrap_or(settled);
     let (to_write, not_recorded) = with_stencil_list(s, &settled, StencilList::of_vsdx(named.kind));
     // **A save across**: a drawing that stands on an `.odg` takes the package data of that file as it is now (as a save as `.diacraft` does), and the model writer is given the drawing
     // as the other format needs it: the objects left out when asked, and the picture box of a picture an `.odg` held (`across::onto`).
@@ -588,10 +600,8 @@ fn make_save(s: &Session, cmd: &str, path: &Path, by_extension: bool, force: boo
     // `"fr-FR"` is read by the program that opens the file as an error and falls back to a language of its own. The writer is handed the drawing with the cells so written, so that the check after the
     // save compares the file with the drawing it was written from (a formula it did not keep would be a difference), and the drawing becomes what the file reads as. A save into a file writes the
     // cells an edit wrote the same way, and leaves the ones the file holds as they are.
-    let to_write = match from_model.then(|| diacraft_vsdx::plain_languages(&to_write, None)).flatten() {
-        Some(plain) => std::borrow::Cow::Owned(plain),
-        None => to_write,
-    };
+    let plain = from_model.then(|| diacraft_vsdx::plain_languages(&to_write, None)).flatten();
+    let to_write = plain.map_or(to_write, std::borrow::Cow::Owned);
     // **A built-in master of the old form has the `UniqueID` it has today in every VSDX file written** (owner ruling 2026-11-28, on every route: a save into the file, the model
     // writer, a Save As, a stencil or a template type). The application that opens a file keeps the first three groups of a master's `UniqueID`, and 0.2.3 and the first builds of 0.2.4 wrote the
     // `BaseID`'s text, which is one in those groups for every master of a stencil. The writer is handed the drawing with the `UniqueID` of such a master replaced (its `BaseID` stays, and every other
@@ -599,9 +609,32 @@ fn make_save(s: &Session, cmd: &str, path: &Path, by_extension: bool, force: boo
     // repairs the same masters again to the same ids, finds nothing to change. The drawing in the session keeps the ids it was read with (no edit, no undo step; a lookup of a master is by its `BaseID`),
     // and the repair is **no edit of the content**: a drawing that is as it was read keeps the bookkeeping of an unedited visit (the program's name, the time and the thumbnail the file had), whose rule
     // is about what the drawing says and shows, and a master's `UniqueID` is neither.
-    let to_write = match crate::stencil::repair_old_ids(&to_write) {
-        Some(repaired) => std::borrow::Cow::Owned(repaired),
-        None => to_write,
+    let repaired = crate::stencil::repair_old_ids(&to_write);
+    let to_write = repaired.map_or(to_write, std::borrow::Cow::Owned);
+    // **What a stencil file says** (to -3; `stencil_meta`): its title, its masters' prompts and no Quick Shapes, in the copy that is written and never in
+    // the drawing. A save into its own file with no change writes that file as it was.
+    let written_kind = if by_extension {
+        named.kind
+    } else {
+        source.as_ref().and_then(OpenFile::extension).and_then(Variant::from_extension).map_or(named.kind, |v| v.kind)
+    };
+    let stencil = written_kind == Kind::Stencil;
+    let into_own_file =
+        original.is_some() && (!by_extension || own.as_ref().is_some_and(|(_, resolved, _)| is_the_open_drawing(&target, Some(resolved))));
+    let dressed = if stencil {
+        // Match the same master on either side of the old-ID repair, including the first save back into a legacy stencil. Subsequent saves keep the prompt the file already holds.
+        let repaired = baseline.as_deref().and_then(crate::stencil::repair_old_ids);
+        let held = repaired.as_ref().or(baseline.as_deref());
+        stencil_meta::for_file(&to_write, &stencil_meta::Save { new_file: !into_own_file, rewrites: !into_own_file || s.is_dirty(), held })
+    } else {
+        None
+    };
+    let to_write = if let Some(stencil) = dressed {
+        // A master Prompt filled for the file leaves the drawing and its preview as read. A changed title or omitted Quick Shapes changes document data.
+        write_options.content_unchanged = write_options.content_unchanged && stencil.title == to_write.title && stencil.diacraft == to_write.diacraft;
+        std::borrow::Cow::Owned(stencil)
+    } else {
+        to_write
     };
     let room = check_save_peak(cmd, s, &to_write)?;
     let mut written =
@@ -666,20 +699,24 @@ fn make_save(s: &Session, cmd: &str, path: &Path, by_extension: bool, force: boo
             .with_written_here()
             .with_asked(asked)
             .with_natively(across::natively::union(&natively, &written.natively));
-        // The drawing the save began with is clean once it is saved; a drawing that was put in order is the drawing in the session from now on (the order its file holds).
+        // The drawing the save began with is clean once it is saved; a drawing that was put in order, or given old glue formulas or routable cells, is the drawing in the session from now on (what its file holds).
         let marked = |s: &mut Session, file: OpenFile, baseline: Document| {
-            if reordered { s.adopt_saved_with(Document::clone(&settled), file, baseline) } else { s.mark_saved(&settled, file, baseline) }
+            if adopts_what_was_settled {
+                s.adopt_saved_with(Document::clone(&settled), file, baseline)
+            } else {
+                s.mark_saved(&settled, file, baseline)
+            }
         };
         // **The drawing becomes what the file reads as** after a save across to VSDX, when that holds everything the drawing did (`across`, "the model after a save across"): the next save into the file
         // is a splice that compares the drawing with the file as it reads, and a drawing that held an `.odg`'s frame where the file holds an embedding would be refused ("a change to the picture of a shape").
         if adopt {
-            s.adopt_saved(written.document, file);
+            stencil_meta::adopt(s, written.document, file, stencil.then_some(&*settled));
         } else if let Some(kept) = restored {
             // (The drawing as the writer is given it, of the drawing that is kept: the baseline the next save compares with.)
             match across::dropped::given(&kept, asked, !macro_enabled && asked.drop_macros) {
                 Ok((baseline, _)) => {
                     let baseline = baseline.into_owned();
-                    s.adopt_saved_with(kept, file, baseline);
+                    s.adopt_saved_with(stencil_meta::for_session(kept, stencil.then_some(&*settled)), file, baseline);
                 }
                 Err(_) => marked(s, file, written.document),
             }
@@ -1502,15 +1539,23 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     // loaded held to it. Two large opens at the same moment no longer load two files beside a budget one of them holds.
     // **The reservation is bound before the bytes, so it is dropped after them** (locals are dropped in the reverse order they are bound): the room is given back to the next read only once
     // the file is out of memory, on every way out, errors included.
-    let (reservation, stamp, bytes) = load_for_read(s, cmd, Path::new(path), || crate::memory::reserve_read_waiting(crate::memory::read_wait()))?;
+    let (reservation, stamp, mut bytes) = load_for_read(s, cmd, Path::new(path), || crate::memory::reserve_read_waiting(crate::memory::read_wait()))?;
     // The file's own bytes decide, not its extension (as for a VSDX file), and in this order (the design's 1.2): a `.diacraft` file first (neither of the others can claim one), then an
-    // OpenDocument drawing, then a VSDX package.
+    // OpenDocument drawing, then a draw.io file, then a VSDX package.
     if diacraft_native::sniff(&bytes).is_some() {
         return open_native(s, cmd, path, bytes, stamp, edit_template, &reservation);
     }
     if let Some(variant) = diacraft_odg::sniff(&bytes) {
         // An `.odg` is read by its own reader within its own limits; the file it holds is held under the reservation all the same, which is given back after it.
         return open_odg(s, cmd, path, bytes, stamp, variant, edit_template);
+    }
+    // A draw.io file: its root says so, whatever the file is called. It opens as a new drawing; a file the reader says is no drawing of its kind (an image that holds none) goes on
+    // to the VSDX read, whose refusal says what it is not.
+    if diacraft_mxfile::sniff(&bytes).is_some() {
+        match crate::drawiofile::open(s, cmd, path, bytes, &reservation)? {
+            crate::drawiofile::Outcome::Done(done) => return open_drawio_result(cmd, s, &done),
+            crate::drawiofile::Outcome::NotMine(given_back) => bytes = given_back,
+        }
     }
     // The read holds the memory it may use while it runs, and the session's file makes its own hold: the reservation is kept until it has (`_reading`, dropped when this ends).
     let (doc, report, as_read) = read_package_as_read(s, cmd, &bytes, &reservation)?;
@@ -1580,6 +1625,30 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         "skipped_count": skipped_count,
         "diacraft": diacraft,
     });
+    Ok(result)
+}
+
+/// The result of the open of a draw.io file (`drawiofile`): the document as `document.inspect` gives it, `file`: `{variant: "drawio", kind: "drawing", form: "plain" | "compressed" | "svg" | "png" |
+/// "page", new_from_import: true, bytes, pages, warnings: [..first 20..], warning_count, skipped_count: 0, diacraft: {state: "absent"}}`, and **`imported`**: `{name, notes: [{class, count, cases:
+/// [..up to 5..]}], routed, left_unrouted}`, which the window turns into the card's words (`import::words`). The `warnings` are the sentences of what the import changed, the lines of the card
+/// after its first: what was left out, drawn plainly or not understood, and the connectors the engine routed. An import is a new drawing: no file, no bytes, nothing to undo.
+fn open_drawio_result(cmd: &str, s: &Session, done: &crate::drawiofile::Done) -> Result<Value> {
+    let mut result = describe(cmd, s)?;
+    let sentences = crate::import::what_changed(&done.imported);
+    let warnings: Vec<String> = sentences.into_iter().take(WARNINGS_SHOWN).collect();
+    result["file"] = json!({
+        "variant": "drawio",
+        "kind": "drawing",
+        "form": done.form,
+        "new_from_import": true,
+        "bytes": done.bytes,
+        "pages": done.pages,
+        "warnings": warnings,
+        "warning_count": done.imported.warning_count(),
+        "skipped_count": 0,
+        "diacraft": { "state": "absent" },
+    });
+    result["imported"] = done.imported.to_json();
     Ok(result)
 }
 
@@ -2001,6 +2070,7 @@ fn describe(cmd: &str, s: &Session) -> Result<Value> {
 
 mod check_before;
 mod save_types;
+mod stencil_meta;
 pub use save_types::save_as_allows;
 
 #[cfg(test)]

@@ -46,7 +46,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ["Review", "Comments"],
             None,
             "comment: whole number, the comment to answer (a reply to a reply joins the thread of the comment it answers); text: text, as for comment.add. \
-             The reply sits where its comment sits. One undo step",
+             The reply sits where its comment sits. Its date is now, in UTC, and at least a second after the latest comment of that place, \
+             as a file that holds no thread orders its comments by their dates. One undo step",
             has_document,
             reply
         ),
@@ -55,7 +56,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Edit Comment",
             ["Review", "Comments"],
             None,
-            "comment: whole number, the comment or reply to change; text: text, the new text, as for comment.add. Its edit date is now. One undo step",
+            "comment: whole number, the comment or reply to change; text: text, the new text, as for comment.add. \
+             Its edit date is now, and at least a second after the date the comment was written. One undo step",
             has_document,
             edit
         ),
@@ -159,14 +161,25 @@ fn unread_part(doc: &Document, cmd: &str) -> Result<()> {
     Ok(())
 }
 
-/// The time now as the text a comment holds, UTC: the session's clock, and the epoch when there is none (a clock before 1970).
-fn now_text(s: &Session) -> Arc<str> {
-    Arc::from(s.now().and_then(diacraft_calc::utc_iso).unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned()))
+/// The time `now` (the session's clock) as the text a comment holds, UTC, and no earlier than the second `after` (a rule of the file's dates). The epoch when there is neither (a clock
+/// before 1970); a second past the calendar gives the clock's time.
+fn date_text(now: Option<i64>, after: Option<i64>) -> Arc<str> {
+    let text = now.max(after).and_then(diacraft_calc::utc_iso).or_else(|| now.and_then(diacraft_calc::utc_iso));
+    Arc::from(text.unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned()))
 }
 
-/// The edit date: now, and never before the date the comment was written (the dates are text of one shape, so the order of the text is the order of the times).
-fn edit_text(now: &Arc<str>, written: &str) -> Arc<str> {
-    if &**now < written { Arc::from(written) } else { Arc::clone(now) }
+/// The date of a reply to the comment `to` (rule 4): now, and at least a whole second after the date of every comment of the thread's page and shape, which a file
+/// that holds no thread shows as one thread, in the order of the dates.
+fn reply_date(comments: &Comments, to: u32, now: Option<i64>) -> Arc<str> {
+    let first = comments.get(to).map(|c| c.parent.and_then(|id| comments.get(id)).unwrap_or(c));
+    let after = first.and_then(|first| {
+        comments
+            .iter()
+            .filter(|c| (c.page, c.shape) == (first.page, first.shape))
+            .filter_map(|c| diacraft_vsdx::comments::second_after(&c.date))
+            .max()
+    });
+    date_text(now, after)
 }
 
 // ------------------------------------------------------------------------------------------------------------ the answers
@@ -213,7 +226,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(ID, format!("page {page} has no shape {id}")));
     }
     let (name, initials) = s.comment_author();
-    let date = now_text(s);
+    let date = date_text(s.now(), None);
     s.edit("New Comment", |doc| {
         let author = doc.comments.author_for(&name, &initials).map_err(|e| refuse(ID, e))?;
         let id = doc.comments.add(NewComment { parent: None, page, shape, author, text: Arc::from(text), date }).map_err(|e| refuse(ID, e))?;
@@ -232,9 +245,10 @@ fn reply(s: &mut Session, p: &Value) -> Result<Value> {
     let to = required_u32(p, "comment", ID)?;
     let text = required_text(p, "text", ID)?.to_owned();
     let (name, initials) = s.comment_author();
-    let date = now_text(s);
+    let now = s.now();
     s.edit("Reply to Comment", |doc| {
         unread_part(doc, ID)?;
+        let date = reply_date(&doc.comments, to, now);
         let author = doc.comments.author_for(&name, &initials).map_err(|e| refuse(ID, e))?;
         let id = doc
             .comments
@@ -250,7 +264,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "comment.edit";
     let id = required_u32(p, "comment", ID)?;
     let text = required_text(p, "text", ID)?.to_owned();
-    let now = now_text(s);
+    let now = s.now();
     s.edit_if("Edit Comment", |doc| {
         let written = doc.comments.get(id).ok_or_else(|| refuse(ID, CommentError::NoSuchComment(id)))?.date.clone();
         // The same text is no edit: no undo step, and the edit date stays.
@@ -259,7 +273,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             let c = doc.comments.get(id).ok_or_else(|| refuse(ID, CommentError::NoSuchComment(id)))?;
             return Ok((one(c, &doc.comments), false));
         }
-        doc.comments.edit(id, &text, edit_text(&now, &written)).map_err(|e| refuse(ID, e))?;
+        // An edited comment's edit date is not its date, even in the second it was written.
+        let edited = date_text(now, diacraft_vsdx::comments::second_after(&written));
+        doc.comments.edit(id, &text, edited).map_err(|e| refuse(ID, e))?;
         let c = doc.comments.get(id).ok_or_else(|| refuse(ID, CommentError::NoSuchComment(id)))?;
         Ok((one(c, &doc.comments), true))
     })

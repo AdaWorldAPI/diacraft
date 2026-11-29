@@ -205,7 +205,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 1),
         id: "crows-foot.entity",
-        name: "Entity",
+        name: super::names::master("crows-foot.entity"),
         width: 2.0,
         height: 1.2,
         outline: Outline::Group { members: &ENTITY_MEMBERS, text: TextBox::FULL },
@@ -215,7 +215,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 2),
         id: "crows-foot.entity-with-keys",
-        name: "Entity with Keys",
+        name: super::names::master("crows-foot.entity-with-keys"),
         width: 2.0,
         height: 1.5,
         outline: Outline::Group { members: &KEYS_MEMBERS, text: TextBox::FULL },
@@ -225,7 +225,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 3),
         id: "crows-foot.note",
-        name: "Note",
+        name: super::names::master("crows-foot.note"),
         width: 1.4,
         height: 0.8,
         outline: Outline::Code { build: kit::note, text: TextBox::FULL },
@@ -235,7 +235,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 4),
         id: "crows-foot.relationship",
-        name: "Relationship",
+        name: super::names::master("crows-foot.relationship"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(relationship::LOOK),
@@ -245,7 +245,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 5),
         id: "crows-foot.one-to-one",
-        name: "One to One",
+        name: super::names::master("crows-foot.one-to-one"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(one_to_one::LOOK),
@@ -255,7 +255,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 6),
         id: "crows-foot.one-to-many",
-        name: "One to Many",
+        name: super::names::master("crows-foot.one-to-many"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(one_to_many::LOOK),
@@ -265,7 +265,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 7),
         id: "crows-foot.many-to-many",
-        name: "Many to Many",
+        name: super::names::master("crows-foot.many-to-many"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(many_to_many::LOOK),
@@ -275,7 +275,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         identity: (SERIES, 8),
         id: "crows-foot.note-link",
-        name: "Note Link",
+        name: super::names::master("crows-foot.note-link"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(NOTE_LINK),

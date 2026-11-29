@@ -454,6 +454,7 @@ pub(crate) fn targets_reached(doc: &Document, page: u32, ids: &[u32]) -> Result<
     let mut visited = 0_usize;
     // A member of a group named that is on a locked layer is not formatted through the group: each judged by its own list.
     let mut locks = crate::draw::layers::Locks::default();
+    let worked = crate::draw::worked::Worked::new(doc);
     // Where each shape named is, in one walk of the page (none named: no walk, and the page is not looked at).
     let places = crate::draw::find_named(doc, page, &ids.iter().copied().collect::<HashSet<u32>>())?;
     for id in ids {
@@ -469,7 +470,7 @@ pub(crate) fn targets_reached(doc: &Document, page: u32, ids: &[u32]) -> Result<
             let Some(shape) = doc.shape(&at) else { continue };
             if shape.children.is_empty() || at.path.len() >= MAX_SHAPE_DEPTH {
                 if at.path.len() > depth
-                    && let Some(layer) = locks.of(doc, page, shape)?
+                    && let Some(layer) = locks.of(&worked, page, shape, || SheetRef::Shape(at.clone()))?
                 {
                     return Err(Problem::bad(crate::draw::layers::locked_member_words(*id, shape.id, &layer, "formatted")));
                 }

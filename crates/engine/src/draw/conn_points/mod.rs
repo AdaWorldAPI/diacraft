@@ -376,7 +376,7 @@ impl<'a> Query<'a> {
         if let Some(words) = refusal(&self.reader, id, &shape.kind, at) {
             return Ok(Err(words));
         }
-        if let Some(layer) = self.locks.of(self.doc, self.page, shape)? {
+        if let Some(layer) = self.locks.of(self.reader.worked(), self.page, shape, || SheetRef::Shape(at.clone()))? {
             return Ok(Err(layers::locked_words(id, &layer)));
         }
         Ok(self.read(id, at).map_err(|skip| skip.words(id)))

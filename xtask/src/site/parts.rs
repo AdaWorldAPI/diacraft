@@ -41,10 +41,15 @@ pub(super) const LOADER_SOURCE: &str = "apps/diacraft-web/loader.js";
 
 /// The assets, as (key in the manifest, the file in the repository, the stem and the extension of its name in the site, the most bytes the program takes of it). The keys and limits
 /// are `diacraft_ui_egui::Asset`'s (`key` and `limit`); a test of the web crate holds them to this table.
-pub(super) const ASSETS: [(&str, &str, &str, &str, u64); 3] = [
+pub(super) const ASSETS: [(&str, &str, &str, &str, u64); 8] = [
     ("splash", "assets/branding/diacraft-splash.png", "diacraft-splash", "png", 1 << 20),
     ("cover", "assets/branding/diacraft-cover.png", "diacraft-cover", "png", 8 << 20),
     ("licenses", "THIRD-PARTY-LICENSES-WEB.txt", "third-party-licenses-web", "txt", 2 << 20),
+    ("empty-start", "assets/illustrations/empty-start.png", "empty-start", "png", 64 << 10),
+    ("empty-search", "assets/illustrations/empty-search.png", "empty-search", "png", 64 << 10),
+    ("empty-quick-shapes", "assets/illustrations/empty-quick-shapes.png", "empty-quick-shapes", "png", 64 << 10),
+    ("no-stencils", "assets/illustrations/no-stencils.png", "no-stencils", "png", 64 << 10),
+    ("imported-file", "assets/illustrations/imported-file.png", "imported-file", "png", 64 << 10),
 ];
 
 /// The SHA-256 of `bytes`, in lower-case hexadecimal.

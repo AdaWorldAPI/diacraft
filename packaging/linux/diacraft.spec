@@ -37,6 +37,7 @@ Requires:       (libwayland-client.so.0()(64bit) or libX11.so.6()(64bit))
 Requires:       (libvulkan.so.1()(64bit) or libEGL.so.1()(64bit))
 # The directory the icon goes in is the icon theme's, and the file trigger that refreshes the icon cache is too.
 Requires:       hicolor-icon-theme
+Requires:       shared-mime-info
 # What completes them: the rest of the window libraries, the graphics drivers, and the desktop's portal that the Open and Save dialogs use.
 Recommends:     libxkbcommon-x11.so.0()(64bit)
 Recommends:     libX11-xcb.so.1()(64bit)
@@ -77,6 +78,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/app.diacraft.desktop
 %{_bindir}/diacraft-cli
 %{_datadir}/applications/app.diacraft.desktop
 %{_datadir}/icons/hicolor/256x256/apps/app.diacraft.png
+%{_datadir}/mime/packages/app.diacraft.xml
+%{_datadir}/icons/hicolor/*/mimetypes/app.diacraft-*.png
 %if 0%{?diacraft_extras}
 %{_datadir}/bash-completion/completions/diacraft
 %{_datadir}/bash-completion/completions/diacraft-cli

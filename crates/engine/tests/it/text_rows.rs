@@ -1014,6 +1014,8 @@ fn an_odgs_text_says_the_same_after_a_trip_through_vsdx_as_when_saved_directly()
 
 // ------------------------------------------------------------------------------------------------------------------------- a list's paragraphs across a VSDX and back
 
+mod list_indents;
+
 /// A flat OpenDocument drawing written by hand from ODF 1.3 (§16.27.28, §6.3 and §16.30): a text box in a frame holding a paragraph (`P1`) and a bulleted list nested two levels (the list style `L1`,
 /// bullets at levels 1 and 2), whose two items are paragraphs of the style `P2` (a margin of 0.6 cm and a text indent of -0.6 cm, and what `p2` adds), each with a span of 12 points and one in bold.
 /// `p1` is what the first paragraph's style adds.

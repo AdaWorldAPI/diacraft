@@ -54,6 +54,19 @@ fn a_face_named_with_hex_digits_is_drawn_in_that_face_and_is_not_read_as_a_colou
 }
 
 #[test]
+fn hidden_text_draws_neither_its_letters_nor_its_background() {
+    // `HideText` 1 draws none of the text, and its block no background.
+    let drawn = |hide: &str| draw(&one_page(vec![label("WWW", 0.5).cell("TextBkgnd", "#FF0000").cell("HideText", hide)]));
+    let any = |pic: &Pic, wanted: &dyn Fn(&Pic, f64, f64) -> bool| {
+        (0..200).any(|i| (0..200).any(|j| wanted(pic, 1.0 + (f64::from(i) + 0.5) / PPI, 1.0 + (f64::from(j) + 0.5) / PPI)))
+    };
+    let shown = drawn("0");
+    assert!(any(&shown, &|p, x, y| p.is_dark(x, y)), "the letters of the text that is shown");
+    assert!(any(&shown, &|p, x, y| p.is_red(x, y)), "and its background");
+    assert_eq!(drawn("1").ink_pixels(), 0, "nothing at all of the text that is hidden");
+}
+
+#[test]
 fn text_is_centred_in_its_shape_by_default() {
     let pic = draw(&one_page(vec![label("W", 1.0)]));
     let b = pic.ink_box().expect("the letter is drawn");
@@ -187,9 +200,13 @@ fn laid_out_text_is_kept_so_a_second_frame_does_not_lay_it_out_again() {
     let first = draw_with(&mut renderer, &doc);
     // Counted, not timed: the first frame lays the block out once, and the second draws the one that is kept.
     assert_eq!(renderer.texts_laid_out(), 1, "the label is laid out once");
+    renderer.set_limits(diacraft_render::Limits { max_text_chars: 0, ..renderer.limits() });
     let second = draw_with(&mut renderer, &doc);
     assert_eq!(first.r.rgba_premul, second.r.rgba_premul, "the same frame");
+    assert_eq!(second.r.count(SkipKind::TextCharBudget), 0, "a cached layout costs no new characters");
     assert_eq!(renderer.texts_laid_out(), 1, "a second frame lays nothing out again");
+    renderer.clear_caches();
+    assert_eq!(draw_with(&mut renderer, &doc).r.count(SkipKind::TextCharBudget), 1, "the same block needs room on a cache miss");
 }
 
 /// Issue 9: a face the file names that the machine lacks is its own kind of note, and the sample says which face and what drew it. A drawing made where Liberation Sans is

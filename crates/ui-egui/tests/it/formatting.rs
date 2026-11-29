@@ -666,6 +666,8 @@ fn the_rotation_handle_turns_the_shape_in_finer_steps_the_further_the_pointer_is
 #[test]
 fn a_turned_shape_is_resized_from_its_handles_along_its_own_axes() {
     let (mut w, ids) = three();
+    // The grid of a quarter inch at every zoom, whose lines these numbers are on (the measured grid's own pitches are `grid_look.rs`'s).
+    crate::grid_look::quarter_inch_grid(&mut w);
     click_at(&mut w, 3.0, 6.0);
     key(&mut w, Key::L, CTRL);
     assert!((angle_of(&w, ids[0]) - 90.0).abs() < 1e-6);

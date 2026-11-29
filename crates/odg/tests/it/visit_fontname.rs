@@ -78,6 +78,34 @@ fn family(content: &str, name: &str) -> Option<String> {
     declared(content).into_iter().find(|(n, _)| n == name).map(|(_, f)| f)
 }
 
+#[test]
+fn a_graphic_style_selects_the_exact_face_name_for_each_script() {
+    use diacraft_doc::{Cell, CellAddr, RowKey, Value};
+
+    let style = r##"<style:style style:name="gr1" style:family="graphic"><style:text-properties style:font-name="Body" style:font-name-asian="Body" style:font-name-complex="Body" fo:color="#AABBCC"/></style:style>"##;
+    let mut drawing = Drawing::a4().auto(style).page(&crate::visit_styles::rect("gr1"));
+    drawing.fonts =
+        r#"<style:font-face style:name="Body" svg:font-family="First"/><style:font-face style:name="body" svg:font-family="Second"/>"#.to_owned();
+    let (doc, _) = drawing.read();
+    for (family_name, expected) in [("First", "Body"), ("Second", "body")] {
+        let mut doc = through_codec(&doc);
+        let page = Arc::make_mut(doc.pages.get_mut(0).unwrap());
+        let shape = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+        let sheet = Arc::make_mut(&mut shape.sheet);
+        for name in ["Font", "AsianFont", "ComplexScriptFont"] {
+            sheet.set_cell(&CellAddr::in_row("Character", None, RowKey::Ix(0), name), Cell::constant(Value::from_text(family_name))).unwrap();
+        }
+        let written = write_with(&doc, None, &WriteOptions::default()).unwrap();
+        let content = part(&written.bytes, "content.xml");
+        let properties = content.split_once("<style:text-properties ").unwrap().1.split_once('>').unwrap().0;
+        for attr in ["font-name", "font-name-asian", "font-name-complex"] {
+            assert!(properties.contains(&format!(r#"style:{attr}="{expected}""#)), "{properties}");
+        }
+        assert_eq!(family(&content, expected).as_deref(), Some(family_name));
+        assert!(properties.contains(r##"fo:color="#AABBCC""##), "{properties}");
+    }
+}
+
 /// A name the table still holds is written as the file named it: the control of the class.
 #[test]
 fn a_face_the_table_holds_is_named_as_the_file_named_it() {

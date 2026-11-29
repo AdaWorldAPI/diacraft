@@ -1,5 +1,4 @@
-# Minimum cargo-nextest for this repository: GHSA-vc25-qg58-w57c is fixed in 0.9.150 and CI
-# installs exactly that version, so an older nextest refuses to run (exit 92 REQUIRED_VERSION_NOT_MET).
+# Required for the fix for GHSA-vc25-qg58-w57c. CI installs its tool at the version pinned in ci.yml.
 nextest-version = "0.9.150"
 
 # A test that waits for ever (a socket that is never answered, a child process that never ends) must fail, not hold the
@@ -305,6 +304,46 @@ test-group = "memory-heavy"
 [[profile.default.overrides]]
 filter = '''
       package(diacraft-mxfile) & test(/^hostile::cells_/)
+'''
+test-group = "memory-heavy"
+
+# The draw.io reader's tests of the model of a page of a million cells (`crates/mxfile/tests/it/mapping_hostile.rs`, every test named `shapes_a_million_...`; peak resident
+# memory measured on beast, 2026-11-26): 0.83 GB for a million cells that make no shape and 0.59 GB for half a million cells of one style (the test of a million connectors, 0.87 GB, is ', below), and the
+# test that starts a child under `ulimit -v 3000000` for a page of 350,000 hexagons, one of 350,000 cells in chains of 150 groups and one of 320,000 layers, each refused in words at
+# the model's budget of 1 GiB (the child peaks at 1.4 GB of address space, 1.2 GB resident). The others of that file peak at 0.40 GB or less.
+[[profile.default.overrides]]
+filter = '''
+      package(diacraft-mxfile) & (test(/^mapping_hostile::shapes_a_million_/) | test(/^mapping_hostile::shapes_a_page_of_the_most_cells_/))
+'''
+test-group = "memory-heavy"
+
+# The draw.io reader's tests of the connectors of a page of the most cells (`crates/mxfile/tests/it/edge_hostile.rs`; peak resident memory measured on beast, 2026-11-26): 1.43 GB for a
+# million connectors refused at the model's budget of 1 GiB, and the test that starts a child under `ulimit -v 3000000` for four pages each refused in words at that budget (350,000 connectors glued
+# to two shapes, a hundred connectors of ten thousand waypoints, fifty thousand ends fixed at places of one shape, and 300,000 labels of one connector: the child peaks at 1.0 to 1.3 GB of address space
+# and 0.8 to 1.1 GB resident). The others of that file peak at 0.26 GB or less.
+[[profile.default.overrides]]
+filter = '''
+      package(diacraft-mxfile) & (test(/^edge_hostile::edges_a_million_/) | test(/^edge_hostile::edges_a_page_of_the_most_/))
+'''
+test-group = "memory-heavy"
+
+# The open of a draw.io file in a child process under `ulimit -v 3000000` (peak resident memory measured on beast, 2026-11-26): the engine's test opens six hostile files one after
+# another (350,000 hexagons refused at the model's budget of 1 GiB, 40,000 and 60,000 connectors, a million cells that make no shape, 1,000 pages that each route a connector, and a compressed
+# bomb), the largest child at 1.1 GB, and the command line's test converts two of them (350,000 hexagons, and 40,000 connectors of which 10,000 are routed), 1.0 GB. The engine's other tests of the
+# file (`drawio_open::heavy_10_001_connectors_...`, 0.42 GB) stay out of the group.
+[[profile.default.overrides]]
+filter = '''
+      package(diacraft-engine) & test(=drawio_open::heavy_the_largest_hostile_files_open_or_are_refused_in_words_and_never_abort_under_three_gigabytes) |
+      package(diacraft-cli) & test(=drawio::heavy_the_largest_pages_are_opened_or_refused_in_words_under_three_gigabytes_and_never_abort)
+'''
+test-group = "memory-heavy"
+
+# The draw.io reader's tests of the text and the data of a page of the most (`crates/mxfile/tests/it/text_hostile.rs`; peak resident memory measured on beast, 2026-11-26): 1.02 GB for
+# the test that makes a wrapper of 320,000 properties (the most a section holds) and one of 320,001, and 0.92 GB for the test that starts a child under `ulimit -v 3000000` for three pages each refused
+# in words or read (400 wrappers of 5,000 properties, 28 labels of 100,000 runs, 8,000 labels of 1,000 fields). The others of that file peak at 0.36 GB or less.
+[[profile.default.overrides]]
+filter = '''
+      package(diacraft-mxfile) & (test(=text_hostile::data_a_wrapper_with_the_most_properties_a_section_holds_is_made_and_one_more_is_dropped_and_counted) | test(=text_hostile::text_pages_of_the_most_text_and_data_end_as_a_read_or_a_refusal_in_words_and_never_abort_under_three_gigabytes))
 '''
 test-group = "memory-heavy"
 

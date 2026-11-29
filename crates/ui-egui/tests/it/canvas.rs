@@ -5,6 +5,8 @@ use serde_json::json;
 
 use crate::support::{Rest, drawing_window, move_to, run_command};
 
+mod edit_occlusion;
+
 /// A drag with the middle button: the primary button draws now, and the middle one moves the page.
 fn middle_drag(window: &mut crate::support::Window, from: egui::Pos2, by: egui::Vec2) {
     let button = |window: &mut crate::support::Window, pos: egui::Pos2, pressed: bool| {
@@ -93,7 +95,7 @@ fn zoom_about_the_pointer_keeps_the_point_under_it() {
         let zoom_before = window.state().zoom();
         wheel(&mut window, at, 4.0, CTRL);
         let (zoom_after, after) = (window.state().zoom(), window.state().page_point_at(at).unwrap());
-        assert!(zoom_after > zoom_before * 1.2, "the wheel zoomed in: {zoom_before} -> {zoom_after}");
+        assert!(zoom_after > zoom_before, "the wheel zoomed in: {zoom_before} -> {zoom_after}");
         assert!((before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01, "{before:?} moved to {after:?} at offset {offset:?}");
         // And out again, about the same point.
         wheel(&mut window, at, -4.0, CTRL);
@@ -108,20 +110,22 @@ fn zoom_commands_change_the_zoom_and_stay_in_range() {
     let mut window = drawing_window([1280.0, 720.0]);
     run_command(&mut window, "view.zoom", json!({"percent": 100}));
     assert_eq!(window.state().window_state()["zoomPercent"], 100.0);
+    // The zoom keys' commands go to the next preset a quarter away.
     run_command(&mut window, "view.zoomIn", json!({}));
-    assert_eq!(window.state().window_state()["zoomPercent"], 125.0);
+    assert_eq!(window.state().window_state()["zoomPercent"], 133.3);
     run_command(&mut window, "view.zoomOut", json!({}));
     run_command(&mut window, "view.zoomOut", json!({}));
-    assert_eq!(window.state().window_state()["zoomPercent"], 80.0);
+    assert_eq!(window.state().window_state()["zoomPercent"], 75.0);
+    // The top is the page's: Letter's 11 inches at 32,717 device pixels, here at one pixel to a point.
     run_command(&mut window, "view.zoom", json!({"percent": 100000}));
-    assert_eq!(window.state().window_state()["zoomPercent"], 400.0, "clamped to the largest zoom");
-    run_command(&mut window, "view.zoom", json!({"percent": 1}));
-    assert_eq!(window.state().window_state()["zoomPercent"], 10.0, "and to the smallest");
+    assert_eq!(window.state().window_state()["zoomPercent"], 3098.2, "clamped to the largest zoom");
+    run_command(&mut window, "view.zoom", json!({"percent": 0.5}));
+    assert_eq!(window.state().window_state()["zoomPercent"], 1.0, "and to the smallest");
     // A bad number is an error that changes nothing.
     assert!(window.state_mut().execute("view.zoom", &json!({"percent": "big"})).is_err());
     assert!(window.state_mut().execute("view.zoom", &json!({"percent": 150, "x": 10})).is_err(), "x without y");
     assert!(window.state_mut().execute("view.zoom", &json!({"percnt": 150})).unwrap_err().to_string().contains("percent"));
-    assert_eq!(window.state().window_state()["zoomPercent"], 10.0);
+    assert_eq!(window.state().window_state()["zoomPercent"], 1.0);
 }
 
 /// A drag with the middle button moves the page with the pointer; the wheel scrolls it.

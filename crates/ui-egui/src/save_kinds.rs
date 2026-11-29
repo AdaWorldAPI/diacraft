@@ -21,11 +21,13 @@ pub struct SaveKind {
     pub extension: &'static str,
 }
 
-/// What the Save dialog is asked: the name to start with, and the kinds of file to offer, the first of them the one the dialog selects.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the Save dialog is asked: the name to start with, and the kinds of file to offer, the first of them the one the dialog selects, and the folder it starts in when
+/// the window knows one: the folder a draw.io diagram came from, for the drawing made of it that has no file yet. `None` is where the dialog starts for any drawing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SaveRequest {
     pub name: String,
     pub kinds: Vec<SaveKind>,
+    pub directory: Option<PathBuf>,
 }
 
 /// What chooses the file to save to: the desktop app's native Save dialog. It is given what to ask ([`SaveRequest`]), blocks until the person chooses or cancels, and answers the

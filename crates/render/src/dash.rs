@@ -7,10 +7,14 @@
 //! **A line thinner than its target can show** is drawn at the narrowest width the target has, and its dashes stay in units of its own
 //! weight ([`Widths`]).
 //!
+//! **A thin straight run along the pixel grid is centred on a row or a column of pixels** on screen ([`on_pixel_middles`]):
+//! the target app's screen draws lines of up to 1.32 pixels that way and one of 1.67 where it falls, at 96 and at 120
+//! dots to the inch. A PNG, SVG or PDF export keeps the line at its paper coordinates.
+//!
 //! **A compound line** (`CompoundType` 1 to 4: two or three bands sharing the weight) is drawn as a stroke for each band, along the path offset to the band's side of it
 //! ([`bands`], [`offset_path`]).
 
-use kurbo::{BezPath, Cap, CubicBez, Join, PathEl, Point, QuadBez, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Cap, CubicBez, Join, PathEl, Point, QuadBez, Stroke, Vec2};
 
 use crate::limits::{MAX_DASHES, MIN_DASH_PERIOD_PX};
 
@@ -157,6 +161,147 @@ pub(crate) fn plan(widths: Widths, pattern: i64, line_cap: u8, length: f64, px_p
     stroke = stroke.with_dashes(0.0, dashes);
     // At most `MAX_DASHES` and not negative (a length is not), so the cast keeps it.
     StrokePlan { stroke, solid_for_count: false, dashes: count.max(0.0).ceil() as u64 }
+}
+
+// ---- thin lines on a raster's pixels --------------------------------------------------------------------------------
+
+/// The widest line, in device pixels of its weight, that a raster target centres on whole pixels ([`on_pixel_middles`]). Measured on the
+/// target app's screen at zoom 100%: at Windows' 125% (120 dots to the inch) lines of 0.40 and 1.25 pixels (0.24 and 0.75 points) sit on the
+/// middle of a row whichever way a half-pixel move takes them, and one of 1.67 pixels (1 point) falls where it is; at 100% (96 dots to the
+/// inch, its view at 95 pixels to the inch) lines of 0.32, 0.99 and 1.32 pixels (0.24, 0.75 and 1 point) all sit on a row. The change lies
+/// between 1.32 and 1.67 pixels; holding it at 1.5 is our rule, the same at every density, and no measurement places it closer. **Change it
+/// here** if one does.
+pub(crate) const SNAP_MAX_PX: f64 = 1.5;
+
+/// How far before the edge of two pixels a line's middle may fall and still count as on that edge, in device pixels: a drawing's numbers
+/// come to a raster through scales and files that move them by far less, so a line drawn on the edge of two pixels takes the same one
+/// whatever its last digits are.
+const EDGE_PX: f64 = 1.0 / 256.0;
+
+/// Two device coordinates closer than this are one: a segment whose ends differ by less across it runs along the pixel grid.
+const SAME_PX: f64 = 1.0e-6;
+
+/// Extra work for aligning a shaft to pixels. The per-shape drawing charge includes an ordinary rectangular
+/// outline (a move, four lines and a close). Beyond that, charge each extra element for each level of the
+/// sorts and binary searches. Use the whole shaft count so admission takes no walk or allocation.
+pub(crate) fn snap_work(elements: usize) -> u64 {
+    let levels = u64::from(usize::BITS - elements.leading_zeros());
+    u64::try_from(elements.saturating_sub(6)).unwrap_or(u64::MAX).saturating_mul(levels)
+}
+
+/// The middle of the pixel that a line with its middle at `v` (device pixels) is drawn on: the pixel `v` falls in, and for a `v` on the edge
+/// of two pixels (to within [`EDGE_PX`]) the one after it (below, or to the right), as the measured screen chose.
+fn pixel_middle(v: f64) -> f64 {
+    (v + EDGE_PX).floor() + 0.5
+}
+
+/// The path a raster target strokes for a thin line along `path` (paper inches, drawn through `to_px`): each subpath made only of straight
+/// segments that run along a row or a column of the target's pixels has each such row's line moved to the middle of the pixel row it falls
+/// in, and each column's to the middle of its pixel column, so a line under [`SNAP_MAX_PX`] shows its full colour on whole pixels and keeps
+/// its weight's coverage. An end of a run along the run's own direction stays where it is, so a line keeps its length and its dashes their
+/// places. A subpath with a curve or a slanted segment is left as it is, and so is a path whose transform has no inverse or a number that is
+/// none. `None` when nothing moves.
+///
+/// The work is about the points times the logarithm of the lines: each point's row and column is found by a search of the subpath's lines,
+/// sorted, so a path as long as the geometry allows (4,000,000 elements) is moved in a moment.
+pub(crate) fn on_pixel_middles(path: &BezPath, to_px: Affine) -> Option<BezPath> {
+    on_pixel_middles_counted(path, to_px, &mut 0)
+}
+
+/// As [`on_pixel_middles`], counting in `probes` each line a search looks at.
+fn on_pixel_middles_counted(path: &BezPath, to_px: Affine, probes: &mut u64) -> Option<BezPath> {
+    let det = to_px.determinant();
+    if !(det.is_finite() && det.abs() > 1.0e-12) {
+        return None;
+    }
+    let back = to_px.inverse();
+    let mut out = BezPath::new();
+    let mut moved = false;
+    let elements = path.elements();
+    let mut start = 0;
+    while start < elements.len() {
+        let end = elements.iter().skip(start + 1).position(|el| matches!(el, PathEl::MoveTo(_))).map_or(elements.len(), |k| start + 1 + k);
+        let subpath = elements.get(start..end).unwrap_or(&[]);
+        match snap_subpath(subpath, to_px, back, probes) {
+            Some(snapped) => {
+                moved = true;
+                snapped.into_iter().for_each(|el| out.push(el));
+            }
+            None => subpath.iter().for_each(|el| out.push(*el)),
+        }
+        start = end;
+    }
+    moved.then_some(out)
+}
+
+/// The line of `lines` (sorted, no repeats) that `v` lies on, to within [`SAME_PX`], moved to the middle of its pixel; each line the search
+/// looks at is counted in `probes`.
+fn on_line(lines: &[f64], v: f64, probes: &mut u64) -> Option<f64> {
+    let k = lines.partition_point(|line| {
+        *probes = probes.saturating_add(1);
+        *line < v - SAME_PX
+    });
+    lines.get(k).filter(|line| (*line - v).abs() <= SAME_PX).map(|line| pixel_middle(*line))
+}
+
+/// One subpath of [`on_pixel_middles`], snapped: `None` when it has a curve or a slanted segment, runs along no row or column, or does not move.
+fn snap_subpath(subpath: &[PathEl], to_px: Affine, back: Affine, probes: &mut u64) -> Option<Vec<PathEl>> {
+    let mut points = Vec::with_capacity(subpath.len());
+    for el in subpath {
+        match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(to_px * p),
+            PathEl::ClosePath => {}
+            PathEl::QuadTo(..) | PathEl::CurveTo(..) => return None,
+        }
+    }
+    if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
+        return None;
+    }
+    let closed = subpath.iter().any(|el| matches!(el, PathEl::ClosePath));
+    let closing = points.last().zip(points.first()).filter(|_| closed).map(|(a, b)| (*a, *b));
+    // The lines of the rows and columns the subpath runs along, in device pixels.
+    let (mut rows, mut columns) = (Vec::new(), Vec::new());
+    let (mut first_segment, mut last_segment) = (None, None);
+    for (index, (a, b)) in points.windows(2).map(|w| (w[0], w[1])).chain(closing).enumerate() {
+        let (across_x, across_y) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        match (across_x <= SAME_PX, across_y <= SAME_PX) {
+            (true, true) => continue,
+            (false, true) => rows.push(a.y),
+            (true, false) => columns.push(a.x),
+            (false, false) => return None,
+        }
+        if !closed {
+            let horizontal = across_y <= SAME_PX;
+            first_segment.get_or_insert((index, horizontal));
+            last_segment = Some((index, horizontal));
+        }
+    }
+    for lines in [&mut rows, &mut columns] {
+        lines.sort_by(f64::total_cmp);
+        lines.dedup();
+    }
+    let mut snapped = Vec::with_capacity(points.len());
+    for (index, p) in points.iter().enumerate() {
+        // Zero-length segments can repeat an open endpoint. All its copies move only across the incident segment.
+        let endpoint = first_segment.filter(|(first, _)| index <= *first).or_else(|| last_segment.filter(|(last, _)| index > *last));
+        let x = if matches!(endpoint, Some((_, true))) { p.x } else { on_line(&columns, p.x, probes).unwrap_or(p.x) };
+        let y = if matches!(endpoint, Some((_, false))) { p.y } else { on_line(&rows, p.y, probes).unwrap_or(p.y) };
+        snapped.push(Point::new(x, y));
+    }
+    if snapped == points {
+        return None;
+    }
+    let mut paper = snapped.into_iter().map(|q| back * q);
+    let mut out = Vec::with_capacity(subpath.len());
+    for el in subpath {
+        match el {
+            PathEl::MoveTo(_) => out.push(PathEl::MoveTo(paper.next()?)),
+            PathEl::LineTo(_) => out.push(PathEl::LineTo(paper.next()?)),
+            PathEl::ClosePath => out.push(PathEl::ClosePath),
+            PathEl::QuadTo(..) | PathEl::CurveTo(..) => return None,
+        }
+    }
+    Some(out)
 }
 
 // ---- compound lines --------------------------------------------------------------------------------------------------
@@ -444,6 +589,143 @@ mod tests {
 
     fn near(a: Point, x: f64, y: f64) -> bool {
         (a.x - x).abs() < 1e-9 && (a.y - y).abs() < 1e-9
+    }
+
+    /// A Letter page at 120 pixels to the inch: paper inches (y up) to pixels (y down).
+    fn letter_120() -> Affine {
+        Affine::new([120.0, 0.0, 0.0, -120.0, 0.0, 1320.0])
+    }
+
+    /// The points of a path in device pixels through [`letter_120`].
+    fn device(path: &BezPath) -> Vec<Point> {
+        points(path).into_iter().map(|p| letter_120() * p).collect()
+    }
+
+    fn near_px(a: Point, x: f64, y: f64) -> bool {
+        (a.x - x).abs() < 1e-6 && (a.y - y).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_rectangle_along_the_pixel_grid_has_its_sides_on_the_middles_of_pixels_and_stays_closed() {
+        // Corners on the edges of pixels (1 inch is pixel 120): each side moves to the middle of the pixel after the edge, the corner where
+        // the path closes with the others, and the closing segment stays a point.
+        let mut rect = polyline(&[(1.0, 1.0), (3.0, 1.0), (3.0, 2.0), (1.0, 2.0), (1.0, 1.0)]);
+        rect.close_path();
+        let snapped = on_pixel_middles(&rect, letter_120()).expect("it moves");
+        let p = device(&snapped);
+        assert_eq!(p.len(), 5, "{p:?}");
+        let corners = [(120.5, 1200.5), (360.5, 1200.5), (360.5, 1080.5), (120.5, 1080.5), (120.5, 1200.5)];
+        for (found, (x, y)) in p.iter().zip(corners) {
+            assert!(near_px(*found, x, y), "{p:?}");
+        }
+        assert!(matches!(snapped.elements().last(), Some(PathEl::ClosePath)));
+        // Lines already on the middles of pixels do not move.
+        let middles = polyline(&[(120.5 / 120.0, 11.0 - 1200.5 / 120.0), (360.5 / 120.0, 11.0 - 1200.5 / 120.0)]);
+        assert!(on_pixel_middles(&middles, letter_120()).is_none());
+    }
+
+    #[test]
+    fn a_line_moves_across_itself_only_and_to_the_pixel_its_middle_falls_in() {
+        // A horizontal line whose middle is 0.625 pixel above an edge (the half of a 96-dot pixel moved at 120): onto the middle of that
+        // pixel, its ends where they were along it.
+        let y = 1.0 + 1.0 / 192.0;
+        let line = polyline(&[(1.0, y), (3.0, y)]);
+        let p = device(&on_pixel_middles(&line, letter_120()).expect("it moves"));
+        assert!(near_px(p[0], 120.0, 1199.5) && near_px(p[1], 360.0, 1199.5), "{p:?}");
+        // A vertical one moves along x only.
+        let up = device(&on_pixel_middles(&polyline(&[(1.3, 1.0), (1.3, 2.0)]), letter_120()).expect("it moves"));
+        assert!(near_px(up[0], 156.5, 1200.0) && near_px(up[1], 156.5, 1080.0), "{up:?}");
+    }
+
+    #[test]
+    fn open_ends_keep_their_positions_along_their_runs_when_other_segments_share_their_coordinates() {
+        // The first column and the last row each occur elsewhere in the path.
+        let mut path = polyline(&[(2.0, 3.0), (9.0, 3.0), (9.0, 8.0), (2.0, 8.0), (2.0, 5.0), (6.0, 5.0), (6.0, 3.0)]);
+        let corners = [(9.5, 3.5), (9.5, 8.5), (2.5, 8.5), (2.5, 5.5), (6.5, 5.5)].map(Point::from);
+        let open = points(&on_pixel_middles(&path, Affine::IDENTITY).unwrap());
+        assert_eq!(open[1..6], corners);
+        assert_eq!((open[0], open[6]), (Point::new(2.0, 3.5), Point::new(6.5, 3.0)));
+
+        path.close_path();
+        let closed = on_pixel_middles(&path, Affine::IDENTITY).unwrap();
+        let vertices = points(&closed);
+        assert_eq!((vertices[0], vertices[6]), (Point::new(2.5, 3.5), Point::new(6.5, 3.5)));
+        assert!(matches!(closed.elements().last(), Some(PathEl::ClosePath)));
+    }
+
+    #[test]
+    fn zero_length_segments_at_open_ends_move_with_their_endpoint() {
+        let path = polyline(&[(3.0, 2.0), (3.0, 2.0), (3.0, 9.0), (8.0, 9.0), (8.0, 2.0), (3.0, 2.0), (3.0, 2.0)]);
+        let p = points(&on_pixel_middles(&path, Affine::IDENTITY).unwrap());
+        assert_eq!(p[..2], [Point::new(3.5, 2.0); 2]);
+        assert_eq!(p[5..], [Point::new(3.0, 2.5); 2]);
+    }
+
+    #[test]
+    fn a_slanted_or_curved_subpath_stays_where_it_is_and_the_others_still_move() {
+        assert!(on_pixel_middles(&polyline(&[(1.0, 1.0), (3.0, 1.1)]), letter_120()).is_none(), "a slanted line");
+        let mut bent = BezPath::new();
+        bent.move_to((1.0, 1.0));
+        bent.line_to((2.0, 1.0));
+        bent.curve_to((2.5, 1.0), (3.0, 1.5), (3.0, 2.0));
+        assert!(on_pixel_middles(&bent, letter_120()).is_none(), "a subpath with a curve");
+        // A rectangle and a slanted line in one path: the rectangle moves, the line keeps its points exactly.
+        let mut both = polyline(&[(1.0, 1.0), (3.0, 1.0), (3.0, 2.0)]);
+        both.move_to((0.5, 0.5));
+        both.line_to((0.9, 0.7));
+        let snapped = on_pixel_middles(&both, letter_120()).expect("the rectangle's part moves");
+        let p = points(&snapped);
+        assert!(near_px(letter_120() * p[0], 120.0, 1200.5) && near_px(letter_120() * p[2], 360.5, 1080.0), "{p:?}");
+        assert_eq!((p[3], p[4]), (Point::new(0.5, 0.5), Point::new(0.9, 0.7)));
+    }
+
+    /// A staircase along the pixel grid of `steps` steps of 0.013 inch (1.56 pixels at 120 to the inch): a step's row and column are its own.
+    fn staircase(steps: u32) -> BezPath {
+        let mut stairs = BezPath::new();
+        stairs.move_to((0.0, 0.0));
+        for k in 0..steps {
+            let at = f64::from(k) * 0.013;
+            stairs.line_to((at + 0.013, at));
+            stairs.line_to((at + 0.013, at + 0.013));
+        }
+        stairs
+    }
+
+    #[test]
+    fn a_staircase_of_many_steps_is_moved_in_counted_work() {
+        // 200,001 points on 100,000 rows and 100,000 columns, as a hostile file's polyline can hold: each point's row and column is a search
+        // of the sorted lines, at most 18 looks each, where a search of every line made 40 thousand million.
+        let stairs = staircase(100_000);
+        let mut probes = 0;
+        let moved = on_pixel_middles_counted(&stairs, letter_120(), &mut probes).expect("it moves");
+        let p = device(&moved);
+        assert_eq!(p.len(), 200_001);
+        // Every step's lines are on the middles of pixels (but the first point's column and the last one's row, which no step runs along),
+        // and the steps stay steps.
+        let middle = |v: f64| (v - v.floor() - 0.5).abs() < 1e-6;
+        assert!(p[1..p.len() - 1].iter().all(|q| middle(q.x) && middle(q.y)), "{:?}", &p[..4]);
+        assert!(p.windows(2).all(|w| (w[0].x == w[1].x) != (w[0].y == w[1].y)), "each segment along a row or a column");
+        assert!(probes <= 200_001 * 2 * 18, "{probes} looks");
+    }
+
+    #[test]
+    #[ignore = "a timing: the counted twin is a_staircase_of_many_steps_is_moved_in_counted_work"]
+    fn a_staircase_of_many_steps_is_moved_in_a_moment() {
+        // 100,001 points on 50,000 rows and 50,000 columns: a search of every line for every point took seconds.
+        let stairs = staircase(50_000);
+        let started = std::time::Instant::now();
+        let moved = on_pixel_middles(&stairs, letter_120());
+        assert!(moved.is_some_and(|p| points(&p).len() == 100_001));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_transform_with_no_inverse_or_a_point_that_is_no_number_moves_nothing() {
+        let line = polyline(&[(1.0, 1.0), (3.0, 1.0)]);
+        assert!(on_pixel_middles(&line, Affine::scale(0.0)).is_none());
+        assert!(on_pixel_middles(&line, Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])).is_none());
+        assert!(on_pixel_middles(&polyline(&[(1.0, f64::NAN), (3.0, 1.0)]), letter_120()).is_none());
+        assert!(on_pixel_middles(&BezPath::new(), letter_120()).is_none());
     }
 
     #[test]

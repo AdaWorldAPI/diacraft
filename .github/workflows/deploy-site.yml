@@ -25,12 +25,12 @@ env:
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: 1
   # The same release as the gate's, the CI jobs' and the release workflow's: move them together (docs/development.md).
-  RUST_VERSION: 1.100.0
+  RUST_VERSION: 1.100.1
 
 jobs:
   site:
     name: Build the website and the web app
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
       contents: read
@@ -108,7 +108,7 @@ jobs:
     name: Deploy the websites
     needs: [site]
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -117,7 +117,7 @@ jobs:
       group: deploy-site
       cancel-in-progress: false
     env:
-      WRANGLER_VERSION: 4.166.0
+      WRANGLER_VERSION: 4.169.0
       # wrangler sends Cloudflare a report of each command unless told not to.
       WRANGLER_SEND_METRICS: "false"
     steps:

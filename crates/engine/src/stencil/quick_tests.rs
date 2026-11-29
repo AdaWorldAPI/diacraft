@@ -177,7 +177,7 @@ fn a_file_name_the_data_cannot_hold_is_kept_in_a_form_that_reads_back() {
         let mut held = Held::default();
         add(&mut held, &view, "5", Some(0)).unwrap();
         let shown: Vec<String> = view.group(&held).0.into_iter().map(|i| i.key).collect();
-        assert_eq!(shown, ["5", "1", "2", "3", "4"], "{name:?}");
+        assert_eq!(shown, ["5"], "{name:?}");
         let text = held.text().unwrap();
         let back = Held::read(&text).unwrap_or_else(|e| panic!("{name:?}: {e:?} for {text}"));
         assert_eq!(back, held, "{name:?}");
@@ -245,8 +245,8 @@ fn what_would_not_read_back_the_same_is_not_written() {
     assert!(Problem::Unwritable.words().contains("read back"));
 }
 
-/// A stencil whose first 10,000 masters (the ones a listing sizes) are connectors: nothing before the first of the rest is a default Quick Shape, and the strip finds the
-/// first four that are not, at the price of one pass over the masters each time.
+/// A stencil file whose first 10,000 masters (the ones a listing sizes) are connectors: with nothing set it has no Quick Shape, and the strip finds the
+/// first four that are not connectors, at the price of one pass over the masters.
 #[test]
 fn a_stencil_that_begins_with_thousands_of_connectors_has_its_group_after_them() {
     let mut masters: Vec<_> = (1..=10_000).map(|i| file_master(i, &format!("Link {i}"), true)).collect();
@@ -254,10 +254,9 @@ fn a_stencil_that_begins_with_thousands_of_connectors_has_its_group_after_them()
     let opened = file_stencil(masters);
     let view = View::find(&opened, "file-1").unwrap();
     let held = Held::default();
-    let keys: Vec<String> = view.group(&held).0.into_iter().map(|i| i.key).collect();
-    assert_eq!(keys, ["10001", "10002", "10003", "10004"]);
+    assert!(view.group(&held).0.is_empty());
     let offered: Vec<String> = view.offer(&held).into_iter().map(|i| i.key).collect();
-    assert_eq!(offered, keys);
+    assert_eq!(offered, ["10001", "10002", "10003", "10004"]);
     assert_eq!(
         offer_gathered(&opened, &held).iter().filter(|(stencil, _)| stencil == "file-1").count(),
         0,
@@ -289,9 +288,10 @@ fn a_file_group_reads_its_masters_by_id_and_passes_over_those_that_are_gone() {
     assert!(customized);
     assert_eq!(view.resolve("two").as_deref(), Some("2"));
     assert_eq!(view.resolve("Hidden"), None, "a hidden master is not a Quick Shape");
-    // The default group leaves the hidden master out as well.
-    let default: Vec<String> = view.default_group().into_iter().map(|i| i.key).collect();
-    assert_eq!(default, ["1", "2", "4"]);
+    // A file's default group is empty, and what the strip takes of it leaves the hidden master out.
+    assert!(view.default_group().is_empty());
+    let offered: Vec<String> = view.offer(&Held::default()).into_iter().map(|i| i.key).collect();
+    assert_eq!(offered, ["1", "2", "4"]);
 }
 
 /// What a file's data may be is anything: random edits of a valid text never panic, what reads holds the limits, and what is held writes a text that reads back the same.

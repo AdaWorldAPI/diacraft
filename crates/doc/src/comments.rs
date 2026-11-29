@@ -3,10 +3,10 @@
 //! The VSDX comments part is an author list and a comment list, each comment with the page and
 //! optionally the shape it is on, its author, its dates and its plain text. The window's rules: a comment on
 //! a shape stays with the shape when it moves (it names the shape by its id, so no move can part them), a comment with no shape is the page's, and
-//! the Comments pane lists comments with their replies. VSDX's comments part has no replies, so a reply is DiaCraft's own and is a comment with a
-//! `parent` (the save notes of each format say what they keep of it).
+//! the Comments pane lists comments with their replies. A reply is a comment with a `parent`. VSDX's comments part has no thread link (the save notes of each format say what they keep of a thread).
 //!
-//! **The model.** [`Comments`] is two persistent lists ([`SharedVec`]): the authors and the comments, in file order. A clone of a document copies
+//! **The model.** [`Comments`] is two persistent lists ([`SharedVec`]): the authors and the comments, in file order (a VSDX file's threads are put in the order of their dates, each
+//! in its own places). A clone of a document copies
 //! two pointers, and an edit of one comment copies one chunk of the list, so a drawing of 100,000 comments is not copied by an undo step each.
 //! **A thread is one level deep:** a reply's `parent` is a comment that has no parent, and a reply to a reply joins the thread of the comment it
 //! answers. A reply sits where its comment sits (same page, same shape).
@@ -80,7 +80,7 @@ pub struct CommentAuthor {
 pub struct Comment {
     /// `CommentID`: unique among the comments, and kept as it is across saves.
     pub id: u32,
-    /// The comment this one answers, which has no parent itself: DiaCraft's own, as VSDX's comments part has no replies.
+    /// The comment this one answers, which has no parent itself. VSDX's comments part has no place for it.
     pub parent: Option<u32>,
     /// `PageID`.
     pub page: u32,
@@ -123,6 +123,9 @@ pub struct Comments {
     /// The name of the package part the comments were read from (`/visio/comments.xml`), as the package gave it: **the one part a save into that package rewrites** (the writers never take a part
     /// from a relationship alone, which a file can point anywhere). `None` for comments that were not read from a package part. Not content: two documents that differ in it only are equal.
     pub part: Option<Arc<str>>,
+    /// The threads are DiaCraft's own to record: a reply was made here, or DiaCraft's record of a VSDX file's threads was read. A VSDX file's comments part says no thread
+    /// So its writer records these, and any threads that the part alone would not be read as. Not content: two documents that differ in it only are equal.
+    pub threads_recorded: bool,
     authors: SharedVec<Arc<CommentAuthor>>,
     items: SharedVec<Arc<Comment>>,
     /// The bytes of the text of every comment, kept as comments come and go so that a cap is one comparison.
@@ -255,6 +258,7 @@ impl Comments {
             show_tags,
             raw,
             part: None,
+            threads_recorded: false,
             authors: SharedVec::from_vec(authors.into_iter().map(Arc::new).collect()),
             items: SharedVec::from_vec(comments.into_iter().map(Arc::new).collect()),
             text_bytes,
@@ -277,7 +281,8 @@ impl Comments {
         Ok(id)
     }
 
-    /// Adds a comment, and returns its id: one more than the highest in use.
+    /// Adds a comment, and returns its id: one more than the highest in use. It has what the reference application writes beside a comment never edited (
+    /// rule 5): its date as its edit date, and the plain kind, `AutoCommentType` 0.
     ///
     /// # Errors
     /// A cap passed, no text, a character a comment may not hold, an unknown author or an unknown comment to answer. Nothing changes then.
@@ -304,6 +309,9 @@ impl Comments {
         };
         let id = self.items.iter().map(|c| c.id).max().map_or(Some(1), |m| m.checked_add(1)).ok_or(CommentError::IdsExhausted)?;
         self.text_bytes = total;
+        self.threads_recorded |= parent.is_some();
+        let mut raw = RawAttrs::new();
+        raw.push("AutoCommentType", "0");
         self.items.push(Arc::new(Comment {
             id,
             parent,
@@ -311,10 +319,10 @@ impl Comments {
             shape,
             author: new.author,
             text,
+            edit_date: Some(Arc::clone(&new.date)),
             date: new.date,
-            edit_date: None,
             done: false,
-            raw: RawAttrs::new(),
+            raw,
         }));
         Ok(id)
     }
@@ -354,8 +362,8 @@ impl Comments {
         Ok(())
     }
 
-    /// Makes replies of the comments `links` name, `(reply, comment answered)`, and says how many were made (a VSDX file's comments part holds no thread, and DiaCraft's own
-    /// part says which comments answer which). A link is made only when both comments are here, the reply is not the comment it answers, neither is a reply already or named as one
+    /// Makes replies of the comments `links` name, `(reply, comment answered)`, and says how many were made (a VSDX file's comments part holds no thread; DiaCraft's own
+    /// part says which comments answer which, and a file with none is read by its anchors). A link is made only when both comments are here, the reply is not the comment it answers, neither is a reply already or named as one
     /// by another link, and they are on the same page and the same shape: any other is left out. One pass of the list whatever the number of links.
     pub fn apply_threads(&mut self, links: &[(u32, u32)]) -> usize {
         if links.is_empty() {
@@ -392,6 +400,36 @@ impl Comments {
             .collect();
         self.items = SharedVec::from_vec(rebuilt);
         made.len()
+    }
+
+    /// Puts the comments of each thread in the order of `key`, in the places of the list the thread has: no comment of another thread moves. One pass of the list and a sort of each
+    /// thread's comments, each key made once. A list already in that order is left as it is, shared.
+    pub fn order_threads<K: Ord>(&mut self, key: impl Fn(&Comment) -> K) {
+        let mut places: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (at, c) in self.items.iter().enumerate() {
+            places.entry(c.parent.unwrap_or(c.id)).or_default().push(at);
+        }
+        places.retain(|_, thread| thread.len() > 1);
+        if places.is_empty() {
+            return;
+        }
+        let mut list: Vec<Arc<Comment>> = self.items.iter().cloned().collect();
+        let mut moved = false;
+        for thread in places.values() {
+            let mut members: Vec<Arc<Comment>> = thread.iter().filter_map(|&at| list.get(at).cloned()).collect();
+            members.sort_by_cached_key(|c| key(c));
+            for (&at, member) in thread.iter().zip(members) {
+                if let Some(slot) = list.get_mut(at)
+                    && !Arc::ptr_eq(slot, &member)
+                {
+                    *slot = member;
+                    moved = true;
+                }
+            }
+        }
+        if moved {
+            self.items = SharedVec::from_vec(list);
+        }
     }
 
     /// Takes a comment and the replies to it out, and says how many went (a reply alone goes alone).

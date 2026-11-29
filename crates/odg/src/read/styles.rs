@@ -264,6 +264,11 @@ const TEXT: &[(Ns, &str, P)] = &[
     (Ns::Style, "rfc-language-tag-complex", P::RfcTagComplex),
 ];
 
+/// Whether the reader reads the attribute `local` of `ns` into cells, on a style's `style:paragraph-properties` (`paragraph`) or its `style:text-properties`.
+pub(crate) fn reads(paragraph: bool, ns: Ns, local: &str) -> bool {
+    (if paragraph { PARAGRAPH } else { TEXT }).iter().any(|(owner, name, _)| *owner == ns && *name == local)
+}
+
 /// The attribute of `style:text-properties` the property `p` is, by namespace and local name, when the model maps it: what a held spelling names ([`super::held`]).
 pub(crate) fn text_attribute(p: P) -> Option<(Ns, &'static str)> {
     TEXT.iter().find(|(_, _, q)| *q == p).map(|(ns, local, _)| (*ns, *local))
@@ -486,29 +491,55 @@ pub(crate) struct StyleSet {
 /// cell spells in the unit they were written in. Borrowed from the tree, and charged before any of it is copied ([`odf_style`]).
 #[derive(Default)]
 struct Collect<'t> {
-    /// The properties element's name, the attribute's name and its value, of each attribute no cell reads (DiaCraft's own, which its writer writes again, are not among them).
+    /// The properties element's name, the attribute's name and its value, of each attribute no cell reads (DiaCraft's own, which its writer writes again, are not among them),
+    /// and of those a style's remainder keeps besides, each once ([`Collect::hold`]).
     unmapped: Vec<(&'t str, &'t str, &'t str)>,
+    /// The properties element's name and the attribute's, of each attribute of `unmapped`.
+    held: HashSet<(&'t str, &'t str)>,
     /// The names of the mapped length attributes written in `px`, which no cell has a unit for.
     px: Vec<&'t str>,
     /// The children of a properties element that nothing reads: the properties element and the child.
     children: Vec<(&'t El, &'t El)>,
-    /// The declarations the attributes of `unmapped` need that the model does not hold, for the properties element of the name: its name, the prefix and the namespace. An
-    /// attribute whose prefix the properties element or the style declared on its own start tag is kept with the declaration, which only that start tag held.
-    declared: Vec<(&'t str, &'t str, &'t str)>,
+    /// Unknown children identified in their own namespace scope by the same walk that read the properties.
+    other: Vec<&'t El>,
+    /// Depth of the style's bindings. A property can shadow the style by restoring the document's binding.
+    style_depth: usize,
+    /// Local declarations used by each properties element's name and retained attributes, in encounter order.
+    declared: HashMap<&'t str, Vec<(&'t str, &'t str)>>,
 }
 
 impl<'t> Collect<'t> {
+    /// Holds `value` for the attribute `attribute` of the properties element named `holder`, **once**: `true` the first time, and the first value stays. The elements of one name come to
+    /// one element in a style's remainder, which is XML only while it names an attribute once; and one attribute is met twice, by the values the cells only approximate and by those no
+    /// cell reads (an underline's colour and width), or in two properties elements of one name.
+    fn hold(&mut self, holder: &'t str, attribute: &'t str, value: &'t str) -> bool {
+        let first = self.held.insert((holder, attribute));
+        if first {
+            self.unmapped.push((holder, attribute, value));
+        }
+        first
+    }
+
     /// Collects the attribute `attribute` of the properties element named `holder` that no cell reads, with the declaration of its prefix when the model does not hold it.
     fn unmapped(&mut self, names: &Names<'t>, holder: &'t str, attribute: &'t str, value: &'t str) {
-        self.unmapped.push((holder, attribute, value));
-        let Some((prefix, _)) = attribute.split_once(':') else { return };
-        if prefix == "xml" || prefix == "xmlns" || self.declared.iter().any(|(h, p, _)| *h == holder && *p == prefix) {
+        if !self.hold(holder, attribute, value) {
             return;
         }
-        if let Some(uri) = names.local_binding(prefix)
+        let Some((prefix, _)) = attribute.split_once(':') else { return };
+        self.declare(names, holder, prefix);
+    }
+
+    fn declare(&mut self, names: &Names<'t>, holder: &'t str, prefix: &'t str) {
+        if prefix == "xml" || prefix == "xmlns" {
+            return;
+        }
+        if let Some(uri) = names.binding_since(prefix, self.style_depth).or_else(|| names.local_binding(prefix))
             && crate::write::kept::declaration_ok(prefix, uri)
         {
-            self.declared.push((holder, prefix, uri));
+            let bindings = self.declared.entry(holder).or_default();
+            if !bindings.iter().any(|(seen, _)| *seen == prefix) {
+                bindings.push((prefix, uri));
+            }
         }
     }
 }
@@ -588,6 +619,10 @@ fn props_of<'t>(
     dia: Option<&mut Dia>,
     mut collect: Option<&mut Collect<'t>>,
 ) -> Vec<(P, Prop)> {
+    if let Some(c) = collect.as_deref_mut() {
+        let prefix = el.name.split_once(':').map_or("", |(prefix, _)| prefix);
+        c.declare(names, &el.name, prefix);
+    }
     let attrs = names.attrs(el);
     r.saw_attrs(attrs.len());
     let holder = el.name.rsplit(':').next().unwrap_or_default();
@@ -657,27 +692,24 @@ fn props_of<'t>(
 /// What an **automatic** style of the graphic, paragraph or text family holds that no cell reads, as an element: the style's own attributes, then, for each
 /// properties element that holds an attribute no cell reads or a child nothing reads, an element of its name holding only those, then the style's children that are no properties
 /// element. The attributes a cell reads are in the cells, and the ones the held values keep (a hatch's name, a paragraph's alignment spelled `start`) are in the shapes'
-/// and the paragraphs' own values: the style is **not** kept whole, which would charge every shape that has a style of its own the style's every attribute twice. `None` when the
-/// style holds nothing of the kind and its element holds no attribute but its names. Charged before it is made.
+/// and the paragraphs' own values: the style is **not** kept whole, which would charge every shape that has a style of its own the style's every attribute twice (but for a graphic style's
+/// paragraph and text properties, whose attributes the cells read are kept too: [`keep_graphic_text`]). `None` when the style holds nothing of the kind and its element holds no attribute but
+/// its names. Charged before it is made.
 fn remainder_style<'t>(
     r: &mut Reader,
-    names: &Names<'t>,
+    names: &mut Names<'t>,
     el: &'t El,
     attrs: &super::names::Attrs<'t>,
     _kind: &str,
     collect: Collect<'t>,
 ) -> Result<Option<RawElement>, OdgError> {
     let identity = |a: &super::names::Attr<'_>| a.ns == Ns::Style && matches!(a.local, "name" | "display-name" | "parent-style-name" | "family");
-    let other: Vec<&'t El> = el
-        .elements()
-        .filter(|child| !matches!(names.element(child), (Ns::Style, "graphic-properties" | "paragraph-properties" | "text-properties")))
-        .collect();
     let extra = attrs.iter().filter(|a| !identity(a)).count();
-    if collect.unmapped.is_empty() && collect.children.is_empty() && other.is_empty() && extra == 0 {
+    if collect.unmapped.is_empty() && collect.children.is_empty() && collect.other.is_empty() && extra == 0 {
         return Ok(None);
     }
     // The properties elements that hold something, in the order they were met, each with the attributes and children it holds.
-    type Holder<'t> = (&'t str, Vec<(&'t str, &'t str)>, Vec<&'t El>);
+    type Holder<'t> = (&'t str, Vec<(&'t str, &'t str)>, Vec<(&'t El, &'t El)>);
     let mut holders: Vec<Holder<'t>> = Vec::new();
     for (holder, attribute, value) in &collect.unmapped {
         match holders.iter_mut().find(|h| h.0 == *holder) {
@@ -687,8 +719,8 @@ fn remainder_style<'t>(
     }
     for (holder, child) in &collect.children {
         match holders.iter_mut().find(|h| h.0 == holder.name.as_str()) {
-            Some(h) => h.2.push(child),
-            None => holders.push((holder.name.as_str(), Vec::new(), vec![*child])),
+            Some(h) => h.2.push((holder, child)),
+            None => holders.push((holder.name.as_str(), Vec::new(), vec![(holder, child)])),
         }
     }
     let (mut items, mut bytes) = (2usize.saturating_add(3).saturating_add(attrs.len().saturating_mul(2)), el.name.len());
@@ -701,36 +733,47 @@ fn remainder_style<'t>(
         for (n, v) in pairs {
             bytes = bytes.saturating_add(n.len() + v.len());
         }
-        for child in children {
+        for &(prefix, uri) in collect.declared.get(holder).into_iter().flatten() {
+            items = items.saturating_add(2);
+            bytes = bytes.saturating_add("xmlns".len() + usize::from(!prefix.is_empty()) + prefix.len() + uri.len());
+        }
+        for (_, child) in children {
             items = items.saturating_add(super::shapes::element_cost(child));
         }
     }
-    // The declarations the attributes need: two items and the bytes of each.
-    for (_, prefix, uri) in &collect.declared {
-        items = items.saturating_add(2);
-        bytes = bytes.saturating_add("xmlns:".len() + prefix.len() + uri.len());
-    }
-    for child in &other {
+    for child in &collect.other {
         items = items.saturating_add(super::shapes::element_cost(child));
     }
     r.take_items(items)?;
     r.take_bytes(bytes)?;
     let mut children: Vec<RawNode> = Vec::new();
     for (holder, pairs, kids) in holders {
-        let declarations: Vec<(String, &str)> =
-            collect.declared.iter().filter(|(h, _, _)| *h == holder).map(|(_, prefix, uri)| (format!("xmlns:{prefix}"), *uri)).collect();
+        let mut declarations = Vec::new();
+        for &(prefix, uri) in collect.declared.get(holder).into_iter().flatten() {
+            let name = if prefix.is_empty() { "xmlns".to_owned() } else { format!("xmlns:{prefix}") };
+            declarations.push((name, uri));
+        }
         let own = RawAttrs::from_pairs(declarations.iter().map(|(k, v)| (k.as_str(), *v)).chain(pairs));
-        let inner: Vec<RawNode> = kids.into_iter().map(|c| RawNode::Element(super::shapes::raw_element(c))).collect();
+        let mut inner = Vec::with_capacity(kids.len());
+        for group in kids.chunk_by(|a, b| std::ptr::eq(a.0, b.0)) {
+            if let Some(&(source, _)) = group.first() {
+                names.with_child_locals(source, |names| -> Result<(), OdgError> {
+                    for (_, child) in group {
+                        inner.push(RawNode::Element(super::shapes::raw_element_in(r, names, child)?));
+                    }
+                    Ok(())
+                })?;
+            }
+        }
         children.push(RawNode::Element(RawElement { name: std::sync::Arc::from(holder), attrs: own, children: inner }));
     }
-    for child in other {
+    for child in collect.other {
         children.push(RawNode::Element(super::shapes::raw_element(child)));
     }
-    Ok(Some(RawElement {
-        name: std::sync::Arc::from(el.name.as_str()),
-        attrs: RawAttrs::from_pairs(attrs.iter().map(|a| (a.name, a.value))),
-        children,
-    }))
+    let mut kept =
+        RawElement { name: std::sync::Arc::from(el.name.as_str()), attrs: RawAttrs::from_pairs(attrs.iter().map(|a| (a.name, a.value))), children };
+    super::shapes::bind_locals(r, names, &mut kept)?;
+    Ok(Some(kept))
 }
 
 /// The `.odg` data of a style sheet's style (`Style.ext.odf`): its names and family, the attributes of its properties elements that no cell reads (keyed
@@ -739,8 +782,6 @@ fn remainder_style<'t>(
 /// Charged before any of it is made.
 fn odf_style<'t>(
     r: &mut Reader,
-    names: &Names<'t>,
-    el: &'t El,
     attrs: &super::names::Attrs<'t>,
     family: &'static str,
     collect: Collect<'t>,
@@ -764,15 +805,8 @@ fn odf_style<'t>(
         raw_items = raw_items.saturating_add(2);
         bytes = bytes.saturating_add(attribute.len() + 2);
     }
-    let mut other: Vec<&'t El> = Vec::new();
-    for child in el.elements() {
-        let mark = names.element(child);
-        if !matches!(mark, (Ns::Style, "graphic-properties" | "paragraph-properties" | "text-properties")) {
-            other.push(child);
-        }
-    }
     let mut cost = raw_items.saturating_add(super::cost::EXT_STYLE);
-    for child in &other {
+    for child in &collect.other {
         cost = cost.saturating_add(super::shapes::element_cost(child));
     }
     let mut remainders: Vec<(&'t El, Vec<&'t El>)> = Vec::new();
@@ -792,7 +826,7 @@ fn odf_style<'t>(
         }
         kept.raw.push(a.name, a.value);
     }
-    for child in other {
+    for child in collect.other {
         kept.kept.push(0, RawNode::Element(super::shapes::raw_element(child)));
     }
     let mut unmapped = RawAttrs::new();
@@ -857,9 +891,28 @@ fn keep_text_values<'t>(names: &mut Names<'t>, family: Family, (paragraph_el, te
     for (group, pairs) in super::held::found_text(names, paragraph, text_el) {
         if let Some(holder) = if group.is_paragraph() { paragraph_el } else { text_el } {
             for (n, v) in pairs {
-                collect.unmapped.push((holder.name.as_str(), n, v));
+                collect.hold(holder.name.as_str(), n, v);
             }
         }
+    }
+}
+
+/// The attributes an automatic **graphic** style's paragraph and text properties state that the cells read, added to what its remainder keeps: a text with no run or
+/// paragraph style takes its formatting from the shape's graphic style, so the writer must say it there again, while the shape's cells are the ones that say the value. Each name is kept once
+/// ([`Collect::hold`]): one the cells only approximate ([`keep_text_values`]) or one no cell can show (`props_of`) is held already. **The distance of the tab stops is not
+/// kept**: it is the shape's cell, not a row's, and no copy written from the model says it (the open names it).
+fn keep_graphic_text<'t>(names: &mut Names<'t>, (paragraph_el, text_el): (Option<&'t El>, Option<&'t El>), collect: &mut Collect<'t>) {
+    for (element, table) in [(paragraph_el, PARAGRAPH), (text_el, TEXT)] {
+        let Some(element) = element else { continue };
+        let mark = names.enter(element);
+        let holder = element.name.as_str();
+        for a in names.attrs(element).iter() {
+            let read = table.iter().any(|(ns, local, p)| *ns == a.ns && *local == a.local && *p != P::TabStopDistance);
+            if read {
+                collect.unmapped(names, holder, a.name, a.value);
+            }
+        }
+        names.leave(mark);
     }
 }
 
@@ -952,7 +1005,7 @@ impl StyleSet {
         // graphic, paragraph and text families is kept as what no cell reads (the cells and the held values say the rest); every other style is kept whole.
         let is_sheet = common && !default && matches!(family, Family::Graphic | Family::Paragraph);
         let automatic = !common && !default;
-        let mut collect = Collect::default();
+        let mut collect = Collect { style_depth: names.depth(), ..Collect::default() };
         let mut style = OdfStyle {
             name,
             display: attrs.peek(Ns::Style, "display-name").map(str::to_owned),
@@ -1019,7 +1072,12 @@ impl StyleSet {
                         style.spelled = spelled_style_group(names, child);
                     }
                 }
-                _ => r.keep("style_element"),
+                _ => {
+                    r.keep("style_element");
+                    if is_sheet || automatic {
+                        collect.other.push(child);
+                    }
+                }
             }
             names.leave(mark);
         }
@@ -1032,6 +1090,11 @@ impl StyleSet {
         // style's paragraph properties are held for each paragraph, `held::text_templates`): they stay with the style, as written.
         if automatic {
             keep_text_values(names, family, (paragraph_el, text_el), &mut collect);
+        }
+        // An automatic **graphic** style's paragraph and text properties are the formatting of a text no run or paragraph style states: the cells read them, and the style
+        // keeps each attribute the cells read too, so that a writer says it again in the style the shape names.
+        if automatic && family == Family::Graphic {
+            keep_graphic_text(names, (paragraph_el, text_el), &mut collect);
         }
         // One item, one for each property and tab stop, and the bytes of its names and values.
         let cost = 1 + style.props.iter().map(Vec::len).sum::<usize>() + tabs.as_ref().map_or(0, Vec::len) + style.spelled.len().saturating_mul(2);
@@ -1050,7 +1113,7 @@ impl StyleSet {
         make_templates(r, names, &mut style, elements, (is_sheet, automatic))?;
         if is_sheet {
             let word = if family == Family::Graphic { "graphic" } else { "paragraph" };
-            style.odf = Some(odf_style(r, names, el, &attrs, word, collect)?);
+            style.odf = Some(odf_style(r, &attrs, word, collect)?);
         } else if automatic {
             let word = match family {
                 Family::Graphic => "graphic",

@@ -97,6 +97,7 @@ fn the_appdir_holds_both_programs_the_entry_the_icon_the_licences_and_an_apprun_
     let out = run(&dir, "0.2.0", Some(&tool), Some(&runtime));
     assert!(out.status.success(), "{}", say(&out));
     let record = std::fs::read_to_string(dir.path().join("tools/record")).unwrap();
+    crate::packaging::assert_document_files(&record.lines().collect::<Vec<_>>(), "./usr/share");
     for path in [
         "./AppRun",
         "./app.diacraft.desktop",

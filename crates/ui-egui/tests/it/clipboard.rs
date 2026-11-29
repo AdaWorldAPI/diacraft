@@ -2,13 +2,20 @@
 //! the keys, the events a desktop sends for Ctrl+C, X and V, the copy-drag, the context menu, and the cut-and-undo and paste-and-undo cycles. The pointer and
 //! the keyboard are given to egui as a person's would be, and what is checked is the document the commands changed.
 
+use std::sync::Arc;
+
+use diacraft_engine::Session;
+use diacraft_engine::doc::{Document, Owner, TextPart};
 use diacraft_engine::draw::shape_frame;
+use diacraft_testkit::build::{DocBuilder, MasterBuilder, PageBuilder, ShapeBuilder};
+use diacraft_ui_egui::DiacraftApp;
 use diacraft_ui_egui::clipboard::labels_of;
+use diacraft_ui_egui::render_worker::bundled_drawer;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use serde_json::json;
 
 use crate::editing::{click_at, click_with, drag_with, edit_window, edit_window_with, frame_of, hold, key, shape_ids, three_shapes, type_text};
-use crate::support::{Rest, Window, button, click, move_to, press, run_command};
+use crate::support::{Rest, Window, button, click, fast_window, move_to, press, run_command};
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 const CTRL_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
@@ -313,7 +320,8 @@ fn ctrl_gained_or_lost_in_the_middle_of_a_drag_changes_nothing() {
     let (mut w, ids) = three();
     // Begun without Ctrl, Ctrl held for the second half: a move.
     let from = crate::editing::at(&w, 3.0, 6.0);
-    let to = crate::editing::at(&w, 4.5, 5.0);
+    // To (4.6, 5): the rectangle's middle on a line of the grid (a fifth of an inch apart at 100%).
+    let to = crate::editing::at(&w, 4.6, 5.0);
     for _ in 0..3 {
         move_to(&mut w, from);
     }
@@ -329,10 +337,10 @@ fn ctrl_gained_or_lost_in_the_middle_of_a_drag_changes_nothing() {
     hold(&mut w, Modifiers::NONE);
     w.rest();
     assert_eq!(shape_ids(&w), ids, "no copy: Ctrl was gained in the middle");
-    assert!(near(centre_of(&w, ids[0]).0, 4.5) && near(centre_of(&w, ids[0]).1, 5.0), "the shape moved: {:?}", centre_of(&w, ids[0]));
+    assert!(near(centre_of(&w, ids[0]).0, 4.6) && near(centre_of(&w, ids[0]).1, 5.0), "the shape moved: {:?}", centre_of(&w, ids[0]));
     // Begun with Ctrl, let go for the second half: a copy.
     hold(&mut w, CTRL);
-    let (from, to) = (crate::editing::at(&w, 4.5, 5.0), crate::editing::at(&w, 6.0, 4.0));
+    let (from, to) = (crate::editing::at(&w, 4.6, 5.0), crate::editing::at(&w, 6.0, 4.0));
     for _ in 0..3 {
         move_to(&mut w, from);
     }
@@ -347,7 +355,7 @@ fn ctrl_gained_or_lost_in_the_middle_of_a_drag_changes_nothing() {
     button(&mut w, to, false);
     w.rest();
     assert_eq!(shape_ids(&w).len(), 4, "a copy: Ctrl was held at the press");
-    assert!(near(centre_of(&w, ids[0]).0, 4.5) && near(centre_of(&w, ids[0]).1, 5.0), "the original stayed");
+    assert!(near(centre_of(&w, ids[0]).0, 4.6) && near(centre_of(&w, ids[0]).1, 5.0), "the original stayed");
 }
 
 /// A Ctrl-click, with no drag, still adds a shape to the selection and drops one from it; a Ctrl-drag of a shape that is selected with others copies them all.
@@ -466,6 +474,205 @@ fn copy_puts_the_text_of_the_labels_on_the_system_clipboard() {
     let doc = w.state().session().document().unwrap();
     assert_eq!(labels_of(doc, page_id(&w), &[ids[2]]), "", "no text on the ellipse");
     assert_eq!(labels_of(doc, page_id(&w), &[999]), "", "no such shape");
+}
+
+// ---- the text a shape shows from its master ------------------------------------------------------------------------------------------------------------
+
+/// The frame cells a built shape needs to be selected, copied and drawn.
+fn placed(shape: ShapeBuilder, x: &str) -> ShapeBuilder {
+    shape.cell("PinX", x).cell("PinY", "5").cell("Width", "1").cell("Height", "0.5")
+}
+
+fn chars(text: &str) -> TextPart {
+    TextPart::Chars(Arc::from(text))
+}
+
+/// Masters that show text (a field in one, none but markers in another, a group with a nested group) and a page of shapes that show it, override it, empty it or have none.
+///
+/// Page shape 1 shows its master's text, 2 holds its own, 3 holds an empty text of its own, 4 has no master and no text, 5 is an instance of a master with markers only, and
+/// 10 is an instance of the group master: members 11 and 13 (in the nested group 12) show their master's, 14 holds its own and 15 holds an empty text.
+fn labelled_page() -> Document {
+    let field = vec![TextPart::Cp(0), chars("  Field: "), TextPart::Fld { ix: 0, text: Arc::from("7") }, chars("  \n")];
+    let deep = ShapeBuilder::new(7).group().child(ShapeBuilder::new(9).text("Deepest"));
+    let group_master = ShapeBuilder::new(5)
+        .group()
+        .text("Group label")
+        .child(ShapeBuilder::new(6).text("First"))
+        .child(deep)
+        .child(ShapeBuilder::new(8).text("Last"));
+    let nested = ShapeBuilder::new(12).master_shape(7).group().child(ShapeBuilder::new(13).master_shape(9));
+    let group = ShapeBuilder::new(10)
+        .master(2)
+        .group()
+        .child(ShapeBuilder::new(11).master_shape(6))
+        .child(nested)
+        .child(ShapeBuilder::new(14).master_shape(8).text("Own last"))
+        .child(ShapeBuilder::new(15).master_shape(6).text_parts(Vec::new()));
+    let page = PageBuilder::new()
+        .shape(placed(ShapeBuilder::new(1).master(1), "1"))
+        .shape(placed(ShapeBuilder::new(2).master(1).text("Local"), "2"))
+        .shape(placed(ShapeBuilder::new(3).master(1).text_parts(Vec::new()), "3"))
+        .shape(placed(ShapeBuilder::new(4), "4"))
+        .shape(placed(ShapeBuilder::new(5).master(3), "5"))
+        .shape(placed(group, "7"));
+    DocBuilder::new()
+        .master(1, MasterBuilder::new().shape(ShapeBuilder::new(5).text_parts(field)))
+        .master(2, MasterBuilder::new().shape(group_master))
+        .master(3, MasterBuilder::new().shape(ShapeBuilder::new(5).text_parts(vec![TextPart::Cp(0), TextPart::Pp(0)])))
+        .page(1, page)
+        .build()
+}
+
+/// A window on the drawing `built`.
+fn window_showing(built: Document) -> Window {
+    let mut session = Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    session
+        .edit("build", |d| {
+            *d = built;
+            Ok(())
+        })
+        .unwrap();
+    let mut w = fast_window(DiacraftApp::new(session, None).with_inline_pictures(bundled_drawer()), [1280.0, 900.0]);
+    w.rest();
+    w
+}
+
+fn select_shapes(w: &mut Window, ids: &[u32]) {
+    run_command(w, "edit.select", json!({"ids": ids}));
+    assert_eq!(w.state().selection(), ids, "the shapes are selected in the order asked");
+}
+
+/// What egui is asked to put on the system clipboard when the event `event` (what a desktop sends for Ctrl+C or Ctrl+X) comes.
+fn copied_by(w: &mut Window, event: Event) -> Vec<String> {
+    w.input_mut().events.push(event);
+    w.step();
+    let copies = system_copies(w);
+    w.rest();
+    copies
+}
+
+/// A shape that shows its master's text puts that text on the system clipboard, by the event a desktop sends for Ctrl+C and by the key; the engine's clipboard holds the shape as before.
+#[test]
+fn copy_puts_the_text_a_shape_shows_from_its_master_on_the_system_clipboard() {
+    let mut w = window_showing(labelled_page());
+    select_shapes(&mut w, &[1]);
+    assert_eq!(copied_by(&mut w, Event::Copy), ["Field: 7"], "the field's result is part of the label, and the ends are trimmed");
+    assert!(w.state().session().clipboard().is_some_and(|c| c.len() == 1), "the shape is on the session's clipboard");
+    let by_key = Event::Key { key: Key::C, physical_key: None, pressed: true, repeat: false, modifiers: CTRL };
+    assert_eq!(copied_by(&mut w, by_key), ["Field: 7"], "Ctrl+C as a key");
+    // The pasted copy is an instance of the same master and shows the same text.
+    key(&mut w, Key::V, CTRL);
+    let pasted = *shape_ids(&w).last().unwrap();
+    assert_eq!(w.state().selection(), [pasted]);
+    assert_eq!(copied_by(&mut w, Event::Copy), ["Field: 7"]);
+    // A cut says what a copy says.
+    select_shapes(&mut w, &[1]);
+    assert_eq!(copied_by(&mut w, Event::Cut), ["Field: 7"]);
+    assert!(!shape_ids(&w).contains(&1), "and the shape goes");
+}
+
+/// A member shows what the editor opens on, and a UML Class copied as a whole puts its compartments' placeholders and its name there, members in order.
+#[test]
+fn copy_of_a_dropped_uml_class_gives_the_text_its_members_show() {
+    let mut w = edit_window([1280.0, 900.0]);
+    let page = page_id(&w);
+    let dropped = w.state_mut().execute("shape.drop", &json!({"master": "uml-class.class", "page": page, "x": 4.0, "y": 6.0})).unwrap();
+    w.rest();
+    let class = u32::try_from(dropped["id"].as_u64().unwrap()).unwrap();
+    let attributes = {
+        let doc = w.state().session().document().unwrap();
+        let at = doc.find_shape(Owner::Page(page), class).unwrap();
+        doc.shape(&at).unwrap().children.iter().nth(1).map(|m| m.id).unwrap()
+    };
+    // What the person sees and edits: the member holds no text of its own, and the box opens on the master's.
+    select_shapes(&mut w, &[attributes]);
+    key(&mut w, Key::F2, Modifiers::NONE);
+    assert_eq!(w.state().edited_text(), Some("+ attribute : Type"));
+    key(&mut w, Key::Escape, Modifiers::NONE);
+    select_shapes(&mut w, &[class]);
+    assert_eq!(copied_by(&mut w, Event::Copy), ["+ operation()\n+ attribute : Type\nClass"]);
+    assert!(w.state().session().clipboard().is_some_and(|c| c.len() == 1));
+}
+
+/// A selection of several shapes gives, in the order selected, a line for each shape that shows a text, a group's own ahead of its members' and a member inside a member where it
+/// stands. A shape's own text wins over its master's, an empty one shows none, and a shape with nothing to show adds no line.
+#[test]
+fn the_labels_follow_the_selection_and_each_shapes_own_text_over_its_masters() {
+    let mut w = window_showing(labelled_page());
+    select_shapes(&mut w, &[10, 3, 2, 4, 5, 1]);
+    assert_eq!(copied_by(&mut w, Event::Copy), ["Group label\nFirst\nDeepest\nOwn last\nLocal\nField: 7"]);
+}
+
+/// Shapes that show nothing (an empty text of their own, no text and no master, a master with markers only) leave the system clipboard alone, and are still copied.
+#[test]
+fn copy_of_shapes_that_show_no_text_leaves_the_system_clipboard_alone() {
+    let mut w = window_showing(labelled_page());
+    select_shapes(&mut w, &[3, 4, 5]);
+    assert!(copied_by(&mut w, Event::Copy).is_empty());
+    assert!(w.state().session().clipboard().is_some_and(|c| c.len() == 3));
+    key(&mut w, Key::V, CTRL);
+    assert_eq!(shape_ids(&w).len(), 9, "the three shapes were pasted");
+}
+
+/// A page of `count` instances of a master that shows `text`, with the `ID`s 1 to `count`.
+fn instances_of(text: &str, count: u32) -> Document {
+    let mut page = PageBuilder::new();
+    for id in 1..=count {
+        page = page.shape(ShapeBuilder::new(id).master(1));
+    }
+    DocBuilder::new().master(1, MasterBuilder::new().shape(ShapeBuilder::new(5).text(text))).page(1, page).build()
+}
+
+/// The labels of the shapes of [`instances_of`] with the `ID`s 1 to `count`.
+fn labels_of_instances(doc: &Document, count: u32) -> String {
+    let ids: Vec<u32> = (1..=count).collect();
+    labels_of(doc, 1, &ids)
+}
+
+/// The bounds hold for text that comes from a master as they do for a shape's own: 2,000 shapes, 100,000 characters, and a bounded amount of text read, since the shapes share the
+/// master's text and what they show is not bounded by what the file holds.
+#[test]
+fn the_labels_are_bounded_in_shapes_in_characters_and_in_the_text_read() {
+    let many = instances_of("ab", 2_001);
+    let out = labels_of_instances(&many, 2_001);
+    assert_eq!(out.lines().count(), 2_000, "2,000 shapes at most");
+    assert!(out.lines().all(|line| line == "ab"));
+    let long = instances_of(&"a".repeat(60_000), 3);
+    let out = labels_of_instances(&long, 3);
+    assert_eq!(out.chars().count(), 100_000, "100,000 characters at most");
+    assert_eq!(out, format!("{}\n{}", "a".repeat(60_000), "a".repeat(39_999)));
+    // Each shape shows `x` after 200,000 spaces: read whole for all 2,000 it is 400 million characters.
+    let blank = instances_of(&format!("{}x", " ".repeat(200_000)), 2_000);
+    let out = labels_of_instances(&blank, 2_000);
+    assert!(!out.is_empty() && out.lines().all(|line| line == "x"), "{out:?}");
+    assert!(out.lines().count() < 10, "the reading stops after a few shapes: {} lines", out.lines().count());
+}
+
+/// A group of `members` shapes that each show the text of one member of its master.
+fn wide_group(members: u32) -> Document {
+    let master = ShapeBuilder::new(5).group().child(ShapeBuilder::new(6).text("m"));
+    let mut group = ShapeBuilder::new(1).master(1).group();
+    for id in 2..=members + 1 {
+        group = group.child(ShapeBuilder::new(id).master_shape(6));
+    }
+    DocBuilder::new().master(1, MasterBuilder::new().shape(master)).page(1, PageBuilder::new().shape(group)).build()
+}
+
+/// Resolving the members' text costs a look-up in what the master's shapes are mapped by once, not a map or a search of the page for each member.
+#[test]
+fn the_members_of_a_group_are_resolved_without_a_search_for_each() {
+    let cost = |members: u32| {
+        let doc = wide_group(members);
+        diacraft_doc::work::reset();
+        let out = labels_of(&doc, 1, &[1]);
+        assert_eq!(out.lines().count(), members as usize);
+        (diacraft_doc::work::resolver_builds(), diacraft_doc::work::finds_visited())
+    };
+    let (few, many) = (cost(20), cost(400));
+    assert_eq!(few, many, "(maps built, shapes visited by a search) does not grow with the members");
+    assert_eq!(many.1, 1, "one search, for the selected group");
+    assert!(many.0 <= 8, "a few maps: {}", many.0);
 }
 
 // ---- the context menu ---------------------------------------------------------------------------------------------------------------------------------

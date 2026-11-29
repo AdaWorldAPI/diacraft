@@ -183,6 +183,102 @@ fn the_order_of_the_two_shapes_is_no_matter() {
     }
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------------ mixed scripts
+
+/// The text style of the mixed-script vector: a Western language and country, and no language for the Asian letters.
+const MIXED: &str = r#"fo:language="de" fo:country="DE" style:language-asian="zxx""#;
+
+/// The two texts: CJK letters among digits, brackets and spaces.
+const MIXED_TEXTS: [&str; 2] = ["7 \u{6CB3}\u{5DDD}(9) 4", "5 \u{6E56}\u{7554}(8) 2"];
+
+/// The second shape's own graphic style of the `Sized` way: a fill, and a size for its text.
+const SIZED: &str = concat!(
+    r##"<style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#336699"/>"##,
+    r#"<style:text-properties fo:font-size="12pt"/></style:style>"#
+);
+
+/// How the two shapes of the mixed-script vector differ, so that their spans are alike or not on the rows of their shapes' `Character` sections.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// They do not: each is one paragraph of one span, on the first row.
+    Alike,
+    /// The first has a paragraph of bare text before its span. That paragraph takes the first row, so the span is on a later one (every cell its chain resolves).
+    Lead,
+    /// The second names a graphic style of its own that states a size (`SIZED`), so its span's row holds other cells than the first shape's.
+    Sized,
+}
+
+/// Two shapes of `kind`, each with one span of the text style `T1` (MIXED), differing the `way` says.
+fn mixed_vector(kind: &str, way: Way) -> Drawing {
+    let [first, second] = MIXED_TEXTS;
+    let before = if way == Way::Lead { "Pier</text:p><text:p>" } else { "" };
+    let a = shape(kind, 3, &format!("{before}{}", span("T1", first)));
+    let mut b = shape(kind, 7, &span("T1", second));
+    let mut styles = text_style("T1", MIXED);
+    if way == Way::Sized {
+        b = b.replacen("draw:layer=", r#"draw:style-name="gr1" draw:layer="#, 1);
+        styles.push_str(SIZED);
+    }
+    Drawing::a4().auto(&styles).page(&format!("{a}{b}"))
+}
+
+/// The text of each paragraph of each shape, in the order of the file.
+fn paragraphs_of(bytes: &[u8]) -> Vec<String> {
+    drawn(bytes).into_iter().map(|runs| runs.into_iter().map(|(text, _)| text).collect()).collect()
+}
+
+/// What is wrong with the way `written` writes `source`: both shapes and every paragraph's text are there as they were, and each of the two texts is on a span whose own style (the standard's
+/// attributes, read apart from DiaCraft's data) states the Western language and country and the Asian `zxx`.
+fn mixed_problems(what: &str, kind: &str, source: &[u8], written: &[u8]) -> Vec<String> {
+    let spans = spans_of(written);
+    let mut found = Vec::new();
+    let shapes = part(written, "content.xml").matches(&format!("<draw:{kind} ")).count();
+    if shapes != MIXED_TEXTS.len() {
+        found.push(format!("{what}: {shapes} shapes, not {}", MIXED_TEXTS.len()));
+    }
+    if paragraphs_of(written) != paragraphs_of(source) {
+        found.push(format!("{what}: the paragraphs are {:?}, not {:?}", paragraphs_of(written), paragraphs_of(source)));
+    }
+    for text in MIXED_TEXTS {
+        let Some((_, name, props)) = spans.iter().find(|s| s.0 == text) else {
+            found.push(format!("{what}: no span of {text:?}: {spans:?}"));
+            continue;
+        };
+        for (k, v) in [("fo:language", "de"), ("fo:country", "DE"), ("style:language-asian", "zxx")] {
+            if props.get(k).map(String::as_str) != Some(v) {
+                found.push(format!("{what}: the span of {text:?} (style {name:?}) has {k} = {:?}, not {v}: {props:?}", props.get(k)));
+            }
+        }
+    }
+    if spans.len() != MIXED_TEXTS.len() {
+        found.push(format!("{what}: {} spans, not {}: {spans:?}", spans.len(), MIXED_TEXTS.len()));
+    }
+    found
+}
+
+/// A visit keeps both languages of both spans, both shapes and every text, in a package and in a flat drawing, and a second visit is the same bytes. The class was closed by
+/// Before it, the second shape's span was written with a new style that stated no language (0.2.3 and `d2605d1c`, the `Sized` way) or the Asian `zxx` only (`898db0ef`, the `Lead`
+/// and `Sized` ways).
+#[test]
+fn a_visit_keeps_the_western_and_asian_languages_of_mixed_script_spans() {
+    let mut found = Vec::new();
+    for (kind, way) in ["line", "rect"].into_iter().flat_map(|kind| [Way::Alike, Way::Lead, Way::Sized].map(|way| (kind, way))) {
+        let drawing = mixed_vector(kind, way);
+        let source = drawing.bytes();
+        for (route, bytes) in [("package", drawing.bytes()), ("flat", Flat::of(&drawing).bytes())] {
+            let what = format!("{route}, {kind}, {way:?}");
+            let (written, _) = visit(&bytes).unwrap();
+            found.extend(mixed_problems(&what, kind, &source, &written));
+            let (again, _) = visit(&written).unwrap();
+            found.extend(mixed_problems(&format!("{what}, second visit"), kind, &source, &again));
+            if again != written {
+                found.push(format!("{what}: a second visit is not the same bytes"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------------ the property
 
 /// The properties a character of a text is drawn with: the text properties of its chain, each attribute by name.

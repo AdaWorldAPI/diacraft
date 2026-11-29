@@ -18,6 +18,7 @@ use super::parts::{NS_RELS, NS_TYPES, RelRow, Tree, VIS, rel_type, relative_targ
 use super::{R, WriteError, Written, masters_used};
 use crate::limits::Limits;
 use crate::ns::{NS_2012, NS_REL, Scope, ScopeExt};
+use crate::report::Kind;
 use diacraft_doc::{DocProps, Format, MAX_SHAPE_DEPTH, Part, RawNode};
 
 /// The root of a part the writer makes: the standard declarations, **the namespace the part was in when it was in that of 2011** (its declaration is held in `kept`), and what the part held beside them.
@@ -683,7 +684,8 @@ impl<'a> Book<'a> {
         let modified = if (self.edited || copy) && now.is_some() { now } else { p.modified.as_deref() };
         let rest = self.vsdx.and_then(|v| v.props_rest.iter().find(|(k, _)| &**k == "coreProperties").map(|(_, kept)| kept));
         let fields: &[(Arc<str>, diacraft_doc::Kept)] = self.vsdx.map_or(&[], |v| &v.props_rest);
-        super::props::model_core(&super::props::CoreWrite { title: &self.doc.title, props: p, rest, fields, created, modified })
+        let stencil = self.target.kind == Kind::Stencil;
+        super::props::model_core(&super::props::CoreWrite { title: &self.doc.title, stencil, props: p, rest, fields, created, modified })
     }
 
     fn app_tree(&mut self) -> R<Tree> {

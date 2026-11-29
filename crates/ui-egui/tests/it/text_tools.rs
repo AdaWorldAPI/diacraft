@@ -9,6 +9,8 @@ use crate::editing::{at, click_at, edit_window, frame_of, key, shape_ids, three_
 use crate::saving::{ctrl, ctrl_shift};
 use crate::support::{Rest, Window, click, drag, press, run_command};
 
+mod rotated_ink;
+
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-3
 }
@@ -196,6 +198,8 @@ fn the_text_block_tool_shows_the_block_of_the_shape_clicked() {
 #[test]
 fn dragging_the_body_of_the_block_moves_the_text_and_not_the_shape() {
     let mut w = edit_window([1280.0, 900.0]);
+    // The grid of a quarter inch at every zoom, whose lines these numbers are on (the measured grid's own pitches are `grid_look.rs`'s).
+    crate::grid_look::quarter_inch_grid(&mut w);
     let ids = three_shapes(&mut w);
     select_tool(&mut w, "tool.text_block");
     click_at(&mut w, 3.0, 6.0);
@@ -219,6 +223,8 @@ fn dragging_the_body_of_the_block_moves_the_text_and_not_the_shape() {
 #[test]
 fn dragging_a_handle_of_the_block_sizes_it() {
     let mut w = edit_window([1280.0, 900.0]);
+    // The grid of a quarter inch at every zoom, whose lines these numbers are on (the measured grid's own pitches are `grid_look.rs`'s).
+    crate::grid_look::quarter_inch_grid(&mut w);
     let ids = three_shapes(&mut w);
     select_tool(&mut w, "tool.text_block");
     click_at(&mut w, 3.0, 6.0);

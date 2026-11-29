@@ -29,6 +29,7 @@ pub use walk::Scope;
 use diacraft_doc::Document;
 
 use super::Problem;
+use super::worked::Worked;
 use source::{Source, sources};
 use walk::{Flow, Visit, walk};
 
@@ -171,14 +172,14 @@ struct Ask<'p> {
 
 /// The matches in the places of the shape in `visit`, appended to `into` up to `ask.room` in all. → whether `into` is full.
 fn search_shape<'a>(
-    resolver: &diacraft_doc::Resolver<'a>,
+    worked: &Worked<'a>,
     visit: &Visit<'a, '_>,
     ask: &Ask<'_>,
     mode: &Mode,
     into: &mut Vec<Found>,
     work: &mut Work,
 ) -> Result<bool, Refused> {
-    let list = sources(resolver, visit, ask.within, work)?;
+    let list = sources(worked, visit, ask.within, work)?;
     if list.is_empty() {
         return Ok(false);
     }
@@ -244,10 +245,10 @@ pub fn find(
     let limit = limit.clamp(1, MAX_LISTED);
     // One more than is listed tells whether there are more.
     let ask = Ask { pattern, within, room: limit.saturating_add(1) };
-    let resolver = diacraft_doc::Resolver::new(doc);
+    let worked = Worked::new(doc);
     let mut work = Work::new(MAX_FIND_STEPS);
     let mut found: Vec<Found> = Vec::new();
-    let (shapes, first_pass) = run(doc, scope, &ask, cursor, wrap, &resolver, &mut work, &mut found).map_err(|Refused| too_big())?;
+    let (shapes, first_pass) = run(doc, scope, &ask, cursor, wrap, &worked, &mut work, &mut found).map_err(|Refused| too_big())?;
     let truncated = found.len() > limit;
     found.truncate(limit);
     // The list went round when what it lists holds a match from the second pass, which is whatever comes after the first pass's.
@@ -263,14 +264,14 @@ fn run<'a>(
     ask: &Ask<'_>,
     cursor: Option<&Cursor>,
     wrap: bool,
-    resolver: &diacraft_doc::Resolver<'a>,
+    worked: &Worked<'a>,
     work: &mut Work,
     found: &mut Vec<Found>,
 ) -> Result<(u64, Option<usize>), Refused> {
     let mut shapes = 0_u64;
     let all = |found: &mut Vec<Found>, work: &mut Work| -> Result<u64, Refused> {
         walk(doc, scope, work, &mut |visit, work| {
-            let full = search_shape(resolver, visit, ask, &Mode::All, found, work)?;
+            let full = search_shape(worked, visit, ask, &Mode::All, found, work)?;
             Ok(if full { Flow::Stop } else { Flow::Next })
         })
     };
@@ -288,7 +289,7 @@ fn run<'a>(
         } else {
             return Ok(Flow::Next);
         };
-        let full = search_shape(resolver, visit, ask, &mode, found, work)?;
+        let full = search_shape(worked, visit, ask, &mode, found, work)?;
         Ok(if full { Flow::Stop } else { Flow::Next })
     })?);
     if !reached {
@@ -308,7 +309,7 @@ fn run<'a>(
         } else {
             Mode::All
         };
-        let full = search_shape(resolver, visit, ask, &mode, found, work)?;
+        let full = search_shape(worked, visit, ask, &mode, found, work)?;
         Ok(if full || at_cursor { Flow::Stop } else { Flow::Next })
     })?);
     Ok((shapes, Some(before)))

@@ -42,7 +42,7 @@ impl DiacraftApp {
     pub(crate) fn cx_of(&self, page: u32) -> Option<Cx> {
         let area = self.ui.canvas_rect?;
         let view = *self.ui.views.get(&page)?;
-        let settings = crate::canvas::page_drawing::page_settings(self.session.document()?, page)?;
+        let settings = self.page_settings_now(page)?;
         Some(Cx { area, view, page, settings })
     }
 
@@ -70,7 +70,7 @@ impl DiacraftApp {
         if self.menu_open(ctx) {
             return;
         }
-        if self.wants_escape() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if self.wants_escape() && !Self::magnifier_active(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.escape();
         }
         if self.ui.edit.selection.is_empty() {
@@ -133,7 +133,7 @@ impl DiacraftApp {
     }
 
     /// Moves the selection one press of an arrow key: **to the next place it can snap to in that direction, however far, and with
-    /// none one ruler tick** as the ruler draws it at the zoom: `shape.move` with `snap: {zoom, view, nudge: {tick}}`, `dx` and `dy` giving the direction. The engine finds the
+    /// none one ruler tick** as the ruler draws it at the zoom: `shape.move` with `snap: {zoom, scaling, view, nudge: {tick}}`, `dx` and `dy` giving the direction. The engine finds the
     /// place, so what a press does is what `snap.at` says of it. **Shift with an arrow key is a plain move by one screen point**, with no snap and no stops, as before.
     ///
     /// **The page is made ready for the press**: the reader of pages makes the index of the shapes and the targets, off this thread, on the page the session keeps
@@ -156,7 +156,7 @@ impl DiacraftApp {
         } else {
             // The ruler along the axis the key moves on; a press never moves less than a millionth of an inch, the least the engine takes.
             let tick = crate::canvas::grid::ruler_tick(&cx.settings, cx.view.scale(), x != 0.0).unwrap_or(0.125).max(1.0e-6);
-            let mut snap = Self::snap_param(&cx);
+            let mut snap = self.snap_param(&cx);
             if let Some(words) = snap.as_object_mut() {
                 words.insert("nudge".to_owned(), json!({"tick": inch(tick)}));
             }

@@ -3,3 +3,7 @@
 # A topic that is in no row must say `unlisted: yes` in its header.
 Get started	use-help
 Get help	get-help
+Get started	open-drawio-diagrams
+Get started	zoom-and-pan
+Get started	shapes-window
+Get started	edit-text

@@ -8,12 +8,13 @@
 //! `Application`, goes to the report for the census's definition of a VSDX file and to no field of the model: it is held, with every other element and attribute no
 //! field reads, in `VsdxHeld::props_rest` (`held.rs`), and the custom properties are `DocProps::custom`.
 //!
-//! Elements are found by their local names (`dc:title` and `title` are one), anywhere directly under the root, the first of each name.
+//! Fields are direct children of the root. The title is the first Dublin Core title, with the first namespace-free title as a legacy fallback.
+//! Other fields use the first matching local name.
 
 use std::sync::Arc;
 
 use diacraft_doc::DocProps;
-use diacraft_opc::xml::El;
+use diacraft_opc::xml::{El, Node};
 
 /// The content types of the three property parts.
 pub(crate) const CT_APP: &str = "application/vnd.openxmlformats-officedocument.extended-properties+xml";
@@ -26,7 +27,7 @@ pub(crate) const NS_APP: &str = "http://schemas.openxmlformats.org/officeDocumen
 pub(crate) const NS_CUSTOM: &str = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
 pub(crate) const NS_VT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes";
 pub(crate) const NS_CORE: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
-const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
+pub(crate) const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_TERMS: &str = "http://purl.org/dc/terms/";
 const NS_XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
@@ -94,12 +95,64 @@ fn element_text(root: &El, local: &str) -> Option<Arc<str>> {
     root.child(local).map(|e| Arc::from(e.text()))
 }
 
+/// A title is a direct child, so only its own declarations and the root's can apply. Index just
+/// the root prefixes that denote Dublin Core, borrowing their spelling. A different vocabulary's
+/// declarations and URI strings need no copies, even when the part declares many of them.
+pub(crate) struct TitleNamespaces<'a> {
+    dc: Vec<&'a str>,
+    default: Option<&'a str>,
+}
+
+fn dc_prefixes(attrs: &[(String, String)]) -> impl Iterator<Item = &str> {
+    attrs.iter().filter(|(_, uri)| uri == NS_DC).filter_map(|(name, _)| name.strip_prefix("xmlns:"))
+}
+
+/// The one temporary allocation for finding the title, held beside the property tree while it is read.
+pub(crate) fn title_scratch(root: &El) -> u64 {
+    let count = dc_prefixes(&root.attrs).count();
+    if count == 0 { 0 } else { diacraft_sheetxml::price::heap(count.saturating_mul(size_of::<&str>())) }
+}
+
+impl<'a> TitleNamespaces<'a> {
+    pub(crate) fn new(attrs: &'a [(String, String)]) -> Self {
+        let mut dc = Vec::with_capacity(dc_prefixes(attrs).count());
+        dc.extend(dc_prefixes(attrs));
+        dc.sort_unstable();
+        let default = attrs.iter().find(|(name, _)| name == "xmlns").map(|(_, uri)| uri.as_str());
+        Self { dc, default }
+    }
+
+    pub(crate) fn is_dc(&self, el: &El) -> bool {
+        let Some((prefix, _)) = el.name.split_once(':') else { return el.attr("xmlns").or(self.default) == Some(NS_DC) };
+        let local = el.attrs.iter().find(|(name, _)| name.strip_prefix("xmlns:") == Some(prefix));
+        local.map_or_else(|| self.dc.binary_search(&prefix).is_ok(), |(_, uri)| uri == NS_DC)
+    }
+}
+
+/// The child the title field owns. Even an empty Dublin Core title wins over a legacy title.
+pub(crate) fn core_title(root: &El) -> Option<(usize, &El)> {
+    let namespaces = TitleNamespaces::new(&root.attrs);
+    let mut legacy = None;
+    for (index, node) in root.children.iter().enumerate() {
+        let Node::El(el) = node else { continue };
+        if el.is("title") {
+            if namespaces.is_dc(el) {
+                return Some((index, el));
+            }
+            if legacy.is_none() && el.name == "title" && el.attr("xmlns").or(namespaces.default).is_none_or(str::is_empty) {
+                legacy = Some((index, el));
+            }
+        }
+    }
+    legacy
+}
+
 /// Reads the tree of `docProps/core.xml` into `into`. `Err` carries the class of what is wrong with it, and then nothing was read.
 pub(crate) fn read_core(root: &El, into: &mut Props) -> Result<(), &'static str> {
     if !root.is("coreProperties") {
         return Err("properties_unexpected_root");
     }
-    into.title = element_text(root, "title");
+    into.title = core_title(root).map(|(_, el)| Arc::from(el.text()));
     into.props.subject = element_text(root, "subject");
     into.props.creator = element_text(root, "creator");
     into.props.last_modified_by = element_text(root, "lastModifiedBy");

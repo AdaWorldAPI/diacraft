@@ -618,8 +618,8 @@ fn a_finished_app_folder_passes_and_reports_each_file_with_its_size() {
     let out = out_dir();
     let report = app::check(out.path()).unwrap();
     let names: Vec<&str> = report.files.iter().map(|(n, _)| n.as_str()).collect();
-    // The names with a hash in them are told by their shape: the module is one part (it is a header), and the data is three files; the search files are the three beside the page.
-    assert_eq!(names.len(), 19, "{names:?}");
+    // The names with a hash in them are told by their shape: the module is one part (it is a header), and the data is eight files; the search files are the three beside the page.
+    assert_eq!(names.len(), 24, "{names:?}");
     for plain in [
         ".well-known/mcp-registry-auth",
         "_headers",
@@ -638,6 +638,11 @@ fn a_finished_app_folder_passes_and_reports_each_file_with_its_size() {
     }
     // Every other name is a hash of the file's own bytes: the parts and the data, and the three files Trunk made, which `assemble` named again.
     for hashed in [
+        "assets/empty-start-",
+        "assets/empty-search-",
+        "assets/empty-quick-shapes-",
+        "assets/no-stencils-",
+        "assets/imported-file-",
         "assets/diacraft-cover-",
         "assets/diacraft-splash-",
         "assets/third-party-licenses-web-",
@@ -676,7 +681,7 @@ fn a_finished_app_folder_passes_and_reports_each_file_with_its_size() {
     let lines = report.lines();
     assert!(lines.iter().any(|l| l.starts_with("site: app/parts/diacraft-web-1-") && l.ends_with("0.00 MiB (8 bytes)")), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("the module is 0.00 MiB (8 bytes) in 1 parts, none over 8.00 MiB")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("site: app: 19 files")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with(&format!("site: app: {} files", names.len()))), "{lines:?}");
     assert!(lines.last().unwrap().starts_with("site: caching: "), "{lines:?}");
 }
 
@@ -936,13 +941,14 @@ fn the_check_refuses_names_kinds_and_headers_it_does_not_expect() {
     refuses(|o| o.write("_headers", HEADERS.replace("'wasm-unsafe-eval'", "'unsafe-eval'")), "script-src");
     refuses(|o| o.write("_headers", HEADERS.replace("/*\n", "/app/*\n")), "a rule for /app/*");
     refuses(|o| fs::remove_file(o.path().join("_headers")).unwrap(), "_headers");
-    // Too many files: the folder is a handful (the finished one here has nineteen), and 64 is all it may hold.
+    // Fill the remaining places up to the 64-file limit, then add one more.
     let out = out_dir();
-    for n in 0..45 {
+    let present = app::check(out.path()).unwrap().files.len();
+    for n in present..64 {
         out.write(&format!("extra{n}.png"), "x");
     }
     app::check(out.path()).unwrap();
-    out.write("extra45.png", "x");
+    out.write("over-limit.png", "x");
     assert!(app::check(out.path()).unwrap_err().contains("more than 64 files"));
 }
 
@@ -986,6 +992,9 @@ pub(super) fn repo() -> Dir {
     root.write("apps/diacraft-web/_headers", HEADERS);
     root.write("apps/diacraft-web/mcp-registry-auth", PROOF);
     root.write("assets/branding/diacraft-splash.png", b"splash picture");
+    for spot in ["empty-start", "empty-search", "empty-quick-shapes", "no-stencils", "imported-file"] {
+        root.write(&format!("assets/illustrations/{spot}.png"), spot);
+    }
     root.write("assets/branding/diacraft-cover.png", b"cover picture");
     root.write("THIRD-PARTY-LICENSES-WEB.txt", "DiaCraft: third-party licences (the web build)\n");
     root
@@ -1331,10 +1340,10 @@ fn a_hashed_file_the_page_does_not_name_two_that_come_to_one_name_and_too_many_a
 fn a_finished_folder_reports_what_is_kept_for_good_and_what_is_asked_about() {
     let out = out_dir();
     let report = app::check(out.path()).unwrap();
-    // The module's one part, the three assets, the glue, the style and the icon are named by their hash; the page, the loader, the manifests, their icons, the snippet, `robots.txt`, `sitemap.xml` and the share picture are not.
-    assert_eq!(report.caching, super::cache::Summary { kept: 7, revalidated: 11, pages: 1 }, "{report:?}");
+    // The module's one part, the eight assets, the glue, the style and the icon are named by their hash; the page, the loader, the manifests, their icons, the snippet, `robots.txt`, `sitemap.xml` and the share picture are not.
+    assert_eq!(report.caching, super::cache::Summary { kept: 12, revalidated: 11, pages: 1 }, "{report:?}");
     assert!(
-        report.lines().iter().any(|l| l.contains("7 files named by their own hash are kept for a year, 11 are asked about")),
+        report.lines().iter().any(|l| l.contains("12 files named by their own hash are kept for a year, 11 are asked about")),
         "{:?}",
         report.lines()
     );

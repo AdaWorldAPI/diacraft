@@ -110,10 +110,10 @@ pub struct Tokens {
     pub picture_tint: Color32,
     /// A page break: the dashed line where the page passes the printer paper (View, Show, Page Breaks).
     pub page_break: Color32,
-    /// A grid line.
-    pub grid_line: Color32,
-    /// A grid line at a whole unit.
+    /// The grid's majors, the darkest of its four grays: 218.
     pub grid_major: Color32,
+    /// The grid's subdivisions, from the coarsest level to the finest: 228, 233 and 240. The same in both themes, on the white page.
+    pub grid_minor: [Color32; 3],
     /// A ruler's background.
     pub ruler_fill: Color32,
     /// A ruler's tick marks.
@@ -130,6 +130,12 @@ pub struct Tokens {
     pub edit_line: Color32,
     /// The translucent fill of the preview of a shape in motion.
     pub edit_fill: Color32,
+    /// The pale blue behind the characters selected in the text edited in place (owner, 2026-11-27). It lies on the white page, so it is the same in both themes.
+    pub text_selection: Color32,
+    /// The teal caret of the text edited in place. The same in both themes, on the page.
+    pub text_caret: Color32,
+    /// What light letters are multiplied by where they are selected, so that they read on the pale blue: a dark ink.
+    pub text_on_selection: Color32,
     /// A selection handle's fill (and the white of a connector end's halo).
     pub handle_fill: Color32,
     /// The veil of the selection net, drawn over the shapes it crosses: a translucent light grey.
@@ -261,8 +267,8 @@ impl Tokens {
             page_shadow: Color32::from_rgba_premultiplied(0, 0, 0, 90),
             picture_tint: Color32::WHITE,
             page_break: Color32::from_rgb(214, 96, 96),
-            grid_line: Color32::from_gray(238),
-            grid_major: Color32::from_gray(220),
+            grid_major: Color32::from_gray(218),
+            grid_minor: [Color32::from_gray(228), Color32::from_gray(233), Color32::from_gray(240)],
             ruler_fill: Color32::from_gray(38),
             ruler_tick: Color32::from_gray(145),
             ruler_tick_minor: Color32::from_gray(94),
@@ -271,6 +277,9 @@ impl Tokens {
 
             edit_line: Color32::from_rgb(38, 166, 182),
             edit_fill: Color32::from_rgba_premultiplied(6, 27, 29, 41),
+            text_selection: Color32::from_rgb(214, 237, 241),
+            text_caret: Color32::from_rgb(0, 122, 140),
+            text_on_selection: Color32::from_rgb(16, 40, 46),
             handle_fill: Color32::from_rgb(255, 255, 255),
             net_fill: Color32::from_rgba_premultiplied(76, 76, 76, 102),
             net_line: Color32::from_rgb(173, 173, 173),
@@ -361,8 +370,8 @@ impl Tokens {
             page_shadow: Color32::from_rgba_premultiplied(0, 0, 0, 22),
             picture_tint: Color32::WHITE,
             page_break: Color32::from_rgb(190, 60, 60),
-            grid_line: Color32::from_gray(238),
-            grid_major: Color32::from_gray(220),
+            grid_major: Color32::from_gray(218),
+            grid_minor: [Color32::from_gray(228), Color32::from_gray(233), Color32::from_gray(240)],
             ruler_fill: Color32::from_gray(247),
             ruler_tick: Color32::from_gray(134),
             ruler_tick_minor: Color32::from_gray(192),
@@ -371,6 +380,9 @@ impl Tokens {
 
             edit_line: Color32::from_rgb(0, 122, 140),
             edit_fill: Color32::from_rgba_premultiplied(0, 17, 20, 36),
+            text_selection: Color32::from_rgb(214, 237, 241),
+            text_caret: Color32::from_rgb(0, 122, 140),
+            text_on_selection: Color32::from_rgb(16, 40, 46),
             handle_fill: Color32::from_rgb(255, 255, 255),
             net_fill: Color32::from_rgba_premultiplied(76, 76, 76, 102),
             net_line: Color32::from_rgb(173, 173, 173),
@@ -414,6 +426,22 @@ impl Tokens {
             Theme::Dark => Tokens::dark(),
             Theme::Light => Tokens::light(),
         }
+    }
+
+    /// The gray of a grid line of level `level` (0 the majors, then each finer level; `GridLook::tone`): the major's, then the subdivisions', and the
+    /// finest past the fourth (a fifth level would share 240).
+    pub fn grid_tone(&self, level: usize) -> Color32 {
+        match level.checked_sub(1) {
+            None => self.grid_major,
+            Some(minor) => self.grid_minor.get(minor).or(self.grid_minor.last()).copied().unwrap_or(self.grid_major),
+        }
+    }
+
+    /// The gray of a grid line of level `level` over the part `share` (0 to 1) of a device pixel it covers: the gray made as transparent as the pixel is
+    /// uncovered, so that two pixels sharing a line darken the paper by what one pixel would.
+    pub fn grid_share(&self, level: usize, share: f32) -> Color32 {
+        let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+        self.grid_tone(level).gamma_multiply(share)
     }
 
     /// The tokens of the theme `ctx` is showing now.

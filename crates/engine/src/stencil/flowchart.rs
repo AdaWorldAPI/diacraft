@@ -92,7 +92,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 1),
         more: &More::PLACEABLE,
         id: "process",
-        name: "Process",
+        name: super::names::master("process"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths { paths: &[BOX], text: TextBox::FULL },
@@ -102,7 +102,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 2),
         more: &More::PLACEABLE,
         id: "decision",
-        name: "Decision",
+        name: super::names::master("decision"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Paths {
@@ -116,7 +116,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 3),
         more: &More::PLACEABLE,
         id: "terminator",
-        name: "Terminator",
+        name: super::names::master("terminator"),
         width: 1.5,
         height: 0.6,
         outline: Outline::Paths {
@@ -130,7 +130,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 4),
         more: &More::PLACEABLE,
         id: "data",
-        name: "Data",
+        name: super::names::master("data"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -149,7 +149,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 5),
         more: &More::PLACEABLE,
         id: "document",
-        name: "Document",
+        name: super::names::master("document"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -163,7 +163,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 6),
         more: &More::PLACEABLE,
         id: "multiple_documents",
-        name: "Multiple Documents",
+        name: super::names::master("multiple_documents"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Paths {
@@ -205,7 +205,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 7),
         more: &More::PLACEABLE,
         id: "predefined_process",
-        name: "Predefined Process",
+        name: super::names::master("predefined_process"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -219,7 +219,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 8),
         more: &More::PLACEABLE,
         id: "manual_input",
-        name: "Manual Input",
+        name: super::names::master("manual_input"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -233,7 +233,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 9),
         more: &More::PLACEABLE,
         id: "manual_operation",
-        name: "Manual Operation",
+        name: super::names::master("manual_operation"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -247,7 +247,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 10),
         more: &More::PLACEABLE,
         id: "preparation",
-        name: "Preparation",
+        name: super::names::master("preparation"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -269,7 +269,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 11),
         more: &More::PLACEABLE,
         id: "on_page_reference",
-        name: "On-Page Reference",
+        name: super::names::master("on_page_reference"),
         width: 0.5,
         height: 0.5,
         outline: Outline::Paths { paths: &[OVAL], text: text(0.15, 0.15, 0.7, 0.7) },
@@ -279,7 +279,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 12),
         more: &More::PLACEABLE,
         id: "off_page_reference",
-        name: "Off-Page Reference",
+        name: super::names::master("off_page_reference"),
         width: 0.6,
         height: 0.8,
         outline: Outline::Paths {
@@ -293,7 +293,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 13),
         more: &More::PLACEABLE,
         id: "database",
-        name: "Database",
+        name: super::names::master("database"),
         width: 1.0,
         height: 1.2,
         outline: Outline::Paths {
@@ -317,7 +317,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 14),
         more: &More::PLACEABLE,
         id: "internal_storage",
-        name: "Internal Storage",
+        name: super::names::master("internal_storage"),
         width: 1.0,
         height: 1.0,
         outline: Outline::Paths {
@@ -331,7 +331,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 15),
         more: &More::PLACEABLE,
         id: "delay",
-        name: "Delay",
+        name: super::names::master("delay"),
         width: 1.2,
         height: 0.8,
         outline: Outline::Paths {
@@ -345,7 +345,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 16),
         more: &More::PLACEABLE,
         id: "display",
-        name: "Display",
+        name: super::names::master("display"),
         width: 1.5,
         height: 0.8,
         outline: Outline::Paths {
@@ -359,7 +359,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 17),
         more: &More::PLACEABLE,
         id: "summing_junction",
-        name: "Summing Junction",
+        name: super::names::master("summing_junction"),
         width: 0.5,
         height: 0.5,
         outline: Outline::Paths {
@@ -381,7 +381,7 @@ pub(super) static FLOWCHART: [MasterSpec; 18] = [
         identity: (2, 18),
         more: &More::PLACEABLE,
         id: "or",
-        name: "Or",
+        name: super::names::master("or"),
         width: 0.5,
         height: 0.5,
         outline: Outline::Paths {

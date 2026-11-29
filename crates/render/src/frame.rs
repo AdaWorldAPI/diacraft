@@ -177,6 +177,11 @@ pub(crate) struct Frame<'f, 'a, 'c, T: Target> {
     /// The walk is a print's: a shape with `NonPrinting` 1 is left off with its members, and a layer's `Print` counts and its `Visible` does
     /// not (`print.rs`).
     pub print: bool,
+    pub(crate) snap_strokes: bool,
+    /// The shape whose text is left out, with its page ([`crate::Renderer::set_omitted_text`]).
+    pub omit_text: Option<(u32, u32)>,
+    /// Starts a transparent foreground at the omitted label's place in the serial raster walk.
+    pub(crate) split_at_text: Option<TextSplit<'f, T>>,
     /// This is a share of a parallel walk (`share.rs`): it has the cache and the counters of its own, so what depends on the shapes before it
     /// (a picture, which the frame's one forced decode and the kept pictures serve in order) is not done here. A share that meets such a shape sets
     /// [`Frame::bailed`] and stops, and the whole walk is done again on one thread.
@@ -188,6 +193,12 @@ pub(crate) struct Frame<'f, 'a, 'c, T: Target> {
     /// What the share has added to the tally so far, and how many steps ago it did.
     published: Counts,
     since_publish: u32,
+}
+
+pub(crate) struct TextSplit<'f, T> {
+    pub shape: &'f ShapeRef,
+    pub rear: &'f mut Option<T>,
+    pub empty: &'f dyn Fn() -> T,
 }
 
 /// How many steps of the walk a share takes between two times it says what it has spent to the tally.
@@ -244,6 +255,9 @@ impl<'f, 'a, 'c, T: Target> Frame<'f, 'a, 'c, T> {
             cancel: None,
             cancelled: false,
             print: false,
+            snap_strokes: true,
+            omit_text: None,
+            split_at_text: None,
             speculative: false,
             bailed: false,
             tally: None,
@@ -489,6 +503,14 @@ impl<'f, 'a, 'c, T: Target> Frame<'f, 'a, 'c, T> {
                         return;
                     }
                     self.contain(&at, |frame| frame.draw_shape(&ctx, &at, affine, flips, depth, &verdict));
+                    // Split after the shape's own drawing (even if culled), wherever its group's display order put it.
+                    // The edited page follows its backgrounds. A final label needs no foreground surface.
+                    if !stack.is_empty()
+                        && self.split_at_text.as_ref().is_some_and(|split| split.shape == &at)
+                        && let Some(split) = self.split_at_text.take()
+                    {
+                        *split.rear = Some(std::mem::replace(self.canvas, (split.empty)()));
+                    }
                 }
                 // A group of the target's own, which the budget does not stop: the walk that does stop leaves it open and the target closes it with the rest (`Target::rewind`).
                 Work::Open { label } => self.canvas.begin_shape(&label),
@@ -650,7 +672,11 @@ impl<'f, 'a, 'c, T: Target> Frame<'f, 'a, 'c, T> {
         let sc = ShapeCtx { page, at: at.clone(), sheet, to_paper, depth, layer: verdict.colour };
         self.draw_geometry(&sc, &geom, &who);
         self.draw_object_placeholder(&sc, flips, page.scale, &who);
-        self.draw_text(at, affine, flips, page.scale, sc.layer.as_ref(), &who);
+        if self.split_at_text.as_ref().is_none_or(|split| split.shape != at)
+            && self.omit_text.is_none_or(|(on, shape)| shape != id || page.sheet != SheetRef::Page(on))
+        {
+            self.draw_text(at, affine, flips, page.scale, sc.layer.as_ref(), &who);
+        }
     }
 
     /// Whether a shape's frame, with a margin, is wholly outside the view (a shortcut before building its geometry; paths that leave their
@@ -817,7 +843,11 @@ impl<'f, 'a, 'c, T: Target> Frame<'f, 'a, 'c, T> {
         // before they are done.
         let bands = dash::bands(line.compound, widths.drawn);
         let strokes = u64::try_from(bands.len().max(1)).unwrap_or(1);
-        let work = plan.dashes.saturating_mul(WORK_PER_DASH).saturating_mul(strokes).saturating_add(dash::offset_work(shaft, bands.len()));
+        // Only the screen centres thin, single-band shafts on pixels. Exports keep the paper coordinates.
+        let thin = weight * ppi <= dash::SNAP_MAX_PX + 1.0e-9;
+        let snap = self.snap_strokes && thin && bands.is_empty() && self.hairline() > 0.0;
+        let path_work = if snap { dash::snap_work(shaft.elements().len()) } else { dash::offset_work(shaft, bands.len()) };
+        let work = plan.dashes.saturating_mul(WORK_PER_DASH).saturating_mul(strokes).saturating_add(path_work);
         if !self.charge(work, who) {
             return;
         }
@@ -841,7 +871,8 @@ impl<'f, 'a, 'c, T: Target> Frame<'f, 'a, 'c, T> {
             None => Paint::Solid(line.color),
         };
         if !shaft.is_empty() {
-            self.stroke_shaft(shaft, &plan, &bands, &paint);
+            let snapped = if snap { dash::on_pixel_middles(shaft, self.canvas.to_px()) } else { None };
+            self.stroke_shaft(snapped.as_ref().unwrap_or(shaft), &plan, &bands, &paint);
         }
         if let Some(ends) = &ends {
             if !ends.fill.is_empty() {

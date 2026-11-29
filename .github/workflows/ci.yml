@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   gate:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     # What the shared gate sets. The CARGO_* and RUST* variables are part of the dependency cache's
     # key, so they are set here, before the cache step.
@@ -32,7 +32,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The Rust release the gate runs on; a rust-toolchain.toml with a channel, if the repository
       # gets one, wins. Keep it at the release the developers run (docs/development.md).
-      RUST_VERSION: 1.100.0
+      RUST_VERSION: 1.100.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,10 +82,10 @@ jobs:
       # version, change the version and its checksum together.
       - name: Install cargo-nextest and cargo-deny
         env:
-          NEXTEST_VERSION: 0.9.150
-          NEXTEST_SHA256: b0959bc64232974224cf9fb22c915845398c0e8668fa7831eb5b43fb1eef781f
-          DENY_VERSION: 0.20.2
-          DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+          DENY_VERSION: 0.22.2
+          DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/tools/bin"
@@ -148,7 +148,7 @@ jobs:
       CARGO_NET_RETRY: 10
       RUST_BACKTRACE: 1
       # The same release as the gate's, and the release workflow's: move all three together.
-      RUST_VERSION: 1.100.0
+      RUST_VERSION: 1.100.1
       # The print library's build script (winprint) builds a TLS stack for the host, and that includes aws-lc-sys, whose assembly on Windows needs NASM. The runner
       # image has NASM; if it ever does not, this makes the crate use the objects it ships already assembled.
       AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -221,7 +221,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_NET_RETRY: 10
       RUST_BACKTRACE: 1
-      RUST_VERSION: 1.100.0
+      RUST_VERSION: 1.100.1
       # The oldest macOS the release runs on: the Rust code and the C allocator are both built for it.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:

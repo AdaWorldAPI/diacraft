@@ -6,6 +6,9 @@
 //! * **The call** is 0, and asks for the write it names: the cell it names and the formula it gives. The target is `GETREF(cell)` or a string that names
 //!   a cell; anything else is an error (`#VALUE!`), a cell found nowhere is `#REF!`, and a formula that does not parse is `#VALUE!`
 //!   and leaves the target as it was. The formula is the text of the second argument's result, a number printed in its unit, and a blank one writes nothing.
+//! * **The target is not read**. The cell a `GETREF` names is located and written: nothing
+//!   works its formula out for the call, a change to it does not run the call, and what its formula reads, costs or goes round in is none of the call's. A reference to
+//!   the same cell anywhere else in the formula (`SETF(GETREF(User.N),User.N+1)`) is a read like any other (`facts.rs`).
 //! * **A call's write is asked for by the cell that holds it, worked out as itself**. The call keeps its write with the result of the cell it is
 //!   worked out in (`CellEval::setf`: the cell's own formula's calls, and those an `EVALCELL` or a string read as a formula in it reaches), and the write is queued
 //!   by [`ask`] when that cell is worked out *as itself* ([`Evaluator::evaluate_cell`]): because an input it reads changed, because a pass works every cell out, or
@@ -101,27 +104,34 @@ fn formula_text(ev: &mut Evaluator<'_, '_>, value: &Value) -> Result<Arc<str>, V
     ev.read_text(value)
 }
 
+/// The arguments of `first` when it is a `GETREF` with no qualifier, the form in which a `SETF` names its target by a reference: the cell of the one reference it
+/// holds is **located and never read** ("`SETF`'s target is not read"). The walk of a formula's references asks the same question
+/// (`facts.rs`), so that the cell the call writes and the cell that is no read of the formula are one and the same.
+pub(crate) fn through_getref(first: &Expr) -> Option<&[Option<Expr>]> {
+    match first {
+        Expr::Call(c) if c.is("GETREF") && c.qualifiers.is_empty() => Some(&c.args),
+        _ => None,
+    }
+}
+
 /// The cell the first argument names, found as a reference in a formula is: `GETREF(cell)`, or a string that reads as one reference. Any other first
 /// argument is `#VALUE!`, a reference that names no cell or a cell that is nowhere is `#REF!`.
 fn target_of(ev: &mut Evaluator<'_, '_>, site: &Site<'_>) -> Result<CellAddress, Value> {
     let bad = || Value::Error(BAD_ARGUMENT_ERROR);
     let Some(first) = site.arg(0) else { return Err(bad()) };
-    let (sheet, addr) = match first {
-        Expr::Call(c) if c.is("GETREF") && c.qualifiers.is_empty() => match c.args.as_slice() {
-            [Some(Expr::Ref(r))] => ev.locate(r, site.env)?,
+    let (sheet, addr) = if let Some(args) = through_getref(first) {
+        let [Some(Expr::Ref(r))] = args else { return Err(bad()) };
+        ev.locate(r, site.env)?
+    } else {
+        let named = ev.eval(first, site.env);
+        let Value::Text(name) = named else { return Err(if named.is_failure() { named } else { bad() }) };
+        if !ev.work(name.len()) {
+            return Err(Value::Error(LOOP_ERROR));
+        }
+        let parsed = diacraft_formula::parse(&name);
+        match &parsed.ast {
+            Ok(Expr::Ref(r)) => ev.locate(r, site.env)?,
             _ => return Err(bad()),
-        },
-        other => {
-            let named = ev.eval(other, site.env);
-            let Value::Text(name) = named else { return Err(if named.is_failure() { named } else { bad() }) };
-            if !ev.work(name.len()) {
-                return Err(Value::Error(LOOP_ERROR));
-            }
-            let parsed = diacraft_formula::parse(&name);
-            match &parsed.ast {
-                Ok(Expr::Ref(r)) => ev.locate(r, site.env)?,
-                _ => return Err(bad()),
-            }
         }
     };
     // A cell nothing supplies is not made by a write: a row that is not there stays not there. A cell directly under a sheet that the catalogue lists

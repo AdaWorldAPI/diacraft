@@ -317,6 +317,14 @@ written and the drawing in the session is as it was, so the agent can take the c
 
 **A flat OpenDocument drawing** (`.fodg`, one XML document). `file.open` reads one by what the file is and not by its name, and says `file.form: "flat"` (`"package"` for an `.odg`) and, first among `file.warnings`, what Save does with it. **`file.save` writes it back as a flat file, in place**, whatever the file is called: unedited it is the file's own bytes (`edited: false`), an edit is spliced into the one document, and the answer says `form: "flat"`; a change the flat writer does not write (a master a stencil shape brings, a page added) is an `isError` result with the writer's words, and nothing is written. **`file.save_as` is available for it** (it was listed `enabled: false` with a reason and left out of `enabled_only`): it writes the drawing from the model as a `.diacraft` file, an `.odg` or `.otg` package or a VSDX type, and leaves the flat file as it was; a `file.save_as` to a `.fodg`, for this drawing or any other, is an `isError` result that says Save As does not offer it and points to the `.odg`. The agent can export a page with `file.export`.
 
+**A draw.io file**. `command_run` of `file.open` reads one by its bytes whatever it is called (`.drawio`, `.dio`, `.xml`) and opens it as a new drawing with no file: the answer says `file.variant: "drawio"` and `file.new_from_import: true`, has the title of the file's stem and nothing to undo, and carries `imported`: `{name, notes: [{class, count, cases}], routed, left_unrouted}`, the classes of what was drawn plainly, approximated or left out with their counts, and the connectors the engine routed. `file.save` is refused as for any drawing that has no file, and `file.save_as` writes a `.diacraft` file, a VSDX type or an `.odg`. A library of shapes, a text encoding the reader does not read and a file past a budget are `isError` results in words that name a class and no path, and the open drawing stays as it was:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"command_run","arguments":{"id":"file.open","params":{"path":"/work/flow.drawio"}}}}
+```
+
+then `command_run` of `file.save_as {path: "/work/flow.diacraft"}` converts it.
+
 ## Revision history
 
 | Date | Change | Summary |
@@ -329,6 +337,7 @@ written and the drawing in the session is as it was, so the agent can take the c
 | 2026-11-26 | minor | A paragraph on the shape operations through `command_run` (Offset's distance and Fit Curve's tolerance in the cells' own units, the answer `{page, ids, deleted, kept, changed, not_fitted}`; the dialogs are the window's) |
 | 2026-11-27 | minor | `command_batch` whose steps leave the drawing as it was is no undo step (of the editing commands) |
 | 2026-11-26 | minor | "Keeping files to the folders you grant" says the folders are the flags' and the variables' alone: the server does not ask the client for its roots (`roots/list`) and does not read the roots a client announces |
+| 2026-11-26 | minor | `command_run` of `file.open` reads a draw.io file by its bytes and opens it as a new drawing, with the `imported` field; a refusal is an `isError` result in words that name a class and no path |
 | 2026-11-26 | minor | Round 2: the sentence on what `file.export` writes keeps both the first page that is not a background and the folders of the automation roots |
 | 2026-11-26 | minor | Follow-up: a command that is not given a page, `file.export` among them, works on the first page that is not a background (of the editing commands) |
 | 2026-11-26 | minor | `shape.connection_edges`, a query of the edges of a shape's outline, the connection points on each and what a doubling of each would make under a minimum distance between points ([Editing commands](editing-commands.md), "Connection points: double and halve (CPDOUBLE)") |

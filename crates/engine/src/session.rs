@@ -7,8 +7,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use diacraft_doc::Document;
 use diacraft_doc::stamp::Stamp;
@@ -151,6 +151,9 @@ pub struct Session {
     /// The routing scene of each page the session has routed on, kept from one edit to the next and put right by pointer (`draw/route_scene.rs`). Not part of the document or its
     /// history: what the edit's routings use while it runs, counted in the session's hold on the process's ledger ([`Session::publish_held`]), let go with the drawing.
     route_scenes: crate::draw::route_scene::KeptScenes,
+    /// What a drop asks of a page's shapes, kept chunk by chunk from one command to the next (`draw/page_index.rs`). Not part of the document or its history, and
+    /// nothing is told of an edit: what is kept is told apart by the chunk it was read from. Its own hold follows queries outside edits too and is let go with the drawing.
+    page_index: crate::draw::page_index::KeptPageIndex,
     /// The name and initials new comments are given (`comment.author`): the session's, not the drawing's.
     comment_author: (String, String),
 }
@@ -184,6 +187,7 @@ impl Session {
             stamp_work: std::sync::Mutex::new(StampWork::default()),
             calc_index: crate::calc_index::KeptIndex::default(),
             route_scenes: crate::draw::route_scene::KeptScenes::default(),
+            page_index: crate::draw::page_index::KeptPageIndex::default(),
             comment_author: ("Author".to_owned(), "A".to_owned()),
         }
     }
@@ -404,6 +408,8 @@ impl Session {
         let mut next = Document::clone(&before);
         // The commits the edit makes use the session's index of the readers of the page's cells, until the edit is over.
         let _index_in_use = crate::calc_index::InUse::enter(&self.calc_index);
+        // The questions the edit asks of a page's shapes are answered by the session's index of its chunks.
+        let _pages_in_use = crate::draw::page_index::InUse::enter(&self.page_index);
         // The routings the edit makes use the session's scene of the page they route on.
         let _scenes_in_use = crate::draw::route_scene::InUse::enter(&self.route_scenes);
         // The routings the edit makes share one budget of tries, and what they leave is said in the command's answer.
@@ -428,6 +434,14 @@ impl Session {
             self.route_scenes.sync(&before);
             return Ok(value);
         }
+        // The cells that read masters and styles by a name the edit gave another reading are worked out in the step of the edit (gap F40), before the groups are fitted to what
+        // that moved.
+        if let Err(problem) = crate::draw::settle_part_names(&mut next, &before) {
+            // The edit made on the copy is thrown away, and a scene it was put right with is the drawing's again (`KeptScenes::sync`).
+            self.route_scenes.sync(&before);
+            return Err(problem.into_engine(label));
+        }
+        // Settling names can route connectors too. Include any it left in the command's answer.
         let (left, unlisted) = routes.take_left();
         let room = crate::draw::MAX_LEFT_LISTED.saturating_sub(self.refit_left.len());
         self.refit_unlisted = self.refit_unlisted.saturating_add(unlisted).saturating_add(left.len().saturating_sub(room));
@@ -607,7 +621,12 @@ impl Session {
     /// What the rest of the process holds besides this session: the process's total ([`crate::memory::held`]) less this session's hold, its file's and its stencils' (a stencil is part of this session: it was never part of the figure). The edit guard keeps the
     /// drawing and its history within the figure **less what the others hold** (another session's drawing, an open stencil, a read that is being made).
     fn held_by_the_rest(&self) -> u64 {
-        let own = self.hold.bytes().saturating_add(self.source().map_or(0, OpenFile::held_bytes)).saturating_add(self.stencils.memory_bytes());
+        let own = self
+            .hold
+            .bytes()
+            .saturating_add(self.page_index.held_bytes())
+            .saturating_add(self.source().map_or(0, OpenFile::held_bytes))
+            .saturating_add(self.stencils.memory_bytes());
         crate::memory::held().saturating_sub(own)
     }
 
@@ -633,6 +652,13 @@ impl Session {
     /// The open document.
     pub fn document(&self) -> Option<&Document> {
         self.state.as_ref().map(|s| &*s.doc)
+    }
+
+    /// Identifies the current model for a deferred operation without keeping the drawing alive. An empty handle means there is no drawing. Compare with
+    /// [`Weak::ptr_eq`]. An edit and its undo can restore this version even though the redraw revision advances.
+    /// A persisted View change creates a new version even when that revision stays the same.
+    pub fn document_version(&self) -> Weak<Document> {
+        self.state.as_ref().map_or_else(Weak::new, |s| Arc::downgrade(&s.doc))
     }
 
     /// The file the open document was read from: its path and bytes as they were read. `None` when there is no document, or it was made
@@ -681,7 +707,8 @@ impl Session {
 
     /// **A save across to VSDX left something out of the file, and the drawing becomes what the file reads as with what was left out put back on it** (`across::dropped`): `adopted`
     /// is that drawing, and `baseline` what the next save compares it with (the drawing as the writer is given it, which is not what the file reads as). It is **no undo step**. It is also
-    /// the drawing of a Save As or a first save whose pages were put in the order a VSDX file lists them (background pages first): the drawing is that one, in that order.
+    /// the drawing of a Save As or a first save whose pages were put in the order a VSDX file lists them (background pages first): the drawing is that one, in that order. So is
+    /// the drawing of a save into a VSDX file that gave old whole-shape glue its formulas.
     pub(crate) fn adopt_saved_with(&mut self, adopted: Document, source: OpenFile, baseline: Document) {
         let adopted = Arc::new(adopted);
         if let Some(state) = self.state.as_mut() {
@@ -793,10 +820,23 @@ impl Session {
     /// the page holds in the file the session saved from or last saved to (its baseline). The page's own highest `ID` is taken by the command
     /// that makes the shape. `0` when there is none.
     pub fn id_floor(&self, page: u32) -> u32 {
+        let _pages_in_use = crate::draw::page_index::InUse::enter(&self.page_index);
+        crate::draw::page_index::ask(|index| self.id_floor_with(page, index))
+    }
+
+    /// A save can query the same floor with a temporary index, so a compatibility preview leaves its session's retained memory alone.
+    pub(crate) fn id_floor_with(&self, page: u32, index: &mut crate::draw::page_index::PageIndex) -> u32 {
         let Some(state) = self.state.as_ref() else { return 0 };
         let given = state.given_ids.get(&page).copied().unwrap_or(0);
-        let saved = state.baseline.as_deref().and_then(|baseline| crate::draw::page_stats(baseline, page)).map_or(0, |(highest, _)| highest);
+        let saved = state.baseline.as_ref().and_then(|doc| doc.page(page)).map_or(0, |p| index.stats(&p.shapes).0);
         given.max(saved)
+    }
+
+    /// The highest `ID` on `page` of the open document, nested shapes counted, and how many shapes it holds, asked of the session's index of the page's chunks.
+    pub(crate) fn page_stats(&self, page: u32) -> Option<(u32, usize)> {
+        let doc = self.document()?;
+        let _pages_in_use = crate::draw::page_index::InUse::enter(&self.page_index);
+        crate::draw::page_stats(doc, page)
     }
 
     /// Notes that shape `id` was given on `page`: no later shape gets it ([`Session::id_floor`]).
@@ -1011,8 +1051,9 @@ impl Session {
         let doc = Arc::new(doc);
         // What `calc` kept of the readers of the drawing that is gone is of no use to this one.
         self.calc_index.clear();
-        // Nor did the routing scenes of its pages.
+        // Nor did the routing scenes of its pages, or what was kept of their shapes.
         self.route_scenes.clear();
+        self.page_index.clear();
         // The drawing is counted whole once, as it is opened: no edit after it counts the drawing.
         let held = Held::of([&*doc]);
         self.state = Some(State {

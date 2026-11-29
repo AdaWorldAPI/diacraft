@@ -56,11 +56,14 @@ mod fn_ops;
 mod fn_path;
 mod fn_text;
 mod fn_trig;
+mod heirs;
 mod index;
 mod locate;
+mod master_literal;
 mod names;
 mod ops;
 mod pages;
+mod parts;
 mod pathwalk;
 mod picture;
 mod recalc;
@@ -88,12 +91,17 @@ pub use cells::{CellEval, CellKind};
 pub use changes::{Changes, Since, changes_between, changes_between_with};
 pub use commit::{CommitReport, Scope, commit, commit_changed, commit_changed_with, commit_in, write_value};
 pub use entry::{EvalResult, Evaluated, evaluate_text, evaluate_text_with};
-pub use eval::{Budget, CellAddress, Clock, EvalCtx, EvalOptions, EvalStats, Evaluator, FileInfo, OperandMode, SetfMode};
+pub use eval::{
+    Budget, CellAddress, Clock, EvalCtx, EvalOptions, EvalStats, Evaluator, FileInfo, OperandMode, ScratchAllowance, SetfMode, with_scratch_allowance,
+};
 pub use field_text::{clock_at, field_picture, field_text, utc_iso};
 pub use fn_measure::Fonts;
+pub use heirs::read_off_the_pages;
 pub use index::{MAX_KEPT_BYTES, ReaderIndex};
 pub use locate::Locator;
+pub use master_literal::update_master_literal_caches;
 pub use pages::{PageNames, commit_changed_across, masters_are_named};
+pub use parts::PartNames;
 pub use recalc::{
     Calculator, Difference, DifferenceKind, FunctionScore, Native, NotFormulas, RecalcReport, SheetPlace, Skipped, ValueClass, class_of, recalc_all,
     recalc_all_salted, recalc_all_using, recalc_all_with,

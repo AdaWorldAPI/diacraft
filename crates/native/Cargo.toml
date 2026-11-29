@@ -18,7 +18,7 @@ diacraft-container = { workspace = true }
 diacraft-doc = { workspace = true }
 diacraft-sheetxml = { workspace = true }
 # The checksum of a document part, to know whether a save changed it (the same crate the container checks every entry with).
-crc32fast = "1.5"
+crc32fast = "1.5.6"
 
 [dev-dependencies]
 proptest = { workspace = true }
@@ -29,5 +29,5 @@ diacraft-testkit = { workspace = true }
 diacraft-opc = { workspace = true }
 # The tests' own ZIP writer (`tests/it/zipbuild.rs`) builds what no honest writer makes (a `mimetype` that is deflated, one with an extra field, an entry that
 # the manifest does not list): the versions the container crate uses.
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-crc32fast = "1.5"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+crc32fast = "1.5.6"

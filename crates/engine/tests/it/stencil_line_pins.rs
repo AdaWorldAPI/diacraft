@@ -118,5 +118,7 @@ fn a_line_among_the_members_of_a_dropped_group_with_locpinx_nothing_has_its_pin_
     assert_eq!(num(d, 1, line_id, "TxtPinX"), 2.0, "what reads the member's pin is worked out after it is set");
     // The group's box is centred on (6, 4): its origin is (4, 3.5), so the line is at y 4.5 from x 6 to 8.
     assert!(ink_at(d, 6.5, 4.5) && ink_at(d, 7.5, 4.5), "the line is on the page from 6 to 8");
-    assert!(!ink_at(d, 8.5, 4.5) && !ink_at(d, 5.5, 4.5), "and not from the middle (7 to 9)");
+    // A hundredth of an inch above the line's middle, still inside its 0.05 inch weight, and off the rectangle member's top edge at 4.5, a
+    // thin line drawn on the pixel row below that edge.
+    assert!(!ink_at(d, 8.5, 4.51) && !ink_at(d, 5.5, 4.51), "and not from the middle (7 to 9)");
 }

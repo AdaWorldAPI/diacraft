@@ -241,6 +241,13 @@ mod tests {
             ("Type", Cell::constant(Value::from_text("0"))),
         ]);
         assert_eq!(fitted_row(&whole, false, &times()), None);
+        // A date that is specified already (the `.odg` reader's, from the field's own value) is not read again from the text or the drawing's times.
+        let dated = row(&[
+            ("Value", Cell::with_formula("NOW()", Some(Value::from_text("2025-01-02T08:00:00"))).with_unit("DATE")),
+            ("Format", Cell::constant(Value::from_text("{<211>}"))),
+            ("Type", Cell::constant(Value::from_text("5"))),
+        ]);
+        assert_eq!(fitted_row(&dated, false, &times()), None);
         // A format that holds a formula is not an empty constant.
         let formula = row(&[
             ("Value", Cell::constant(Value::from_text("x")).with_unit("STR")),

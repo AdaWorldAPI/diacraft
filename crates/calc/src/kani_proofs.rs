@@ -1,6 +1,9 @@
 //! Kani proof harnesses for the calculator's number code: the conversions of `convert.rs`, and the arithmetic and comparisons of `ops.rs`.
 //! Run with `cargo xtask kani` (`docs/development.md`, Proofs).
 //!
+//! Checks the connection-row scanner's decimal reader on up to sixteen bytes and on every canonical decimal spelling through 256.
+//! The full formula splice timed out at 120 s. Its bracketed printer alone timed out at 150 s on one-digit numbers in standard formatting.
+//!
 //! Every `f64` from `kani::any()` ranges over all 2^64 bit patterns, NaN and both infinities included, unless a harness assumes
 //! otherwise. Kani models `+ - * /` and comparisons bit-precisely; `powf` is an over-approximation, so a harness that goes through it
 //! asserts only what holds for any result. `Cargo.toml` switches Kani's NaN check off for this crate (the reason is there).
@@ -608,4 +611,48 @@ fn a_connect_rows_place_is_after_every_formulas_and_keeps_its_number() {
     let other: u32 = kani::any();
     assert!((walk_ord(other) == w) == (other == a) && (connect_ord(other) == c) == (other == b));
     kani::cover!((a == u32::MAX) & (b == 0), "the last formula of the walk before the first end");
+}
+
+/// Any zero to sixteen bytes. Sixteen decimal digits fit exactly in u64; the scanner
+/// must either deliver their u32 value or refuse the input (including a non-digit).
+#[kani::proof]
+#[kani::unwind(18)]
+fn connection_point_scanner_reads_only_decimal_u32() {
+    use crate::row_refs::digits_value;
+    let bytes: [u8; 16] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let digits = &bytes[..len];
+    let mut valid = !digits.is_empty();
+    let mut exact = 0u64;
+    for &b in digits {
+        if b.is_ascii_digit() {
+            exact = exact * 10 + u64::from(b - b'0');
+        } else {
+            valid = false;
+        }
+    }
+    let got = digits_value(digits);
+    assert_eq!(got.map(u64::from), (valid && exact <= u64::from(u32::MAX)).then_some(exact));
+    kani::cover!((len == 0) & got.is_none(), "empty");
+    kani::cover!((len == 16) & (got == Some(0)), "sixteen leading zeros");
+    kani::cover!((len == 10) & (got == Some(u32::MAX)), "last row number");
+    kani::cover!(valid & (exact == u64::from(u32::MAX) + 1) & got.is_none(), "first overflowing number");
+    kani::cover!((len == 16) & !valid & got.is_none(), "non-digit");
+}
+
+/// Round-trip the scanner's number reader against Rust's decimal spelling for every
+/// number through the shape's 256-point cap, separately from the formula splice.
+#[kani::proof]
+#[kani::unwind(5)]
+fn connection_point_scanner_printed_decimal_round_trip() {
+    use crate::row_refs::digits_value;
+    let number: u16 = kani::any();
+    kani::assume(number <= 256);
+    let decimal = number.to_string();
+    let got = digits_value(decimal.as_bytes());
+    assert_eq!(got, Some(u32::from(number)));
+    kani::cover!(got == Some(0), "zero token");
+    kani::cover!(got == Some(10), "first two-digit number");
+    kani::cover!(got == Some(256), "largest one-based row under the cap");
 }

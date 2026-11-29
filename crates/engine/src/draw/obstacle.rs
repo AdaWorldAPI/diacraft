@@ -199,13 +199,15 @@ impl HiddenLayers {
         HiddenLayers { any_hidden: table.iter().any(|l| !l.visible), shown: table.iter().map(|l| (l.ix, l.visible)).collect() }
     }
 
-    /// Whether the layers the shape is on (its own `LayerMember`) are all hidden.
-    pub(crate) fn hides(&self, shape: &Shape) -> bool {
+    /// Whether the layers the shape at `at` is on (its own `LayerMember`) are all hidden. A list that is a formula and no saved value is what the formula works
+    /// out to, through `reader`; a list over the most one may be is on no layer.
+    pub(crate) fn hides(&self, reader: &Reader<'_>, at: &SheetRef, shape: &Shape) -> bool {
         if !self.any_hidden {
             return false;
         }
         let mut on_one = false;
-        for ix in layers::shape_layers(shape) {
+        let list = layers::shape_layers_worked(reader.worked(), || at.clone(), shape, &mut layers::MemberBudget::default());
+        for ix in list.unwrap_or_default() {
             match self.shown.get(&ix) {
                 Some(true) => return false,
                 Some(false) => on_one = true,
@@ -240,7 +242,7 @@ pub(crate) fn read_candidate(reader: &Reader<'_>, at: &ShapeRef, layers: &Hidden
         kind: obj_kind(flags),
         pass_x: reader.number(&sheet, "ShapePermeableX") != 0.0,
         pass_y: reader.number(&sheet, "ShapePermeableY") != 0.0,
-        hidden: layers.hides(shape),
+        hidden: layers.hides(reader, &sheet, shape),
     })
 }
 
@@ -681,8 +683,36 @@ mod tests {
             let mut sheet = Sheet::default();
             sheet.cells.insert(CellName::new("LayerMember"), Cell::constant(Value::from_text(&text)));
             shape.sheet = Arc::new(sheet);
-            assert_eq!(layers.hides(&shape), layers::standing_of(&list, &by_ix).hidden, "{list:?}");
+            assert_eq!(layers.hides(&reader, &SheetRef::Shape(at(0)), &shape), layers::standing_of(&list, &by_ix).hidden, "{list:?}");
         }
+    }
+
+    /// A list of layers that is a formula and no saved value hides a shape as its constant does, and the reader works each list out once.
+    #[test]
+    fn a_hidden_layer_a_formula_with_no_saved_value_names_hides_an_obstacle() {
+        const SHAPES: u32 = 1_000;
+        let mut doc = doc_of((1..=SHAPES).map(|id| boxed(id, (0.0, 0.0, 1.0, 1.0), &[("ObjType", 1.0)])).collect());
+        for name in ["Shown", "Hidden"] {
+            add_layer(&mut doc, 1, &Settings { name: Some(name.to_owned()), ..Settings::default() }).unwrap();
+        }
+        set_layer(&mut doc, 1, 1, &Settings { visible: Some(false), ..Settings::default() }).unwrap();
+        // The shapes 1, 4, 7 ... are on the hidden layer, 2, 5, 8 ... on a formula that fails and 3, 6, 9 ... on the shown one.
+        let formulas = ["0+1", "1/0", "1-1"];
+        let page = page_mut(&mut doc, 1).unwrap();
+        for index in 0..SHAPES as usize {
+            let shape = Arc::make_mut(page.shapes.get_mut(index).unwrap());
+            let cell = Cell::with_formula(formulas[index % 3], None);
+            Arc::make_mut(&mut shape.sheet).cells.insert(CellName::new("LayerMember"), cell);
+        }
+        let reader = Reader::new(&doc);
+        let layers = HiddenLayers::of(&doc, Owner::Page(1));
+        crate::draw::worked::reset_counts();
+        let hidden: Vec<bool> = (0..SHAPES).map(|index| read_candidate(&reader, &at(index), &layers).unwrap().hidden).collect();
+        let counted = crate::draw::worked::counts();
+        assert_eq!(hidden.iter().filter(|h| **h).count(), 334, "the shapes whose formula names the hidden layer");
+        assert_eq!(hidden[..3], [true, false, false]);
+        assert_eq!(read_candidate(&reader, &at(0), &layers).unwrap().check(false), Err(NotObstacle::Hidden));
+        assert_eq!((counted.worked_out, counted.evaluators, counted.unanswered), (u64::from(SHAPES), 1, 0), "{counted:?}");
     }
 
     /// With a work, each member is charged one step **before** it is read: the steps given are the members read, a step refused stops the walk, and the budget's cut and the work's refusal are

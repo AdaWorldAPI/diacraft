@@ -28,6 +28,7 @@ use diacraft_doc::{
 
 use crate::index::ReaderIndex;
 use crate::pages::PageNames;
+use crate::parts::PartNames;
 
 /// What an edit changed on one page.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,10 +65,14 @@ pub struct Changes {
     /// instances use are worked out where the edit changed theirs. With none, no inherited cell is given to any instance and no master
     /// is worked out.
     pub since: Since,
-    /// With [`Changes::whole_page`]: the caller works out every other page of the document the same way, so no page is left reading a cell this pass changed, and the pass does not go after
-    /// the cells of other pages that name this one through `Pages[..]` ([`crate::commit_changed_across`] does, otherwise, in one more commit). Set by the engine for an edit of the
-    /// document's sheet or a style, which works every page out whole, in page order, on operands that are worked out where they stand.
+    /// The caller works out every page of the document after this commit, whole, in page order, on operands that are worked out where they stand, so no page is left reading a cell this commit
+    /// changed. Set by the engine for an edit of the document's sheet or a style. With [`Changes::whole_page`] the pass then does not go after the cells of other pages that name this one through
+    /// `Pages[..]` ([`crate::commit_changed_across`] does, otherwise, in one more commit); in any commit it leaves the shapes of the pages that take a cell it worked out
+    /// from a style to those passes.
     pub other_pages_worked: bool,
+    /// The caller works out, whole, every page whose shapes take a cell of [`Changes::cells`] from a style or from a master's shape, so the commit does not go after those shapes. Set by the
+    /// engine for a write on the sheets no page holds, whose pages it works out next. The sheets no page holds that take one are gone after whatever this says.
+    pub heirs_worked: bool,
     /// The commit is for the readers of what was written, and there may be none (the rows of a route, written after the recalculation of the edit that moved the connector, and the
     /// label cells with them: [`Changes::sections`] names the rows). **The cells in [`Changes::cells`] hold the values that were written to them** and are not worked out, as they are otherwise: what reads
     /// them (and the rows) is. A commit that finds no cell to work out is no commit: nothing is worked out, and the counts of `work` do not move, so that an edit on a page that
@@ -80,6 +85,9 @@ pub struct Changes {
     /// The page names an edit to the pages themselves (a page renamed, added, copied, deleted or moved) gave another reading, from [`PageNames::between`]. [`crate::commit_changed_across`] works
     /// out the cells that name them, in the one commit. Ignored by [`crate::commit_changed_with`].
     pub page_names: PageNames,
+    /// The names of masters and styles an edit gave another reading (one renamed, added or taken away), from [`PartNames::between`]. [`crate::commit_changed_across`] works out the cells
+    /// that read them, in the one commit. Ignored by [`crate::commit_changed_with`].
+    pub part_names: PartNames,
 }
 
 /// The document an edit started from ([`Changes::since`]), shared. Two are equal when both say none, or both hold equal documents: it says what the
@@ -126,6 +134,7 @@ impl Changes {
             && self.removed.is_empty()
             && self.reread.is_empty()
             && self.page_names.is_empty()
+            && self.part_names.is_empty()
     }
 }
 

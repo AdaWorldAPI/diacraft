@@ -35,7 +35,7 @@ fn a_new_drawing_from_a_template_lists_the_stencils_the_template_opened() {
     let mut w = edit_window_with(WIDE, |app| app);
     assert_eq!(
         rows(&mut w),
-        [BASIC, "Decorative Shapes", "Arrow Shapes", FLOWCHART, "Cross-Functional Flowchart Shapes", "Gane-Sarson", "Organization Chart Shapes"],
+        [BASIC, FLOWCHART, "Decorative Shapes", "Arrow Shapes", "Gane-Sarson", "Cross-Functional Flowchart Shapes", "Organization Chart Shapes"],
         "a blank drawing has all of them"
     );
     w.state_mut().execute("file.new", &json!({"template": "basic_diagram"})).unwrap();
@@ -48,7 +48,7 @@ fn a_new_drawing_from_a_template_lists_the_stencils_the_template_opened() {
     w.rest();
     assert_eq!(
         rows(&mut w),
-        [BASIC, "Decorative Shapes", "Arrow Shapes", FLOWCHART, "Cross-Functional Flowchart Shapes", "Gane-Sarson", "Organization Chart Shapes"],
+        [BASIC, FLOWCHART, "Decorative Shapes", "Arrow Shapes", "Gane-Sarson", "Cross-Functional Flowchart Shapes", "Organization Chart Shapes"],
         "and a blank drawing has both again"
     );
     assert_eq!(w.state().ui_panics(), 0);
@@ -62,7 +62,7 @@ fn a_new_blank_drawing_after_a_template_file_was_opened_lists_both_stencils_agai
     let mut w = edit_window_with(WIDE, |app| app.with_file_picker(picker(file.clone())));
     assert_eq!(
         rows(&mut w),
-        [BASIC, "Decorative Shapes", "Arrow Shapes", FLOWCHART, "Cross-Functional Flowchart Shapes", "Gane-Sarson", "Organization Chart Shapes"]
+        [BASIC, FLOWCHART, "Decorative Shapes", "Arrow Shapes", "Gane-Sarson", "Cross-Functional Flowchart Shapes", "Organization Chart Shapes"]
     );
     key(&mut w, Key::O, ctrl());
     w.rest();
@@ -78,7 +78,7 @@ fn a_new_blank_drawing_after_a_template_file_was_opened_lists_both_stencils_agai
     );
     assert_eq!(
         rows(&mut w),
-        [BASIC, "Decorative Shapes", "Arrow Shapes", FLOWCHART, "Cross-Functional Flowchart Shapes", "Gane-Sarson", "Organization Chart Shapes"],
+        [BASIC, FLOWCHART, "Decorative Shapes", "Arrow Shapes", "Gane-Sarson", "Cross-Functional Flowchart Shapes", "Organization Chart Shapes"],
         "and so does the window"
     );
     assert_eq!(w.state().ui_panics(), 0);

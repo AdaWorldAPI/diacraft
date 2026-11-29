@@ -3,7 +3,8 @@
 //! An unknown node (a foreign element, a comment) is kept as the count of typed children that stood before it (`Placed::after`), and a model writer puts it back after that many.
 //! Whoever puts a cell, a row or a section in, or takes one out, moves the count, or the node is written one place off in the file a model writer makes (a `.diacraft` file saved as
 //! a VSDX file). This file holds the cases of the writers that make a cell, a row or a section as a side effect (the cell commands `sheet.set_cell` and `sheet.set_cells` on an instance
-//! and on a shape, the writers of Shape Data, Hyperlinks, the text's formatting and the layers), each on a drawing whose sheets hold nodes among the cells, the rows and the sections.
+//! and on a shape, the writers of Shape Data, Hyperlinks, the text's formatting and the layers, and the doubling and halving of connection points, which write a section whole),
+//! each on a drawing whose sheets hold nodes among the cells, the rows and the sections.
 //!
 //! An outline lists the children of a shape (or of a page's sheet) in order: a cell as `c:Name`, a section as `Name[its rows and its unknown nodes]`, a row by its `K` (`new` for a
 //! row the command made) with its own cells and nodes in braces when it holds a node, an unknown element as `?Name`, a comment as `#text` and the text as `Text`. A model writer writes
@@ -113,11 +114,65 @@ fn page_sheet() -> String {
     )
 }
 
+/// A square whose outline is four straight edges, numbered from 0: edge 1 is its right side (x = 1) and edge 3 its left.
+const SQUARE: &str = r#"
+  <Section N="Geometry" IX="0">
+    <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+    <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row>
+    <Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row>
+    <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="1"/></Row>
+    <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+  </Section>"#;
+
+/// A master with a connection point on its left side and one on its right; the left one's row holds a `Prompt` cell that says nothing (no value, no formula).
+fn pins_master() -> String {
+    format!(
+        r#"
+<Shape ID="5" Type="Shape" NameU="Pins" Name="Pins">
+  <Cell N="Height" V="1"/><Cell N="Width" V="1"/>{SQUARE}
+  <Section N="Connection">
+    <Row T="Connection" IX="0"><Cell N="DirX" V="0"/><Cell N="DirY" V="0"/><Cell N="Prompt"/><Cell N="Type" V="0"/><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row>
+    <Row T="Connection" IX="1"><Cell N="DirX" V="0"/><Cell N="DirY" V="0"/><Cell N="Type" V="0"/><Cell N="X" V="1"/><Cell N="Y" V="0.5"/></Row>
+  </Section>
+</Shape>"#
+    )
+}
+
+/// A shape that holds its connection points itself, and an instance that holds one cell of one of its master's, each with nodes among the points.
+fn pin_shapes() -> String {
+    format!(
+        r#"
+<Shape ID="7" Type="Shape" NameU="Own" Name="Own">
+  <Cell N="Height" V="1"/>
+  <Cell N="PinX" V="7"/>
+  <Cell N="PinY" V="2"/>
+  <Cell N="Width" V="1"/>{SQUARE}
+  <Section N="Connection">
+    <x:K0 {X}/>
+    <Row T="Connection" IX="0" K="k0"><Cell N="X" V="0"/><x:InK0 {X}/><Cell N="Y" V="0.5"/></Row>
+    <x:K1 {X}/>
+    <Row T="Connection" IX="1" K="k1"><Cell N="X" V="1"/><Cell N="Y" V="0.5"/></Row>
+    <x:K2 {X}/>
+  </Section>
+</Shape>
+<Shape ID="8" Type="Shape" Master="2" NameU="Pins.8" Name="Pins.8">
+  <Cell N="PinX" V="8"/>
+  <Cell N="PinY" V="2"/>
+  <Section N="Connection">
+    <x:L0 {X}/>
+    <Row IX="0" K="i0"><Cell N="X" F="Width*0.25" V="0.25"/><x:InI0 {X}/></Row>
+    <x:L1 {X}/>
+  </Section>
+</Shape>"#
+    )
+}
+
 /// The drawing as a VSDX file.
 fn package() -> Vec<u8> {
     VsdxBuilder::new()
         .master(MasterSpec::new(1, "Tmpl").shapes(MASTER_SHAPE))
-        .page(PageSpec::new(1, "Page-1").sheet(&page_sheet()).shapes(&shapes()))
+        .master(MasterSpec::new(2, "Pins").shapes(&pins_master()))
+        .page(PageSpec::new(1, "Page-1").sheet(&page_sheet()).shapes(&format!("{}{}", shapes(), pin_shapes())))
         .build()
 }
 
@@ -219,6 +274,8 @@ struct Case {
 const SHAPE_3: Subject = Subject::Shape("3");
 const SHAPE_4: Subject = Subject::Shape("4");
 const SHAPE_6: Subject = Subject::Shape("6");
+const SHAPE_7: Subject = Subject::Shape("7");
+const SHAPE_8: Subject = Subject::Shape("8");
 
 fn cases() -> Vec<Case> {
     let mut list = Vec::new();
@@ -471,7 +528,79 @@ fn cases() -> Vec<Case> {
         true,
         &["c:PageWidth", "?AfterPageWidth", "Layer[?L0,l0,?L1,?L2,l2,?L3]"],
     );
+    // ---- the connection points: a doubling or a halving writes the shape's own Connection section whole.
+    case(
+        "shape.connection_points: the new points of a doubling go ahead of the node that trailed the last point",
+        1,
+        |s| call(s, "shape.connection_points", json!({"id": 7, "action": "double", "edge": 1})),
+        SHAPE_7,
+        true,
+        &[
+            "c:Height",
+            "c:PinX",
+            "c:PinY",
+            "c:Width",
+            "Geometry[new,new,new,new,new]",
+            "Connection[?K0,k0{c:X,?InK0,c:Y},?K1,k1,new,new,?K2]",
+            "User[new]",
+        ],
+    );
+    case(
+        "shape.connection_points: a halving renumbers the points of a later doubling and the node that trailed stays after them",
+        3,
+        |s| {
+            call(s, "shape.connection_points", json!({"id": 7, "action": "double", "edge": 1}));
+            call(s, "shape.connection_points", json!({"id": 7, "action": "double", "edge": 3}));
+            call(s, "shape.connection_points", json!({"id": 7, "action": "halve", "edge": 1}));
+        },
+        SHAPE_7,
+        true,
+        &[
+            "c:Height",
+            "c:PinX",
+            "c:PinY",
+            "c:Width",
+            "Geometry[new,new,new,new,new]",
+            "Connection[?K0,k0{c:X,?InK0,c:Y},?K1,k1,new,new,?K2]",
+            "User[new]",
+        ],
+    );
+    case(
+        "shape.connection_points: an instance takes its master's points as its own, each cell going in around the node of the cell it held",
+        1,
+        |s| call(s, "shape.connection_points", json!({"id": 8, "action": "double", "edge": 1})),
+        SHAPE_8,
+        false,
+        &["c:PinX", "c:PinY", "Connection[?L0,i0{c:DirX,c:DirY,c:Prompt,c:Type,c:X,c:Y,?InI0},new,new,new,?L1]", "User[new]"],
+    );
     list
+}
+
+/// The instance's own points are the points its master gave, formulas and values kept, they follow the shape's size when it changes, and an undo of the
+/// doubling gives the instance back its one cell.
+#[test]
+fn a_doubled_instance_keeps_the_formulas_and_values_of_its_points_and_recalculates_them() {
+    let dir = Dir::new();
+    let vsdx = dir.write("a.vsdx", &package());
+    let mut s = open(&vsdx);
+    let read = |s: &mut Session, cell: &str| {
+        let a = s.execute("sheet.cell", &json!({"id": 8, "cell": cell})).unwrap_or_else(|e| panic!("{cell}: {e}"));
+        (a["formula"].as_str().unwrap_or("").to_owned(), a["value"].clone(), a["origin"].as_str().unwrap_or("").to_owned())
+    };
+    let before: Vec<_> = ["Connections.X1", "Connections.Y1", "Connections.X2"].iter().map(|cell| read(&mut s, cell)).collect();
+    assert_eq!(before[0], ("Width*0.25".to_owned(), json!(0.25), "local".to_owned()));
+    assert_eq!(before[2].2, "inherited");
+    call(&mut s, "shape.connection_points", json!({"id": 8, "action": "double", "edge": 1}));
+    for (cell, was) in ["Connections.X1", "Connections.Y1", "Connections.X2"].iter().zip(&before) {
+        let now = read(&mut s, cell);
+        assert_eq!((&now.0, &now.1, now.2.as_str()), (&was.0, &was.1, "local"), "{cell}");
+    }
+    call(&mut s, "sheet.set_cell", json!({"id": 8, "cell": "Width", "formula": "2"}));
+    assert_eq!(read(&mut s, "Connections.X1"), ("Width*0.25".to_owned(), json!(0.5), "local".to_owned()));
+    call(&mut s, "edit.undo", json!({}));
+    call(&mut s, "edit.undo", json!({}));
+    let undone: Vec<_> = ["Connections.X1", "Connections.Y1", "Connections.X2"].iter().map(|cell| read(&mut s, cell)).collect();
+    assert_eq!(undone, before);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- trips

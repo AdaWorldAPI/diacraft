@@ -47,7 +47,7 @@ fn copied(found: &Resolved<'_>) -> Option<Cell> {
 }
 
 /// Every effective row of the shape's `Connection` section as a row of its own, in the section's order, each with every cell it reads: its `IX` or name set as it is now. A row the
-/// shape holds itself keeps what is not a cell (its type, its local name, what a file kept of it).
+/// shape holds itself keeps what is not a cell (its type, its local name, what a file kept of it), and each unknown node among its cells stays after the cell it followed.
 pub(super) fn current_rows(reader: &Reader<'_>, at: &ShapeRef, held: usize) -> Vec<Row> {
     let sheet = SheetRef::Shape(at.clone());
     let key = SectionKey::new(ELEMENT, None);
@@ -66,18 +66,13 @@ pub(super) fn current_rows(reader: &Reader<'_>, at: &ShapeRef, held: usize) -> V
         .iter()
         .map(|row| {
             let mut made = own.get(&row.key).map_or_else(Row::default, |held| (**held).clone());
-            made.cells.clear();
             match &row.key {
                 RowKey::Ix(ix) => (made.ix, made.name) = (Some(*ix), None),
                 RowKey::Name(name) => (made.ix, made.name) = (None, Some(Arc::clone(name))),
             }
             made.row_type = row.row_type.clone();
             made.del = false;
-            for (name, found) in &row.cells {
-                if let Some(cell) = copied(found) {
-                    made.cells.insert(name.clone(), cell);
-                }
-            }
+            made.replace_cells(row.cells.iter().filter_map(|(name, found)| Some((name.clone(), copied(found)?))).collect());
             made
         })
         .collect()
@@ -126,7 +121,8 @@ pub(super) fn inherited(reader: &Reader<'_>, at: &ShapeRef) -> Inherited {
 }
 
 /// Makes the shape's own `Connection` section the rows `rows` (each with its final key) and, for every row `inherited` gives that none of them holds, a deleted row. The section's
-/// own cells are kept as the shape has them and a section it deleted is its own again.
+/// own cells are kept as the shape has them and a section it deleted is its own again. Each unknown node of the section stays after the cell or the row it followed, a row being told by
+/// its key (`Section::replace_rows`).
 pub(super) fn write_own(doc: &mut Document, at: &ShapeRef, mut rows: Vec<Row>, inherited: &Inherited) -> Result<(), Problem> {
     let Owner::Page(page) = at.owner else { return Err(Problem::failed("connection points are changed on a shape of a page")) };
     // No cell of a layer shows through a row of the shape's own: the row at each key the layers hold has every cell they hold there.
@@ -134,7 +130,9 @@ pub(super) fn write_own(doc: &mut Document, at: &ShapeRef, mut rows: Vec<Row>, i
     for row in &mut rows {
         let Some(names) = row.key(ELEMENT).and_then(|k| inherited.masks.get(&k)) else { continue };
         for name in names {
-            row.cells.entry(name.clone()).or_insert_with(|| Cell::constant(diacraft_doc::Value::from_text("0")));
+            if !row.cells.contains_key(name) {
+                row.put_cell(name, Cell::constant(diacraft_doc::Value::from_text("0"))).map_err(|error| Problem::failed(error.to_string()))?;
+            }
         }
     }
     let mut list: Vec<Arc<Row>> = rows.into_iter().map(Arc::new).collect();
@@ -149,27 +147,17 @@ pub(super) fn write_own(doc: &mut Document, at: &ShapeRef, mut rows: Vec<Row>, i
     list.sort_by_key(|row| (row.ix.is_none(), row.ix));
     let list = Rows::from(list);
     let shape = shape_mut(doc, page, &at.path).ok_or_else(|| Problem::failed("the shape went away"))?;
-    // The section is made whole, with its rows, and put in the place of the one the shape held or after the others (`Counted` keeps the unknown nodes of the sheet where they stood).
+    // The rows go into the section the shape holds, or into a new one after the others (`Counted` keeps the unknown nodes of the sheet where they stood).
     let mut counted = shape.counted_sheet();
     let held = counted.sheet.sections.iter().position(|s| s.name.as_str() == ELEMENT && s.ix.is_none());
-    let section = match held.and_then(|i| counted.sheet.sections.get(i)) {
-        Some(old) => Section {
-            name: old.name.clone(),
-            ix: old.ix,
-            del: false,
-            cells: old.cells.clone(),
-            rows: list,
-            raw: old.raw.clone(),
-            passthrough: old.passthrough.clone(),
-            ext: old.ext.clone(),
-        },
-        None => Section { rows: list, ..Section::new(ELEMENT, None) },
-    };
-    let section = Arc::new(section);
     match held.and_then(|i| counted.sheet.sections.get_mut(i)) {
-        Some(slot) => *slot = section,
+        Some(slot) => {
+            let section = Arc::make_mut(slot);
+            section.del = false;
+            section.replace_rows(list);
+        }
         None => {
-            counted.push_section(section);
+            counted.push_section(Arc::new(Section { rows: list, ..Section::new(ELEMENT, None) }));
         }
     }
     Ok(())

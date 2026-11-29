@@ -281,7 +281,8 @@ fn page_of(sheet: &SheetRef) -> Option<u32> {
 
 /// The pass that works out what the `SETF` calls of one round wrote: the cells of `page` and what reads them, as an edit's pass does; a cell of **another page** (a call that a cell of
 /// that page reached through `Pages[..]` made) in a pass of that page, so that its value and what reads it are worked out and not left as they were, with an index
-/// made for it; and the whole of `page` when a write is to a sheet no page holds (the document's, a master's, a style's) or to a page the document has not, as before. The
+/// made for it; and the whole of `page` when a write is to a sheet no page holds (the document's, a master's, a style's) or to a page the document has not, as before. **A cell written on a
+/// sheet no page holds is then worked out itself, with what reads it** on that sheet, the other such sheets and every page (the pass over `page` works out no cell of it). The
 /// reports are added, and the calls the passes queued go on to the next round.
 fn written_pass(
     index: &mut ReaderIndex,
@@ -293,6 +294,7 @@ fn written_pass(
 ) -> (CommitReport, Vec<SetfEffect>) {
     let mut here: Vec<(SheetRef, CellAddr)> = Vec::new();
     let mut elsewhere: Vec<(u32, Vec<(SheetRef, CellAddr)>)> = Vec::new();
+    let mut unpaged: Vec<(SheetRef, CellAddr)> = Vec::new();
     let mut whole_page = false;
     for cell in written {
         match page_of(&cell.0) {
@@ -301,7 +303,10 @@ fn written_pass(
                 Some((_, cells)) => cells.push(cell),
                 None => elsewhere.push((other, vec![cell])),
             },
-            _ => {
+            held => {
+                if held.is_none() {
+                    unpaged.push(cell.clone());
+                }
                 whole_page = true;
                 here.push(cell);
             }
@@ -309,6 +314,12 @@ fn written_pass(
     }
     let next = Changes { whole_page, cells: here, ..Changes::default() };
     let (mut report, mut effects) = changed_pass(index, doc, left, options.clone(), page, &next);
+    if !unpaged.is_empty() {
+        let left = Budget { steps: left.steps.saturating_sub(report.stats.steps), bytes: left.bytes };
+        let (more, queued) = changed_pass(index, doc, &left, options.clone(), page, &Changes { cells: unpaged, ..Changes::default() });
+        report.absorb(&more);
+        effects.extend(queued);
+    }
     for (other, cells) in elsewhere {
         let left = Budget { steps: left.steps.saturating_sub(report.stats.steps), bytes: left.bytes };
         if left.steps == 0 {
@@ -642,7 +653,7 @@ fn changed_by_edit(ev: &mut Evaluator<'_, '_>, was: &mut Evaluator<'_, '_>, at: 
     let then = was.evaluate_cell(at);
     let used = was.ctx.stats.steps.saturating_sub(steps);
     let grown = was.ctx.bytes_held().saturating_sub(held);
-    if !ev.ctx.take_steps(used) || !ev.ctx.hold_bytes(grown) {
+    if !ev.ctx.take_steps(used) || !ev.ctx.account_peer_bytes(grown) {
         return false;
     }
     if was.ctx.stats.budget_exhausted {

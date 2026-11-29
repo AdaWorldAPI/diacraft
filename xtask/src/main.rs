@@ -231,7 +231,7 @@ fn cmd_test() -> Result<(), String> {
         c.args(["nextest", "run", "--workspace"]).args(TARGETS);
         run(c, "cargo nextest run --workspace --lib --bins --tests")
     } else {
-        eprintln!("note: cargo-nextest is not installed; running cargo test (cargo install cargo-nextest --locked --version 0.9.150)");
+        eprintln!("note: cargo-nextest is not installed; running cargo test (cargo install cargo-nextest --locked --version 0.9.152)");
         c.args(["test", "--workspace"]).args(TARGETS);
         run(c, "cargo test --workspace --lib --bins --tests")
     }

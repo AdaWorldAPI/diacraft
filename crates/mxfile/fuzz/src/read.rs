@@ -244,7 +244,7 @@ fn small() -> Limits {
 fn pages(bytes: &[u8], limits: &Limits) -> (Option<(Vec<PageSource>, file::Mxfile)>, ReadWork) {
     let mut reading = Reading::new(limits);
     let mut out = Vec::new();
-    let result = file::read_sources(bytes, &mut reading, |_, page| {
+    let result = file::read_sources(bytes, &mut reading, |_, _, page| {
         out.push(page);
         Ok(())
     });

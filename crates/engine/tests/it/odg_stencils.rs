@@ -106,8 +106,16 @@ fn number(doc: &Document, page: usize, at: usize, cell: &str) -> f64 {
         .unwrap_or(f64::NAN)
 }
 
+/// The number a shape's cell reads, through its master and its styles.
+fn shown(doc: &Document, page: usize, at: usize, cell: &str) -> f64 {
+    let page_id = doc.pages.get(page).unwrap().id;
+    let shape = doc.find_shape(diacraft_doc::Owner::Page(page_id), id_at(doc, page, at)).unwrap();
+    let found = diacraft_doc::Resolver::new(doc).resolve(&diacraft_doc::SheetRef::Shape(shape), &diacraft_doc::CellAddr::direct(cell)).unwrap();
+    found.value.cell.and_then(|c| c.value.as_ref().and_then(diacraft_doc::Value::number)).unwrap_or(f64::NAN)
+}
+
 /// A Data Flow is a connector with an arrowhead at its end and a label. Glued between two shapes and given a label, it is saved, and read back it holds
-/// its text, its end arrow and its glue.
+/// its text and its glue, and takes its end arrow from its master still.
 #[test]
 fn a_data_flow_between_two_shapes_with_a_label_keeps_its_arrow_its_label_and_its_glue() {
     let dir = Dir::new();
@@ -121,19 +129,14 @@ fn a_data_flow_between_two_shapes_with_a_label_keeps_its_arrow_its_label_and_its
     assert_eq!(s.document().unwrap().pages.get(0).unwrap().connects.len(), 2, "the flow is glued at both ends");
     run(&mut s, "shape.set_text", json!({ "page": 0, "id": flow_id, "text": "Order data" }));
     // The instance inherits its end arrow from its master (a connector master keeps its look): it is read through the master.
-    let before = {
-        let doc = s.document().unwrap();
-        let at = doc.find_shape(diacraft_doc::Owner::Page(doc.pages.get(0).unwrap().id), id_at(doc, 0, 4)).unwrap();
-        let found =
-            diacraft_doc::Resolver::new(doc).resolve(&diacraft_doc::SheetRef::Shape(at), &diacraft_doc::CellAddr::direct("EndArrow")).unwrap();
-        found.value.cell.and_then(|c| c.value.as_ref().and_then(diacraft_doc::Value::number)).unwrap_or(f64::NAN)
-    };
+    let before = shown(s.document().unwrap(), 0, 4, "EndArrow");
     assert!(before > 0.0, "the master's end arrow is on the shape: {before}");
     let saved = save(&mut s);
     assert_eq!(saved["edited"], true, "{saved}");
     let again = reopened(&dir);
     let (made, read) = (s.document().unwrap(), again.document().unwrap());
-    assert_eq!(number(read, 0, 4, "EndArrow"), before, "the end arrow");
+    assert_eq!(shown(read, 0, 4, "EndArrow"), before, "the end arrow");
+    assert!(number(read, 0, 4, "EndArrow").is_nan(), "the instance holds no end of its own");
     let text = |d: &Document, at: usize| {
         diacraft_engine::draw::text_view(d, d.pages.get(0).unwrap().id, id_at(d, 0, at)).map(|v| v.chars).unwrap_or_default()
     };
@@ -225,7 +228,7 @@ fn a_labeled_data_flow_rerouted_after_its_first_save_is_carried_and_keeps_its_la
     for end in ["BeginX", "BeginY", "EndX", "EndY"] {
         assert!((number(made, 0, 4, end) - number(read, 0, 4, end)).abs() < 1e-3, "{end}");
     }
-    assert_eq!(number(read, 0, 4, "EndArrow"), 4.0);
+    assert_eq!(shown(read, 0, 4, "EndArrow"), 4.0, "the master's end arrow");
     assert_reads_back_within(made, read, 4, "the rerouted data flow", 16);
     assert_saves_again_as_no_edit(&dir, &mut s, "a.odg");
 }

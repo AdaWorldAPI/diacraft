@@ -187,3 +187,104 @@ fn the_pages_own_item_is_stale_after_the_trip_with_no_object_in_the_drawing_too(
     eprintln!("{:?}", report.carry);
     assert!(report.carry.stale <= 1, "{:?}", report.carry);
 }
+
+/// The marker of an object with no picture is a text, and a text says `STR` (`string_unit.rs`): the row `User.ODFObject` the `.odg` reader gives such an object, and the row
+/// `User.ODFTextObject` it gives a text that holds the frame of an object, must reach the VSDX page with `U="STR"` and their label intact, through the native `.diacraft`
+/// intermediate and a second save, while the cells an author did not give (`LocPinX`'s formula, the units of lengths, another shape's text) are left as they were.
+#[test]
+fn an_odg_object_marker_says_str_through_the_native_intermediate_and_two_vsdx_saves() {
+    let dir = Dir::new();
+    let frame = format!(
+        "<draw:frame draw:style-name=\"gr1\" draw:layer=\"layout\" draw:name=\"A\" svg:width=\"4cm\" svg:height=\"3cm\" svg:x=\"2cm\" svg:y=\"2cm\"><draw:object xlink:href=\"./Object 1\" {LINKS}/></draw:frame>"
+    );
+    let nested = r#"<draw:frame svg:width="2cm" svg:height="1cm"><draw:object xlink:href="./Object 1"/></draw:frame>"#;
+    let text = format!(
+        "<draw:frame draw:style-name=\"gr1\" draw:layer=\"layout\" draw:name=\"T\" svg:width=\"6cm\" svg:height=\"4cm\" svg:x=\"2cm\" svg:y=\"7cm\"><draw:text-box><text:p>hello{nested}</text:p></draw:text-box></draw:frame>"
+    );
+    let plain = crate::odg_build::rect("C", (12.0, 2.0, 4.0, 2.0), "kept");
+    let odg = Drawing::new().page(&format!("{frame}{text}{plain}")).bytes();
+
+    let mut s = crate::native_common::pinned();
+    run(&mut s, "file.open", json!({ "path": dir.write("a.odg", &odg) }));
+    assert_eq!(marker(&s, "A", "ODFObject"), Some(("Embedded object".to_owned(), Some("STR".to_owned()))), "the reader's model");
+    assert_eq!(marker(&s, "T", "ODFTextObject"), Some(("Object in text".to_owned(), Some("STR".to_owned()))), "the sibling marker");
+
+    // The native intermediate holds the marker as the reader made it.
+    run(&mut s, "file.save_as", json!({ "path": dir.path("a.diacraft") }));
+    let mut t = crate::native_common::pinned();
+    run(&mut t, "file.open", json!({ "path": dir.path("a.diacraft") }));
+    assert_eq!(marker(&t, "A", "ODFObject"), Some(("Embedded object".to_owned(), Some("STR".to_owned()))), "the native model");
+    assert_eq!(marker(&t, "T", "ODFTextObject"), Some(("Object in text".to_owned(), Some("STR".to_owned()))), "the native sibling");
+
+    run(&mut t, "file.save_as", json!({ "path": dir.path("b.vsdx") }));
+    let first = first_page_xml(&dir.read("b.vsdx"));
+    let a = shape_xml(&first, "A");
+    let marker_cell = row_cell(a, "ODFObject", "Value");
+    assert!(marker_cell.contains(r#"V="Embedded object""#), "the label:{marker_cell}");
+    assert!(marker_cell.contains(r#"U="STR""#), "the marker says STR:{marker_cell}");
+    // The sibling marker, the formula and the unit beside the marker are as they were.
+    let sibling = row_cell(shape_xml(&first, "T"), "ODFTextObject", "Value");
+    assert!(sibling.contains(r#"V="Object in text""#) && sibling.contains(r#"U="STR""#), "the sibling marker:{sibling}");
+    let loc = shape_cell(a, "LocPinX");
+    assert!(loc.contains(r#"F="Width*0.5""#), "the formula:{loc}");
+    let pin = shape_cell(a, "PinX");
+    assert!(pin.contains(r#"U="CM""#), "the length's unit:{pin}");
+    assert!(!pin.contains(r#"U="STR""#), "a length is no string:{pin}");
+    let c = shape_xml(&first, "C");
+    assert!(shape_cell(c, "PinX").contains(r#"U="CM""#), "another shape's unit");
+    assert!(shape_cell(c, "LocPinX").contains(r#"F="Width*0.5""#), "another shape's formula");
+    assert!(c.contains("<Text>kept</Text>"), "another shape's text:{c}");
+
+    // A second standard save writes the marker the same.
+    run(&mut t, "file.save", json!({}));
+    let second = first_page_xml(&dir.read("b.vsdx"));
+    let marker_cell = row_cell(shape_xml(&second, "A"), "ODFObject", "Value");
+    assert!(marker_cell.contains(r#"V="Embedded object""#), "the label after a second save:{marker_cell}");
+    assert!(marker_cell.contains(r#"U="STR""#), "STR after a second save:{marker_cell}");
+}
+
+/// The text of the first page of the VSDX package `bytes`.
+fn first_page_xml(bytes: &[u8]) -> String {
+    crate::connect_walkglue::page_part(bytes)
+}
+
+/// The text of the shape called `name` in the page XML `xml`.
+fn shape_xml<'a>(xml: &'a str, name: &str) -> &'a str {
+    let needle = format!(r#"NameU="{name}""#);
+    let at = xml.find(&needle).unwrap_or_else(|| panic!("no shape {name}"));
+    let start = xml[..at].rfind("<Shape ").unwrap_or_else(|| panic!("no start of {name}"));
+    let end = xml[start..].find("</Shape>").expect("a closed shape") + "</Shape>".len();
+    &xml[start..start + end]
+}
+
+/// The start tag of the top-level cell `name` of the shape XML `shape`.
+fn shape_cell(shape: &str, name: &str) -> String {
+    let at = shape.find(&format!(r#"<Cell N="{name}""#)).unwrap_or_else(|| panic!("no cell {name}"));
+    shape[at..at + shape[at..].find("/>").expect("a closed cell") + 2].to_owned()
+}
+
+/// The start tag of the cell `cell` of the row `row` of the shape XML `shape`.
+fn row_cell(shape: &str, row: &str, cell: &str) -> String {
+    let at = shape.find(&format!(r#"<Row N="{row}""#)).unwrap_or_else(|| panic!("no row {row}"));
+    let row = &shape[at..];
+    let row = &row[..row.find("</Row>").expect("a closed row")];
+    let at = row.find(&format!(r#"<Cell N="{cell}""#)).unwrap_or_else(|| panic!("no cell {cell} of {row}"));
+    row[at..at + row[at..].find("/>").expect("a closed cell") + 2].to_owned()
+}
+
+/// The text and unit of the cell `Value` of the row `row` of the shape called `name`, in the session's model.
+fn marker(s: &diacraft_engine::Session, name: &str, row: &str) -> Option<(String, Option<String>)> {
+    let doc = s.document()?;
+    let shape = doc.pages.iter().flat_map(|p| p.shapes.iter()).find(|x| x.name_u.as_deref() == Some(name) || x.name.as_deref() == Some(name))?;
+    let cell = shape
+        .sheet
+        .sections
+        .iter()
+        .find(|section| section.name.as_str() == "User")?
+        .rows
+        .iter()
+        .find(|row_| row_.name.as_deref() == Some(row))?
+        .cells
+        .get("Value")?;
+    Some((cell.value.as_ref()?.text().to_owned(), cell.unit.as_ref().map(|u| u.to_string())))
+}

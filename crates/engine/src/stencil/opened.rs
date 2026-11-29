@@ -138,7 +138,10 @@ impl MasterEntry {
 #[derive(Debug)]
 pub struct OpenedStencil {
     id: String,
+    /// What the window and the listings call it: the title the file gives itself ([`OpenedStencil::titled`]), else the file's name.
     name: String,
+    /// The file's name without its type: what the drawing's Quick Shapes are kept by (`quick.rs`), whatever the stencil is titled.
+    file_name: String,
     /// Where the file is, with links resolved when it was opened: opening it again is answered with this stencil.
     canonical: Option<PathBuf>,
     /// The size of the file it was read from.
@@ -192,6 +195,7 @@ impl OpenedStencil {
         }
         OpenedStencil {
             id,
+            file_name: name.clone(),
             name,
             canonical,
             file_bytes,
@@ -214,6 +218,25 @@ impl OpenedStencil {
     /// The file's name without its type.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The stencil named by `title` where it states one, with its file's name kept ([`OpenedStencil::file_name`]).
+    pub fn titled(mut self, title: Option<String>) -> OpenedStencil {
+        if let Some(title) = title {
+            self.name = title;
+        }
+        self
+    }
+
+    /// The place on the disk the file was opened from, links followed: `None` for a file the engine keeps in memory (the browser's, whose
+    /// name there is new at every opening).
+    pub(super) fn place(&self) -> Option<&std::path::Path> {
+        if crate::memfs::active() { None } else { self.canonical.as_deref() }
+    }
+
+    /// The file's name without its type, which the stencil is called by where it states no title.
+    pub fn file_name(&self) -> &str {
+        &self.file_name
     }
 
     pub fn file_bytes(&self) -> u64 {
@@ -428,7 +451,7 @@ pub struct OpenedStencils {
     /// The number the next stencil's id has. Ids are not given again in a session.
     next: u32,
     /// The built-in stencils that are open, in the order the Shapes window lists them. A new session has all of them open, in the order of the
-    /// catalogue; a template names the ones it opens (`template/`), and `stencil.open {id}` opens one more by hand (`stencil.close` refuses a built-in stencil).
+    /// catalogue; a template names the ones it opens (`template/`), `stencil.open {id}` opens one more by hand and `stencil.close {id}` closes one.
     builtins: Vec<&'static str>,
 }
 
@@ -537,10 +560,17 @@ impl OpenedStencils {
         stencil
     }
 
-    /// Closes the stencil with this id; whether there was one.
+    /// Closes the stencil file with this id; whether there was one.
     pub fn close(&mut self, id: &str) -> bool {
         let before = self.items.len();
         self.items.retain(|s| s.id != id);
         self.items.len() != before
+    }
+
+    /// Closes the built-in stencil `id` (it is open again after [`OpenedStencils::open_builtin`], at the end of the list); whether it was open.
+    pub fn close_builtin(&mut self, id: &str) -> bool {
+        let before = self.builtins.len();
+        self.builtins.retain(|open| *open != id);
+        self.builtins.len() != before
     }
 }

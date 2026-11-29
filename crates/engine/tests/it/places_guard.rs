@@ -271,7 +271,6 @@ const HELD_CELLS: &[(&str, usize)] = &[
     ("engine/src/draw/group.rs", 6),
     ("engine/src/draw/rows.rs", 1),
     ("engine/src/draw/conn_points/edit.rs", 1),
-    ("engine/src/draw/conn_points/local.rs", 3),
     ("engine/src/draw/shapeops/apply.rs", 3),
     ("engine/src/draw/shapeops/carry.rs", 2),
     ("engine/src/draw/shapeops/rows.rs", 1),
@@ -298,8 +297,9 @@ const HELD_CELLS: &[(&str, usize)] = &[
     // A cell **put under the name it holds** replaces it and makes none: no node moves (the colours of a stencil's style a bring maps to the drawing's palette).
     ("engine/src/stencil/bring.rs", 3),
     // The copy an `.odg` save is given (`flatten.rs`): a sheet, a section or a row it makes new, whose nodes are put on it when it is complete (`Sheet::take_places_of`, `Section::take_places_of` and
-    // `owner_places_after`), the merge of a master's row, which keeps the count right by hand, and the colour cells a copy of a shape the file holds puts over their own.
-    ("engine/src/odgfile/flatten.rs", 22),
+    // `owner_places_after`), the merge of a master's row, which keeps the count right by hand, the colour cells a copy of a shape the file holds puts over their own, and the size a line end is
+    // drawn at, put in a new copy of a connector before its nodes are.
+    ("engine/src/odgfile/flatten.rs", 23),
     // Another list of the name: the cells to work out again (`Vec<(SheetRef, CellAddr)>`), the numbers a command asks for, a count of cells, a list of a view, a plan of a page's cells.
     ("calc/src/changes.rs", 1),
     ("doc/src/resolve.rs", 1),
@@ -317,6 +317,8 @@ const HELD_CELLS: &[(&str, usize)] = &[
     ("engine/src/sheetview/lines.rs", 3),
     ("ui-egui/src/sheet/view.rs", 2),
     ("vsdx/src/read.rs", 2),
+    // The draw.io reader's memo of the properties of cells it looked up: a map of another name.
+    ("mxfile/src/model/lookup.rs", 2),
     ("odg/src/figures.rs", 1),
     ("odg/src/read/mod.rs", 2),
     // The fixtures of cost tests, declared under `cfg(test)`.
@@ -339,10 +341,13 @@ const HELD_CELLS: &[(&str, usize)] = &[
     ("odg/src/read/pages.rs", 1),
     ("odg/src/read/shapes.rs", 9),
     ("odg/src/ext/payload.rs", 3),
+    // The draw.io reader (`put`) makes every sheet new: the model it builds holds no node of the file.
+    ("mxfile/src/model/kit.rs", 1),
     // What an `.odg` writer compares: the sheet the reader would rebuild from the markup, and the data a shape carries beside it (`Tier2`, which holds cells and sections and no node: the nodes ride in
     // the shell). None of them is the model's, and none is given back to it.
-    ("odg/src/ext/docfile.rs", 5),
-    ("odg/src/ext/native.rs", 13),
+    ("odg/src/ext/docfile.rs", 6),
+    // (Two of its writes put a shape's inherited style cells in the data it carries, or take them out.)
+    ("odg/src/ext/native.rs", 15),
     ("odg/src/ext/tier3.rs", 8),
     ("odg/src/write/compare.rs", 1),
     ("odg/src/write/own.rs", 4),

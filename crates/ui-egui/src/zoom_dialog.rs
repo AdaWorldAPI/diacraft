@@ -1,10 +1,13 @@
 //! The Zoom dialog: View > Zoom > Zoom (`ZoomDialog`) and the zoom percentage of the status bar.
 //!
 //! **What the specification gives** (test vector V4): a dialog titled "Zoom" with a group "Magnification" of nine radio buttons in this order, 400%,
-//! 200%, 150%, 100%, 75%, 50%, Page width, Whole page and Percentage with a text box, then OK and Cancel; **Whole page is the choice it opens with.** The English
-//! captions are ours, read from the one (German) image, and so is the Percentage box's range (the specification leaves it open): the window's own, 10% to
-//! 400% (`MIN_ZOOM` and `MAX_ZOOM`), refused in words when a typed number is outside it, as a window that clamps silently would show a zoom the person did not
-//! ask for. The dialog has no help button: the window has no help to open.
+//! 200%, 150%, 100%, 75%, 50%, Page width, Whole page and Percentage with a text box, then OK and Cancel. **It opens on the choice of the zoom now**
+//! (observed in run, which replaced the Whole page): a listed percentage when the zoom is one, else Percentage
+//! with the zoom in the box (what the reference selects at a fitted zoom was not read, Q3: Percentage is DiaCraft's reading). Two captions are the observed English
+//! ones, "100% (Actual size)" and "Percentage:"; the others are ours, read from the one German image. **The Percentage box takes a whole number from 1 to the
+//! page's top** (on Letter 2,478 at 125% display scaling and 3,098 at 100%, and 1,000 on a page too large for more), with or without a
+//! percent sign; 0, a word, a fraction and a number above the top are refused in words with the dialog left open (whether the reference says anything was not
+//! recorded). The dialog has no help button: the window has no help to open.
 //!
 //! **Nothing is sent until OK.** The dialog changes only the window's view, never the drawing, so it sends no engine command: OK runs the window's own
 //! `view.zoom {percent}` for a listed percentage or a typed one, `view.fitWidth` for Page width (the View tab's Page Width button) and `view.fitPage` for Whole page
@@ -18,7 +21,7 @@ use egui::{Context, Id, Key, Modifiers, RichText, Ui, vec2};
 use serde_json::json;
 
 use crate::app::DiacraftApp;
-use crate::canvas::view::{MAX_ZOOM, MIN_ZOOM};
+use crate::canvas::view::TOP_FLOOR;
 use crate::theme::{self, Tokens, size};
 
 /// What the dialog's radio buttons choose between.
@@ -40,12 +43,12 @@ pub const CHOICES: [(Choice, &str, &str); 9] = [
     (Choice::Preset(400), "400", "400%"),
     (Choice::Preset(200), "200", "200%"),
     (Choice::Preset(150), "150", "150%"),
-    (Choice::Preset(100), "100", "100%"),
+    (Choice::Preset(100), "100", "100% (Actual size)"),
     (Choice::Preset(75), "75", "75%"),
     (Choice::Preset(50), "50", "50%"),
     (Choice::PageWidth, "page_width", "Page width"),
     (Choice::WholePage, "whole_page", "Whole page"),
-    (Choice::Percent, "percent", "Percentage"),
+    (Choice::Percent, "percent", "Percentage:"),
 ];
 
 impl Choice {
@@ -58,15 +61,21 @@ impl Choice {
 /// The height of the list of nine choices, in points: a row is 20 and the space between two is 2.
 const LIST_H: f32 = 9.0 * 22.0 + 4.0;
 
-/// The most characters the Percentage box takes: a zoom is three digits and a point, and a longer text is no number the window could use.
+/// The most characters the Percentage box takes: a zoom is a few digits and a percent sign, and a longer text is no number the window could use.
 const FIELD_CHARS: usize = 12;
 
-/// The zoom a typed text asks for, in percent: a number, with a percent sign or not, inside the window's range. The refusal is the words the dialog says.
-pub fn parse_percent(text: &str) -> Result<f64, String> {
-    let (lo, hi) = (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0);
-    let refuse = || format!("Type a zoom from {lo:.0} to {hi:.0} percent.");
+/// The zoom a typed text asks for, in percent: a whole number from 1 to `top` (the page's top, a whole percentage), with a percent sign or not. The refusal is the
+/// words the dialog says.
+pub fn parse_percent(text: &str, top: u32) -> Result<f64, String> {
+    let refuse = || format!("Type a whole number from 1 to {top} percent.");
     let number = text.trim().trim_end_matches('%').trim();
-    number.parse::<f64>().ok().filter(|p| p.is_finite() && *p >= lo && *p <= hi).ok_or_else(refuse)
+    let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| number.parse::<u32>().ok()).flatten().filter(|p| (1..=top).contains(p)).map(f64::from).ok_or_else(refuse)
+}
+
+/// The listed percentages a zoom of `zoom` (a fraction) is, if it is one of them: the choice the dialog opens on.
+fn listed(zoom: f64) -> Option<Choice> {
+    CHOICES.iter().map(|(c, ..)| *c).find(|c| matches!(c, Choice::Preset(p) if (f64::from(*p) - zoom * 100.0).abs() < 0.05))
 }
 
 /// The Zoom dialog while it is open.
@@ -83,12 +92,21 @@ impl DiacraftApp {
         self.ui.zoom_dialog.as_ref().map(|d| d.choice.name())
     }
 
-    /// Opens the dialog on Whole page, with the zoom now in the Percentage box; one that is open stays as it is.
+    /// Opens the dialog on the choice of the zoom now (a listed percentage, else Percentage), with the zoom now in the Percentage box; one that is open stays as
+    /// it is.
     pub(crate) fn open_zoom_dialog(&mut self) {
         if self.ui.zoom_dialog.is_none() {
-            let text = format!("{:.0}", self.zoom() * 100.0);
-            self.ui.zoom_dialog = Some(ZoomDialog { choice: Choice::WholePage, text, error: None });
+            let zoom = self.zoom();
+            let text = format!("{:.0}", (zoom * 100.0).min(f64::from(self.zoom_top_percent())));
+            self.ui.zoom_dialog = Some(ZoomDialog { choice: listed(zoom).unwrap_or(Choice::Percent), text, error: None });
         }
+    }
+
+    /// The highest whole percentage the Percentage box takes: the page's top as the drawing area last worked it out (`View::top`), 1,000 before it has.
+    fn zoom_top_percent(&self) -> u32 {
+        let top = self.ui.page.and_then(|p| self.ui.views.get(&p)).map_or(TOP_FLOOR, |v| v.top);
+        let percent = (top * 100.0 + 1e-6).floor();
+        if percent.is_finite() && percent >= 1.0 { percent.min(f64::from(u32::MAX)) as u32 } else { 1000 }
     }
 
     pub(crate) fn close_zoom_dialog(&mut self) {
@@ -102,7 +120,7 @@ impl DiacraftApp {
             Choice::Preset(percent) => self.execute("view.zoom", &json!({ "percent": percent })).map(|_| ()).map_err(|e| e.to_string()),
             Choice::PageWidth => self.execute("view.fitWidth", &json!({})).map(|_| ()).map_err(|e| e.to_string()),
             Choice::WholePage => self.execute("view.fitPage", &json!({})).map(|_| ()).map_err(|e| e.to_string()),
-            Choice::Percent => match parse_percent(&text) {
+            Choice::Percent => match parse_percent(&text, self.zoom_top_percent()) {
                 Ok(percent) => self.execute("view.zoom", &json!({ "percent": percent })).map(|_| ()).map_err(|e| e.to_string()),
                 Err(words) => Err(words),
             },
@@ -212,21 +230,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_typed_zoom_is_a_number_in_the_windows_range() {
-        assert_eq!(parse_percent("175"), Ok(175.0));
-        assert_eq!(parse_percent(" 60 % "), Ok(60.0));
-        assert_eq!(parse_percent("10"), Ok(10.0));
-        assert_eq!(parse_percent("400"), Ok(400.0));
-        assert_eq!(parse_percent("12.5"), Ok(12.5));
-        for refused in ["", "abc", "9.99", "400.5", "-20", "NaN", "inf", "%", "1e9", "5 0"] {
-            assert_eq!(parse_percent(refused), Err("Type a zoom from 10 to 400 percent.".to_owned()), "{refused:?}");
+    fn a_typed_zoom_is_a_whole_number_from_1_to_the_top() {
+        // Letter at 125% display scaling (top 2,478) and the 200 inch page (1,000).
+        for (typed, percent) in [("1", 1.0), ("4", 4.0), ("117", 117.0), (" 60 % ", 60.0), ("999", 999.0), ("1250", 1250.0), ("2478", 2478.0)] {
+            assert_eq!(parse_percent(typed, 2478), Ok(percent), "{typed:?}");
         }
+        for refused in ["", "0", "abc", "117.5", "2479", "5000", "-20", "+5", "NaN", "inf", "%", "1e3", "5 0", "99999999999"] {
+            assert_eq!(parse_percent(refused, 2478), Err("Type a whole number from 1 to 2478 percent.".to_owned()), "{refused:?}");
+        }
+        assert_eq!(parse_percent("1000", 1000), Ok(1000.0));
+        assert!(parse_percent("1001", 1000).is_err());
+    }
+
+    #[test]
+    fn the_dialog_opens_on_the_listed_zoom_that_the_view_has() {
+        assert_eq!(listed(1.0), Some(Choice::Preset(100)));
+        assert_eq!(listed(4.0), Some(Choice::Preset(400)));
+        assert_eq!(listed(1.17), None);
+        assert_eq!(listed(f64::NAN), None);
     }
 
     #[test]
     fn the_choices_are_the_nine_of_the_specification_in_order_and_each_name_is_its_own() {
         let names: Vec<&str> = CHOICES.iter().map(|(_, name, _)| *name).collect();
         assert_eq!(names, ["400", "200", "150", "100", "75", "50", "page_width", "whole_page", "percent"]);
+        assert_eq!(CHOICES.get(3).map(|c| c.2), Some("100% (Actual size)"), "observed");
+        assert_eq!(CHOICES.get(8).map(|c| c.2), Some("Percentage:"), "observed");
         for (choice, name, _) in CHOICES {
             assert_eq!(choice.name(), name);
         }

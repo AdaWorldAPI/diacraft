@@ -359,7 +359,7 @@ fn a_file_written_before_this_change_with_plain_end_values_is_not_changed_by_a_s
     let mut s = reopened(&path);
     run(&mut s, "file.save", json!({}));
     assert_eq!(page_xml(&path), page_part(&bytes), "a save with no edit writes the page as it was read");
-    // An edit that touches neither the connector nor its shapes leaves the connector as it was too.
+    // A move by nothing is no change, so the save writes what was read too. A save after a change gives the ends of a connector of DiaCraft's their formulas (`connect_wholesave.rs`).
     run(&mut s, "shape.move", json!({"page": 1, "ids": [2], "dx": 0.0, "dy": 0.0}));
     run(&mut s, "file.save", json!({}));
     assert_eq!(page_xml(&path), page_part(&bytes));

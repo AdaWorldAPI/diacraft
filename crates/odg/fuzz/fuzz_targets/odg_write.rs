@@ -1775,11 +1775,12 @@ fn model_points(doc: &Document, input: &[u8], limits: &Limits) {
     }
 }
 
-/// How many `svg:d` attributes the `draw:connector` start tags of `content` hold, outside the attribute values (class F1: ODF 1.0 and 1.1 have none on that element). A start tag
-/// ends at the first `>` outside a quoted value; `draw:connector-` and the like are no connector.
-fn connector_routes(content: &[u8]) -> usize {
+/// How many `svg:d` and `svg:viewBox` attributes the `draw:connector` start tags of `content` hold, outside the attribute values (class F1: ODF 1.0 and 1.1 have neither on that
+/// element). The two are counted apart, so that a save which takes a `svg:d` out and writes a `svg:viewBox` in its place gains one where it lost the other. A start tag ends at the
+/// first `>` outside a quoted value; `draw:connector-` and the like are no connector.
+fn connector_routes(content: &[u8]) -> (usize, usize) {
     const OPEN: &[u8] = b"<draw:connector";
-    let mut total = 0;
+    let (mut paths, mut boxes) = (0, 0);
     let mut at = 0;
     while let Some(found) = content.get(at..).and_then(|rest| rest.windows(OPEN.len()).position(|w| w == OPEN)) {
         let start = at + found + OPEN.len();
@@ -1800,9 +1801,10 @@ fn connector_routes(content: &[u8]) -> usize {
                 (None, b) => outside.push(b),
             }
         }
-        total += outside.windows(7).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"svg:d=").count();
+        paths += outside.windows(7).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"svg:d=").count();
+        boxes += outside.windows(13).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"svg:viewBox=").count();
     }
-    total
+    (paths, boxes)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -2242,9 +2244,9 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
             }
-            // Class F1: a part of ODF 1.0 or 1.1 gains no `xml:id`, and no `svg:d` on a `draw:connector` (the schemas of those versions have no
-            // `svg:d` on that element; a `draw:path`'s `svg:d` is ODF 1.0's own markup, so it is counted on the connectors' start tags alone), and its version is
-            // the file's own.
+            // Class F1: a part of ODF 1.0 or 1.1 gains no `xml:id`, and no `svg:d` and no `svg:viewBox` on a `draw:connector` (the schemas of those
+            // versions have neither on that element; a `draw:path`'s two are ODF 1.0's own markup, so they are counted on the connectors' start tags alone),
+            // each counted apart so that a path taken out cannot hide a view box written in its place, and its version is the file's own.
             if flags.legacy()
                 && let (Ok(now), Ok(was)) = (Package::read(&saved.bytes, &limits), Package::read(&bytes, &limits))
             {
@@ -2252,7 +2254,10 @@ fuzz_target!(|data: &[u8]| {
                 let (now, was) = (content(&now), content(&was));
                 let ids = |c: &[u8]| c.windows(b" xml:id=\"".len()).filter(|w| *w == b" xml:id=\"").count();
                 assert!(ids(&now) <= ids(&was), "a part of ODF 1.0 or 1.1 gained  xml:id=\"");
-                assert!(connector_routes(&now) <= connector_routes(&was), "a part of ODF 1.0 or 1.1 gained an svg:d on a draw:connector");
+                let (now_paths, now_boxes) = connector_routes(&now);
+                let (was_paths, was_boxes) = connector_routes(&was);
+                assert!(now_paths <= was_paths, "a part of ODF 1.0 or 1.1 gained an svg:d on a draw:connector");
+                assert!(now_boxes <= was_boxes, "a part of ODF 1.0 or 1.1 gained an svg:viewBox on a draw:connector");
                 assert_eq!(
                     read(&saved.bytes, &limits).map(|(_, r)| r.office_version).ok(),
                     read(&bytes, &limits).map(|(_, r)| r.office_version).ok(),

@@ -203,7 +203,7 @@ pub fn pixmap_png(image: &Pixmap) -> Result<Vec<u8>, ExportError> {
 }
 
 /// A PNG of `page` at `px_per_inch` pixels to the inch, on white paper ([`Renderer::set_paper`] changes the paper; none gives a transparent
-/// page). The size is the page's, rounded up.
+/// page). The size is the page's, rounded up. Thin strokes keep their paper coordinates and the raster's minimum width.
 pub fn export_png(renderer: &mut Renderer, doc: &Document, page: PageId, px_per_inch: f64) -> Result<Exported, ExportError> {
     if doc.page(page).is_none() {
         return Err(ExportError::NoSuchPage(page));
@@ -222,9 +222,11 @@ pub fn export_png(renderer: &mut Renderer, doc: &Document, page: PageId, px_per_
         return Err(ExportError::TooLarge(format!("{} by {} pixels is past {MAX_VIEW_PIXELS} pixels", view.width, view.height)));
     }
     let before = renderer.limits();
+    let screen_snap = std::mem::replace(&mut renderer.snap_strokes, false);
     renderer.set_limits(export_limits());
     let rendered = renderer.render(doc, page, &view);
     renderer.set_limits(before);
+    renderer.snap_strokes = screen_snap;
     if let Some(bug) = rendered.skipped.iter().find(|s| s.kind == SkipKind::Recovered) {
         return Err(ExportError::Bug(bug.first.clone()));
     }

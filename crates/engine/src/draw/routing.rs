@@ -407,7 +407,7 @@ fn followers(doc: &Document, page: u32) -> Result<Vec<u32>, Problem> {
         if reader.number(&sheet, "ShapeRouteStyle") != 0.0 || Reroute::from_code(reader.number(&sheet, "ConFixedCode")) != Reroute::Freely {
             continue;
         }
-        if locks.of(doc, page, shape)?.is_some() {
+        if locks.of(reader.worked(), page, shape, || sheet.clone())?.is_some() {
             continue;
         }
         ids.push(*id);

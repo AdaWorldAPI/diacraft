@@ -191,3 +191,15 @@ linux_cpu_words() { # linux_cpu_words ARCH
     glibc="2.35"
     distros="Ubuntu 22.04 and Debian 12"
 }
+
+# Stage only the MIME registration and its icon resources into a package's share directory.
+stage_documents() {
+    local source=$root/packaging/linux/documents size type directory
+    install -Dm644 "$source/mime/packages/app.diacraft.xml" "$1/mime/packages/app.diacraft.xml"
+    for size in 48 128; do
+        directory=icons/hicolor/${size}x${size}/mimetypes
+        for type in diacraft vsdx vssx vstx odg; do
+            install -Dm644 "$source/$directory/app.diacraft-$type.png" "$1/$directory/app.diacraft-$type.png"
+        done
+    done
+}

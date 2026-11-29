@@ -35,21 +35,11 @@ pub struct DropInfo {
     pub note: Option<String>,
 }
 
-/// The highest `ID` on a page, nested shapes counted, and how many shapes it holds. Iterative, and no deeper than the model allows.
+/// The highest `ID` on a page, nested shapes counted, and how many shapes it holds, no deeper than the model allows. Asked of the index of the page's chunks that the session keeps
+/// ([`super::page_index`]), so that a drop reads the chunks an edit replaced and not the whole list.
 pub(crate) fn page_stats(doc: &Document, page: u32) -> Option<(u32, usize)> {
     let top = &doc.page(page)?.shapes;
-    let mut stack: Vec<(&ShapeList, usize)> = vec![(top, 1)];
-    let (mut highest, mut count) = (0_u32, 0_usize);
-    while let Some((list, depth)) = stack.pop() {
-        for shape in list.iter() {
-            highest = highest.max(shape.id);
-            count = count.saturating_add(1);
-            if depth < MAX_SHAPE_DEPTH && !shape.children.is_empty() {
-                stack.push((&shape.children, depth + 1));
-            }
-        }
-    }
-    Some((highest, count))
+    Some(super::page_index::ask(|index| index.stats(top)))
 }
 
 // How many shapes the walks of subtrees have visited, for the tests that hold a command to walking each shape of a page once.
@@ -143,7 +133,7 @@ pub fn drop_shape_following(
     if writes.factor.is_some() {
         // What reads the cells written is worked out again, and the pin is put where the new box has its middle at the drop point.
         drop_scale::settle(doc, page, id, Some((x, y)), &writes.names())?;
-        let at = require_shape(doc, page, id)?;
+        let at = super::require_shape_indexed(doc, page, id)?;
         let reader = Reader::new(doc);
         let sheet = SheetRef::Shape(at);
         (width, height) = (reader.number(&sheet, "Width"), reader.number(&sheet, "Height"));
@@ -621,7 +611,10 @@ fn delete_inner(doc: &mut Document, page: u32, mut paths: Vec<Vec<u32>>, gone: &
     if callouts {
         let extra = super::callouts::delete_extra(doc, page, &paths, gone)?;
         // A callout on a locked layer is not deleted with the shape it is tied to.
-        let going = extra.paths.iter().filter_map(|path| doc.shape(&ShapeRef { owner: Owner::Page(page), path: path.clone() }).map(|s| (s.id, &**s)));
+        let going = extra.paths.iter().filter_map(|path| {
+            let at = ShapeRef { owner: Owner::Page(page), path: path.clone() };
+            doc.shape(&at).map(|s| (s.id, at, &**s))
+        });
         super::layers::refuse_locked_followers(doc, page, going, "deleted")?;
         if !extra.paths.is_empty() {
             joined = gone.iter().copied().chain(extra.gone.iter().copied()).collect();

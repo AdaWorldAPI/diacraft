@@ -594,7 +594,7 @@ fn place(doc: &mut Document, placed: &Placement<'_>) -> Result<(DropInfo, u32), 
 
     // What reads a cell the instance now holds is worked out again: a formula inherited from the master that reads `PinX`, or the pin and size of
     // a line that read its ends.
-    let at = doc.find_shape(Owner::Page(page), id).ok_or_else(|| Problem::failed("the new shape went away"))?;
+    let at = crate::draw::page_index::find_shape(doc, page, id).ok_or_else(|| Problem::failed("the new shape went away"))?;
     let below_at = |below: &[u32], cell: &str| {
         let mut path = at.clone();
         path.path.extend(below.iter().copied());

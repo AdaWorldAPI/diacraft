@@ -18,6 +18,12 @@ use crate::limits::Limits;
 use crate::read::names::Ns;
 use crate::write::own::static_local;
 
+// Refuse one edit admission on the calling test's thread without exhausting the allocator.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static REFUSE_NEXT_EDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The deepest a moved unit inside a moved unit is followed: the container's depth cap with room to spare.
 const MOST_NESTING: usize = 256;
 
@@ -73,9 +79,17 @@ impl<'a> Splicer<'a> {
         self.push_at(start, end, what, false);
     }
 
+    fn reserve_edit(&mut self) -> bool {
+        #[cfg(test)]
+        if REFUSE_NEXT_EDIT.replace(false) {
+            return false;
+        }
+        self.edits.try_reserve(1).is_ok()
+    }
+
     fn push_at(&mut self, start: usize, end: usize, what: What, first: bool) {
         let seq = self.edits.len();
-        if self.edits.try_reserve(1).is_err() {
+        if !self.reserve_edit() {
             self.starved = true;
             return;
         }
@@ -159,6 +173,14 @@ impl<'a> Splicer<'a> {
         self.units.push(unit);
         self.push(unit.0, unit.1, What::MoveOut);
         self.push(to, to, What::MoveIn(id));
+    }
+
+    /// A clean, empty plan leaves the original bytes in place. An admission failure is reported even when no edit was retained.
+    pub(crate) fn apply_if_changed(self, work: &mut WriteWork, limits: &Limits) -> Result<Option<Vec<u8>>, WriteError> {
+        if self.edits.is_empty() && !self.starved {
+            return Ok(None);
+        }
+        self.apply(work, limits).map(Some)
     }
 
     /// The part with every edit made. Refuses edits that overlap or reach outside the source, and a part past the write cap, with nothing
@@ -342,6 +364,20 @@ mod tests {
         build(&mut s);
         let mut work = WriteWork::default();
         String::from_utf8(s.apply(&mut work, &Limits::default()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_partial_plan_is_never_returned_by_an_optional_splice() {
+        let limits = Limits::default();
+        let mut work = WriteWork::default();
+        assert!(Splicer::new(b"abc").apply_if_changed(&mut work, &limits).unwrap().is_none());
+
+        let mut splice = Splicer::new(b"abc");
+        splice.remove(0, 1);
+        REFUSE_NEXT_EDIT.set(true);
+        splice.remove(1, 2);
+        assert!(matches!(splice.apply_if_changed(&mut work, &limits), Err(WriteError::Limit { what: "memory for the edits to a part", max: 1 })));
+        assert_eq!(work.bytes_copied, 0);
     }
 
     #[test]

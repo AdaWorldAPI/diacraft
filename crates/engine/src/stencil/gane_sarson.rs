@@ -24,7 +24,7 @@ const LABEL: TextBox = TextBox { x: 0.08, y: 0.08, w: 0.84, h: 0.84 };
 pub(super) static MASTERS: [MasterSpec; 4] = [
     MasterSpec {
         id: "gane-sarson.interface",
-        name: "Interface",
+        name: super::names::master("gane-sarson.interface"),
         width: 1.6,
         height: 0.9,
         identity: (6, 1),
@@ -42,7 +42,7 @@ pub(super) static MASTERS: [MasterSpec; 4] = [
     },
     MasterSpec {
         id: "gane-sarson.process",
-        name: "Process",
+        name: super::names::master("gane-sarson.process"),
         width: 1.6,
         height: 1.0,
         identity: (6, 2),
@@ -70,7 +70,7 @@ pub(super) static MASTERS: [MasterSpec; 4] = [
     },
     MasterSpec {
         id: "gane-sarson.data-store",
-        name: "Data Store",
+        name: super::names::master("gane-sarson.data-store"),
         width: 1.8,
         height: 0.8,
         identity: (6, 3),
@@ -89,7 +89,7 @@ pub(super) static MASTERS: [MasterSpec; 4] = [
     },
     MasterSpec {
         id: "gane-sarson.data-flow",
-        name: "Data Flow",
+        name: super::names::master("gane-sarson.data-flow"),
         width: 1.5,
         height: 0.0,
         identity: (6, 4),

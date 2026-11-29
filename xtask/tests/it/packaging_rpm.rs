@@ -144,6 +144,7 @@ fn an_rpm_puts_the_programs_the_entry_the_icon_and_the_licences_where_fedora_loo
     let (dir, rpm) = built("0.2.0");
     let listing = query(&rpm, &["-l"]);
     let paths: Vec<&str> = listing.lines().collect();
+    crate::packaging::assert_document_files(&paths, "/usr/share");
     for path in [
         "/usr/bin/diacraft",
         "/usr/bin/diacraft-cli",
@@ -422,6 +423,7 @@ fn script_with_spec(dir: &TempDir, spec: &str) -> std::path::PathBuf {
     for file in [
         "packaging/common.sh",
         "packaging/linux/make-rpm.sh",
+        "packaging/linux/documents",
         "packaging/linux/app.diacraft.desktop",
         "assets/branding/diacraft-icon-256.png",
         "LICENSE-MIT",

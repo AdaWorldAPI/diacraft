@@ -902,8 +902,8 @@ pub fn refresh(doc: &mut Document, scope: Scope<'_>, env: &Env, strict: bool) ->
     refresh_within(doc, scope, env, strict, None)
 }
 
-/// [`refresh`] within `left` steps of the evaluator when given (at most [`MAX_STEPS`] of them), which it takes what the fields took off: a caller that refreshes the fields of many pages in
-/// one edit shares one budget among them.
+/// [`refresh`] within `left` steps of the evaluator when given (at most [`MAX_STEPS`] of them), which it takes what the fields took off, whether or not it finishes: a caller that refreshes
+/// the fields of many pages in one edit shares one budget among them.
 fn refresh_within(doc: &mut Document, scope: Scope<'_>, env: &Env, strict: bool, left: Option<&mut u64>) -> Result<Refreshed, Problem> {
     let max_walk = if strict { MAX_WALK } else { MAX_AUTO_WALK };
     let mut tally = Tally::new(if strict { MAX_FIELDS_PER_CALL } else { MAX_AUTO_FIELDS });
@@ -963,6 +963,8 @@ fn refresh_within(doc: &mut Document, scope: Scope<'_>, env: &Env, strict: bool,
     let mut changes: Vec<TextChanges> = Vec::new();
     let mut results: Vec<(SheetRef, CellAddr, CellEdit)> = Vec::new();
     let mut examined = 0usize;
+    // Whether the fields passed the budget the call shares: the call is refused, after what they took is charged.
+    let mut passed = false;
     let used = {
         let evaldoc = env.document(doc);
         let mut ctx = EvalCtx::new(env.options(), Budget::with_steps(left.as_deref().map_or(MAX_STEPS, |left| MAX_STEPS.min(*left))));
@@ -1028,9 +1030,7 @@ fn refresh_within(doc: &mut Document, scope: Scope<'_>, env: &Env, strict: bool,
                         return Err(Problem::failed("the fields take more work than one call does: name a shape or a page"));
                     }
                     // A budget the call shares with the pages it reached is spent: the call is refused as a routing that passes it is.
-                    if left.is_some() {
-                        return Err(Problem::failed("the page is too large to recalculate"));
-                    }
+                    passed = left.is_some();
                     break 'shapes;
                 }
             }
@@ -1043,6 +1043,9 @@ fn refresh_within(doc: &mut Document, scope: Scope<'_>, env: &Env, strict: bool,
     let mut left = left;
     if let Some(left) = left.as_deref_mut() {
         *left = left.saturating_sub(used);
+    }
+    if passed {
+        return Err(Problem::failed("the page is too large to recalculate"));
     }
     let mut updated = 0usize;
     for (page, at, texts) in &changes {
@@ -1065,10 +1068,7 @@ fn refresh_within(doc: &mut Document, scope: Scope<'_>, env: &Env, strict: bool,
     for (page, at, _) in &changes {
         match left.as_deref_mut() {
             // The commit that works out what reads the text, and the routing of the pages it reaches, take their steps off the budget the call shares.
-            Some(left) => {
-                let took = super::settle::settle_text_within(doc, *page, at, *left)?;
-                *left = left.saturating_sub(took);
-            }
+            Some(left) => super::settle::settle_text_within(doc, *page, at, left)?,
             None => super::settle::settle_text(doc, *page, at)?,
         }
     }

@@ -527,8 +527,11 @@ fn a_labeled_data_flow_is_saved_with_its_direction_and_text_and_an_unused_master
     run(&mut again, "file.open", json!({"path": dir.path("a.odg")}));
     let doc = again.document().unwrap();
     let flow = doc.pages.get(0).unwrap().shapes.get(0).unwrap();
-    let arrow = flow.sheet.cell("EndArrow").and_then(|c| c.value.as_ref().and_then(diacraft_doc::Value::number));
+    let at = doc.find_shape(diacraft_doc::Owner::Page(doc.pages.get(0).unwrap().id), flow.id).unwrap();
+    let found = diacraft_doc::Resolver::new(doc).resolve(&diacraft_doc::SheetRef::Shape(at), &diacraft_doc::CellAddr::direct("EndArrow")).unwrap();
+    let arrow = found.value.cell.and_then(|c| c.value.as_ref().and_then(diacraft_doc::Value::number));
     assert_eq!(arrow, Some(4.0), "the direction: an arrowhead at the end");
+    assert!(flow.sheet.cell("EndArrow").is_none(), "taken from the master");
     let words = diacraft_engine::draw::text_view(doc, doc.pages.get(0).unwrap().id, flow.id).map(|v| v.chars);
     assert_eq!(words.as_deref(), Some("Order data"), "the label");
     run(&mut s, "shape.delete", json!({"page":0,"ids":[made["id"]]}));

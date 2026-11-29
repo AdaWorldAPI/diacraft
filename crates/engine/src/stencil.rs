@@ -35,7 +35,7 @@
 //! whether a document already holds a master and copies one in with the styles, colours and faces it depends on, `instance` drops an opened
 //! master on a page, and `icon` looks at a master's icon. The built-in stencils above are the same kind of thing to a window: a name and a list
 //! of masters. **Which built-in stencils are open** is the session's, in `opened`: all by default, the ones a template names after `file.new {template}`,
-//! and `stencil.open {id}` opens one more by hand (`stencil.close` refuses a built-in stencil); `shape.drop` searches every built-in stencil whether or not it is open.
+//! `stencil.open {id}` opens one more by hand and `stencil.close {id}` closes one; `shape.drop` searches every built-in stencil whether or not it is open.
 //!
 //! **A catalogue of registered and shipped stencils**. `ALL_STENCILS` registers every stencil the project plans, the second batch's thirteen with no masters yet. A stencil is
 //! **shipped** when it has masters (`StencilSpec::shipped`): [`stencils`] gives the shipped ones in catalogue order and is the only list a command, a query or a window reads, so a stencil that is
@@ -83,6 +83,7 @@ mod keywords;
 pub(crate) mod kit;
 mod line_ends;
 pub(crate) mod look;
+mod names;
 mod network;
 mod opened;
 pub(crate) mod orgchart;
@@ -115,6 +116,7 @@ pub(crate) use instance::drop_group_master;
 pub use instance::{MAX_LISTED_MEMBERS, OpenedDrop, drop_opened, drop_opened_following};
 #[allow(unused_imports)]
 pub(crate) use look::{ConnectorLook, Flag, LineEnd, Route};
+pub use names::{MASTER_NAMES, STENCIL_NAMES};
 pub use opened::{
     AddError, IconError, IconState, MAX_LISTED_MASTERS, MAX_OPEN_ITEMS, MAX_OPEN_MEDIA_BYTES, MAX_OPEN_STENCILS, MAX_OPEN_XML_BYTES, MasterEntry,
     ModelCost, OpenedStencil, OpenedStencils,
@@ -134,11 +136,11 @@ pub const MASTER_SHAPE_ID: u32 = 5;
 /// The id and the name of the stencil.
 pub const STENCIL_ID: &str = "basic";
 /// The stencil's name, as the Shapes window shows it.
-pub const STENCIL_NAME: &str = "Basic Shapes";
+pub const STENCIL_NAME: &str = names::stencil("basic");
 /// The id of the flowchart stencil.
 pub const FLOWCHART_ID: &str = "flowchart";
 /// The flowchart stencil's name, as the Shapes window shows it.
-pub const FLOWCHART_NAME: &str = "Basic Flowchart";
+pub const FLOWCHART_NAME: &str = names::stencil("flowchart");
 
 /// An outline or connection coordinate, written as a formula: shares of width, height and their minimum, a fixed length in inches, and a corner radius that gives way when the box is small.
 ///
@@ -422,7 +424,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 1),
         more: &More::PLACEABLE,
         id: "rectangle",
-        name: "Rectangle",
+        name: names::master("rectangle"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
@@ -432,7 +434,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 2),
         more: &More::PLACEABLE,
         id: "square",
-        name: "Square",
+        name: names::master("square"),
         width: 1.0,
         height: 1.0,
         outline: Outline::Polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
@@ -442,7 +444,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 3),
         more: &More::PLACEABLE,
         id: "ellipse",
-        name: "Ellipse",
+        name: names::master("ellipse"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Ellipse,
@@ -452,7 +454,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 4),
         more: &More::PLACEABLE,
         id: "circle",
-        name: "Circle",
+        name: names::master("circle"),
         width: 1.0,
         height: 1.0,
         outline: Outline::Ellipse,
@@ -462,7 +464,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 5),
         more: &More::PLACEABLE,
         id: "triangle",
-        name: "Triangle",
+        name: names::master("triangle"),
         width: 1.0,
         height: 1.0,
         outline: Outline::Polygon(&[(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]),
@@ -472,7 +474,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 6),
         more: &More::PLACEABLE,
         id: "right_triangle",
-        name: "Right Triangle",
+        name: names::master("right_triangle"),
         width: 1.0,
         height: 1.0,
         outline: Outline::Polygon(&[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]),
@@ -482,7 +484,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 7),
         more: &More::PLACEABLE,
         id: "diamond",
-        name: "Diamond",
+        name: names::master("diamond"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Polygon(&[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
@@ -492,7 +494,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 8),
         more: &More::PLACEABLE,
         id: "pentagon",
-        name: "Pentagon",
+        name: names::master("pentagon"),
         width: 1.2,
         height: 1.14,
         outline: Outline::Polygon(&PENTAGON),
@@ -502,7 +504,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 9),
         more: &More::PLACEABLE,
         id: "hexagon",
-        name: "Hexagon",
+        name: names::master("hexagon"),
         width: 1.4,
         height: 1.2,
         outline: Outline::Polygon(&[(0.25, 0.0), (0.75, 0.0), (1.0, 0.5), (0.75, 1.0), (0.25, 1.0), (0.0, 0.5)]),
@@ -512,7 +514,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 10),
         more: &More::PLACEABLE,
         id: "octagon",
-        name: "Octagon",
+        name: names::master("octagon"),
         width: 1.2,
         height: 1.2,
         outline: Outline::Polygon(&[
@@ -531,7 +533,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 11),
         more: &More::PLACEABLE,
         id: "parallelogram",
-        name: "Parallelogram",
+        name: names::master("parallelogram"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Polygon(&[(0.25, 0.0), (1.0, 0.0), (0.75, 1.0), (0.0, 1.0)]),
@@ -541,7 +543,7 @@ static MASTERS: [MasterSpec; 12] = [
         identity: (1, 12),
         more: &More::PLACEABLE,
         id: "trapezoid",
-        name: "Trapezoid",
+        name: names::master("trapezoid"),
         width: 1.5,
         height: 1.0,
         outline: Outline::Polygon(&[(0.0, 0.0), (1.0, 0.0), (0.8, 1.0), (0.2, 1.0)]),
@@ -563,30 +565,42 @@ const SOFTWARE: &str = "Software and Database";
 static ALL_STENCILS: [StencilSpec; 20] = [
     StencilSpec { id: STENCIL_ID, name: STENCIL_NAME, category: "General", masters: &MASTERS, default_open: true },
     StencilSpec { id: FLOWCHART_ID, name: FLOWCHART_NAME, category: "Flowchart", masters: &flowchart::FLOWCHART, default_open: true },
-    StencilSpec { id: "decorative", name: "Decorative Shapes", category: "General", masters: &decorative::MASTERS, default_open: true },
-    StencilSpec { id: ARROWS_ID, name: "Arrow Shapes", category: "General", masters: &arrows::MASTERS, default_open: true },
-    StencilSpec { id: "gane-sarson", name: "Gane-Sarson", category: SOFTWARE, masters: &gane_sarson::MASTERS, default_open: true },
-    StencilSpec { id: xfunc::ID, name: "Cross-Functional Flowchart Shapes", category: "Flowchart", masters: &xfunc::MASTERS, default_open: true },
+    StencilSpec { id: "decorative", name: names::stencil("decorative"), category: "General", masters: &decorative::MASTERS, default_open: true },
+    StencilSpec { id: ARROWS_ID, name: names::stencil("arrows"), category: "General", masters: &arrows::MASTERS, default_open: true },
+    StencilSpec { id: "gane-sarson", name: names::stencil("gane-sarson"), category: SOFTWARE, masters: &gane_sarson::MASTERS, default_open: true },
+    StencilSpec { id: xfunc::ID, name: names::stencil("cross-functional"), category: "Flowchart", masters: &xfunc::MASTERS, default_open: true },
     StencilSpec { id: orgchart::ID, name: orgchart::NAME, category: "Business", masters: &orgchart::MASTERS, default_open: true },
-    StencilSpec { id: "uml-class", name: "UML Class", category: SOFTWARE, masters: &uml_class::MASTERS, default_open: false },
-    StencilSpec { id: "uml-usecase", name: "UML Use Case", category: SOFTWARE, masters: &uml_usecase::MASTERS, default_open: false },
-    StencilSpec { id: "uml-sequence", name: "UML Sequence", category: SOFTWARE, masters: &uml_sequence::MASTERS, default_open: false },
-    StencilSpec { id: "uml-activity", name: "UML Activity", category: SOFTWARE, masters: &uml_activity::MASTERS, default_open: false },
-    StencilSpec { id: "uml-state", name: "UML State Machine", category: SOFTWARE, masters: &uml_state::MASTERS, default_open: false },
+    StencilSpec { id: "uml-class", name: names::stencil("uml-class"), category: SOFTWARE, masters: &uml_class::MASTERS, default_open: false },
+    StencilSpec { id: "uml-usecase", name: names::stencil("uml-usecase"), category: SOFTWARE, masters: &uml_usecase::MASTERS, default_open: false },
+    StencilSpec {
+        id: "uml-sequence",
+        name: names::stencil("uml-sequence"),
+        category: SOFTWARE,
+        masters: &uml_sequence::MASTERS,
+        default_open: false,
+    },
+    StencilSpec {
+        id: "uml-activity",
+        name: names::stencil("uml-activity"),
+        category: SOFTWARE,
+        masters: &uml_activity::MASTERS,
+        default_open: false,
+    },
+    StencilSpec { id: "uml-state", name: names::stencil("uml-state"), category: SOFTWARE, masters: &uml_state::MASTERS, default_open: false },
     StencilSpec {
         id: "uml-component",
-        name: "UML Component and Deployment",
+        name: names::stencil("uml-component"),
         category: SOFTWARE,
         masters: &uml_component::MASTERS,
         default_open: false,
     },
-    StencilSpec { id: "bpmn", name: "BPMN Shapes", category: "Flowchart", masters: &bpmn::MASTERS, default_open: false },
-    StencilSpec { id: "c4", name: "C4 Model", category: SOFTWARE, masters: &c4::MASTERS, default_open: false },
-    StencilSpec { id: "network", name: "Network Devices", category: "Network", masters: &network::MASTERS, default_open: false },
-    StencilSpec { id: "computers", name: "Computers and Devices", category: "Network", masters: &computers::MASTERS, default_open: false },
-    StencilSpec { id: "cloud", name: "Cloud Services", category: "Network", masters: &cloud::MASTERS, default_open: false },
-    StencilSpec { id: "crows-foot", name: "Crow's Foot Database Notation", category: SOFTWARE, masters: &crows_foot::MASTERS, default_open: false },
-    StencilSpec { id: "chen", name: "Chen's Database Notation", category: SOFTWARE, masters: &chen::MASTERS, default_open: false },
+    StencilSpec { id: "bpmn", name: names::stencil("bpmn"), category: "Flowchart", masters: &bpmn::MASTERS, default_open: false },
+    StencilSpec { id: "c4", name: names::stencil("c4"), category: SOFTWARE, masters: &c4::MASTERS, default_open: false },
+    StencilSpec { id: "network", name: names::stencil("network"), category: "Network", masters: &network::MASTERS, default_open: false },
+    StencilSpec { id: "computers", name: names::stencil("computers"), category: "Network", masters: &computers::MASTERS, default_open: false },
+    StencilSpec { id: "cloud", name: names::stencil("cloud"), category: "Network", masters: &cloud::MASTERS, default_open: false },
+    StencilSpec { id: "crows-foot", name: names::stencil("crows-foot"), category: SOFTWARE, masters: &crows_foot::MASTERS, default_open: false },
+    StencilSpec { id: "chen", name: names::stencil("chen"), category: SOFTWARE, masters: &chen::MASTERS, default_open: false },
 ];
 
 /// The stencils among `all` that are shipped, in the order given.

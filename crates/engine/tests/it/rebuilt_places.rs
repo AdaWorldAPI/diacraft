@@ -590,7 +590,7 @@ fn trips() -> Vec<Trip> {
             "c:PinY",
             "c:Width",
             "?AfterCells",
-            "Geometry0[r1,r2]",
+            "Geometry0[?G0,r1,?G1,r2,?G2]",
             "Scratch[?Lead,r0,?Hint,r1,?Trail]",
             "#between the sections",
             "Hyperlink[?H0,rRow_1,?H1]",

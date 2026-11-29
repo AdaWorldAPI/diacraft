@@ -295,7 +295,7 @@ pub(crate) fn recalculate(doc: &mut Document, page: u32, cells: Vec<(SheetRef, C
 /// After a drop beyond the range wrote `names` on the top-level shape `id`: works out again what reads them, and, for a two-dimensional shape, puts the pin where the new box has
 /// its middle at `centre` (the local pin is the master's formula, which follows the size by whatever it is: the drop never writes it).
 pub(crate) fn settle(doc: &mut Document, page: u32, id: u32, centre: Option<(f64, f64)>, names: &[&'static str]) -> Result<(), Problem> {
-    let at = doc.find_shape(Owner::Page(page), id).ok_or_else(|| Problem::failed("the new shape went away"))?;
+    let at = super::page_index::find_shape(doc, page, id).ok_or_else(|| Problem::failed("the new shape went away"))?;
     recalculate(doc, page, names.iter().map(|name| (SheetRef::Shape(at.clone()), CellAddr::direct(name))).collect())?;
     match centre {
         Some(centre) => recentre(doc, page, &at, centre),

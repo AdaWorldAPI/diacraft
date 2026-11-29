@@ -250,6 +250,10 @@ struct Difference {
 /// Pairs the shapes of two lists. The same place in two lists of one length, unless a shape that is not the very one has another `ID` there (the order was
 /// changed): then by `ID`. `None` when an `ID` is in a list twice, which a hostile file can do and which pairs nothing for certain.
 fn compare(old: &ShapeList, new: &ShapeList) -> Option<Difference> {
+    // A list that only grew at its end (a drop puts the new shape after the others) holds every shape it held at its place: none changed, and no table of `ID`s is made.
+    if super::page_index::grew_at_end(old, new) {
+        return Some(Difference { changed: Vec::new(), added_or_taken: true });
+    }
     if old.len() == new.len() {
         let mut changed = Vec::new();
         let mut at = 0_usize;
@@ -753,7 +757,7 @@ fn refit_within(before: &Document, doc: &mut Document, mut steps: u64) -> Result
             // What reads the cells the refits wrote is worked out in the budget the edit has left; a commit it does not cover leaves the page's groups as they
             // were, whole.
             let mut remaining = steps;
-            match settle_kept_within(doc, new.id, &Changes { cells, ..Changes::default() }, remaining) {
+            match settle_kept_within(doc, new.id, &Changes { cells, ..Changes::default() }, &mut remaining) {
                 Err(problem) => {
                     *doc = post_edit;
                     steps = 0;
@@ -762,18 +766,17 @@ fn refit_within(before: &Document, doc: &mut Document, mut steps: u64) -> Result
                         report.say(|| Left::group(new.id, group, why.clone()));
                     }
                 }
-                Ok(used) => {
-                    note_commit(connects, used);
-                    remaining = remaining.saturating_sub(used);
+                Ok(()) => {
+                    note_commit(connects, steps.saturating_sub(remaining));
                     report.written = report.written.saturating_add(done.len());
                     // The connectors glued to the groups whose frame moved are routed again, **in what the commit left of the budget** (the routing takes its
                     // recalculations' steps off it) and in what is left of the edit's tries ([`MAX_REROUTED`] in all, whatever the pages). It is done on a copy: a
                     // routing that cannot be finished leaves the refits as they are (the frames are right and the ends follow them), and says every connector it
                     // did not route.
                     let mut routed = Document::clone(doc);
-                    let routing = Routing { steps: &mut remaining, limit: allowance.rerouted, strict: true };
+                    let routing = Routing { steps: &mut remaining, limit: allowance.rerouted, strict: true, anchors: None };
                     match route_after_within(&mut routed, &post_edit, new.id, &done, &[], &[], routing) {
-                        Ok(Rerouted { left: not_routed, attempted }) => {
+                        Ok(Rerouted { left: not_routed, attempted, .. }) => {
                             *doc = routed;
                             allowance.rerouted = allowance.rerouted.saturating_sub(attempted);
                             for id in not_routed {

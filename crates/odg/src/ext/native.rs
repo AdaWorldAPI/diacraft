@@ -17,9 +17,13 @@
 
 use std::sync::Arc;
 
-use diacraft_doc::{Cell, CellName, Cells, FormulaSlot, Section, SectionKey, Shape, ShapeType, Sheet, Text, TextPart};
+use diacraft_doc::{
+    Cell, CellAddr, CellName, Cells, Document, FormulaSlot, Links, Resolver, Section, SectionKey, Shape, ShapeRef, ShapeType, Sheet, SheetRef, Text,
+    TextPart, Value,
+};
 use diacraft_sheetxml::sheet_delta;
 
+use super::fingerprint::{Key, cell_fp};
 use super::names::Gone;
 use super::payload::Tier2;
 
@@ -259,6 +263,49 @@ fn put_display(p: &mut Sheet, display: &Display) {
     }
 }
 
+/// Whether the markup can say all that a section holds: no attribute and no element that no field reads, on it or on a row of it. The reader makes a
+/// section again from the markup, which holds none, so a section that holds any is not reproduced and rides whole in tier 2.
+fn markup_says_all(section: &Section) -> bool {
+    section.raw.is_empty() && section.passthrough.is_empty() && section.rows.iter().all(|row| row.raw.is_empty() && row.passthrough.is_empty())
+}
+
+/// Whether the turn or flip `cell` of `shape` is the constant 0 and has to come back as a cell, where the reader makes none of a frame that is not
+/// turned or flipped: a guide holds its `Angle` as a cell, and the unknown elements of a VSDX file count the cells before them; an instance holds a 0 over its master,
+/// whose turn or flip it would take without the cell.
+pub(crate) fn zero_rides(shape: &Shape, cell: &Cell) -> bool {
+    (shape.kind == ShapeType::Guide || shape.master.is_some() || shape.master_shape.is_some()) && constant_near(Some(cell), 0.0)
+}
+
+/// Puts into the rebuilt sheet the outline the reader makes of the one written: the model's sections where it reads them back, and a section that is not the model's
+/// where it does not. A picture frame has none: nothing is rebuilt.
+fn put_outline(p: &mut Sheet, m: &Sheet, n: &Native<'_>) {
+    let geometry_key = |ix: u32| SectionKey::new("Geometry", Some(ix));
+    if n.picture {
+    } else if n.geometry {
+        for s in m.sections.iter().filter(|s| s.name.as_str() == "Geometry") {
+            if !markup_says_all(s) {
+                p.sections.push(Arc::new(unlike_section(&SectionKey::new("Geometry", s.ix))));
+                continue;
+            }
+            // A segment's outline reads back as rows through its points and no flag of the section's own: one that holds a flag
+            // (`NoFill` 1, as `connector.add` writes) is not what the reader gives, and is carried.
+            if matches!(n.frame, Frame::OneD) && !s.cells.is_empty() {
+                let mut rows = Section::clone(s);
+                rows.cells = diacraft_doc::Cells::new();
+                p.sections.push(Arc::new(rows));
+            } else {
+                p.sections.push(Arc::clone(s));
+            }
+        }
+    } else {
+        // The reader rebuilds a section for each subpath of the outline that was written in place of the rows (a placeholder rectangle is one), and none is the model's.
+        for ix in 0..n.outline_sections.max(1) {
+            let Ok(ix) = u32::try_from(ix) else { break };
+            p.sections.push(Arc::new(unlike_section(&geometry_key(ix))));
+        }
+    }
+}
+
 /// The sheet the reader rebuilds from what was written natively. See the module documentation.
 pub(crate) fn rebuilt(shape: &Shape, n: &Native<'_>) -> Sheet {
     let m: &Sheet = &shape.sheet;
@@ -298,9 +345,10 @@ pub(crate) fn rebuilt(shape: &Shape, n: &Native<'_>) -> Sheet {
                     continue;
                 }
                 // Nothing written: a cell that is the constant 0 is the default the reader gives. Any other cell is not in the rebuild, so it is the model's alone and
-                // is carried (the reader would have none).
+                // is carried (the reader would have none), and so is a 0 that has to come back as a cell (`zero_rides`).
                 if let Some(c) = m.cells.get(name)
                     && constant_near(Some(c), 0.0)
+                    && !zero_rides(shape, c)
                 {
                     p.cells.insert(CellName::new(name), c.clone());
                 }
@@ -362,28 +410,7 @@ pub(crate) fn rebuilt(shape: &Shape, n: &Native<'_>) -> Sheet {
         let reads = Cell::constant(diacraft_doc::Value::from_text(&row.to_string()));
         p.cells.insert(CellName::new("LayerMember"), reads);
     }
-    // The outline: the same sections, or a section that is not the one written. A picture frame has none: nothing is rebuilt.
-    let geometry_key = |ix: u32| SectionKey::new("Geometry", Some(ix));
-    if n.picture {
-    } else if n.geometry {
-        for s in m.sections.iter().filter(|s| s.name.as_str() == "Geometry") {
-            // A segment's outline reads back as rows through its points and no flag of the section's own: one that holds a flag
-            // (`NoFill` 1, as `connector.add` writes) is not what the reader gives, and is carried.
-            if matches!(n.frame, Frame::OneD) && !s.cells.is_empty() {
-                let mut rows = Section::clone(s);
-                rows.cells = diacraft_doc::Cells::new();
-                p.sections.push(Arc::new(rows));
-            } else {
-                p.sections.push(Arc::clone(s));
-            }
-        }
-    } else {
-        // The reader rebuilds a section for each subpath of the outline that was written in place of the rows (a placeholder rectangle is one), and none is the model's.
-        for ix in 0..n.outline_sections.max(1) {
-            let Ok(ix) = u32::try_from(ix) else { break };
-            p.sections.push(Arc::new(unlike_section(&geometry_key(ix))));
-        }
-    }
+    put_outline(&mut p, m, n);
     // A text the file says whole: its rows are what the reader gives back (modulo the `IX`es it numbers anew). A size of 0 is written as the least the file takes, which the
     // reader gives back: the `Character` rows ride in tier 2, with the 0.
     if n.text_native {
@@ -399,7 +426,7 @@ pub(crate) fn rebuilt(shape: &Shape, n: &Native<'_>) -> Sheet {
     // gone, whatever its frame (a segment with none came back with four, and the check after the save named them).
     let connection_key = SectionKey::new("Connection", None);
     match m.sections.iter().find(|s| s.name.as_str() == "Connection") {
-        Some(s) if n.connection => p.sections.push(Arc::clone(s)),
+        Some(s) if n.connection && markup_says_all(s) => p.sections.push(Arc::clone(s)),
         _ => p.sections.push(Arc::new(unlike_section(&connection_key))),
     }
     // The `User` section the reader rebuilds: a connector's `DiaCraftRoute` row (the model's own, which marks a route the router may route again), then the title and the description
@@ -527,6 +554,84 @@ pub(crate) fn tier2(shape: &Shape, n: &Native<'_>, referenced: bool) -> Tier2 {
     };
     super::tier3::stamp_new(&mut t, n.text, n.format, n.name, n.outline, n.picture_bytes, cells);
     t
+}
+
+/// **What DiaCraft's data says of the style cells the engine holds as inherited**. The engine's copy of a new connector holds each cell of the line's look that its master
+/// or the root style gives it as an inherited cell (`F="Inh"`) with the value it shows, so that the writer writes the attribute that draws the line ([`tier2`] takes it as reproduced). The model's
+/// shape holds none of them: one that shows what the shape reads with no cell of its own is said to be **gone**, so that the file read again inherits it, and one that shows another value (the
+/// cached value of a master's formula that reads the shape's data) is carried whole. Each is stamped with the fingerprint of what the markup gives, so that a value another program changes stands.
+/// One that is carried and not judged (a display form) stays as it is. `shape` is at `at` in `doc`. Returns the steps it took.
+pub(crate) fn restore_inherited(t: &mut Tier2, doc: &Document, at: &ShapeRef, shape: &Shape) -> usize {
+    let held: Vec<(&CellName, &Cell)> = shape
+        .sheet
+        .cells
+        .iter()
+        .filter(|(name, cell)| cell.formula == FormulaSlot::Inherit && super::fingerprint::is_fingerprinted_cell(name.as_str()))
+        .collect();
+    let steps = shape.sheet.cells.len().saturating_add(held.len());
+    if held.is_empty() {
+        return steps;
+    }
+    let res = Resolver::new(doc);
+    let master = res.master_step(at).ok().flatten().and_then(|step| res.shape(&step.shape));
+    let links = shape.sheet.links;
+    for (name, cell) in held {
+        let Some(shown) = &cell.value else { continue };
+        let key = Key::Cell(name.as_str().to_owned()).attr();
+        if !t.cells.contains_key(name) {
+            // Written natively: the reader gives the constant back.
+            t.fps.insert(key, cell_fp(name.as_str(), Some(&Cell::constant(shown.clone()))).text());
+        } else if !t.fps.contains_key(&key) {
+            continue;
+        }
+        if master.is_some_and(|master| shows_the_inherited(&res, doc, (master, links), name.as_str(), shown)) {
+            t.cells.remove(name);
+            t.gone.push(Gone::Cell(name.as_str().to_owned()));
+        } else {
+            t.cells.insert(name.clone(), cell.clone());
+        }
+    }
+    t.gone.sort_by_cached_key(Gone::token);
+    t.gone.dedup();
+    if !t.holds_nothing_but_id() {
+        t.id = Some(shape.id);
+    }
+    steps
+}
+
+/// Whether `shown` is what a shape reads for the style cell `name` with no cell of its own: its master shape's cell, or else the cell of the style its own link of the cell's family names (`links`;
+/// the root style where it names none), or else the cell's default (a line end's size is 2, medium; every other is 0). A value the theme gives (`Themed`) is what the engine shows from the theme.
+/// A colour held as an index of the palette is the colour of the index.
+fn shows_the_inherited(res: &Resolver<'_>, doc: &Document, (master, links): (&Shape, Links), name: &str, shown: &Value) -> bool {
+    let held = match master.sheet.cells.get(name) {
+        Some(cell) => match &cell.value {
+            Some(value) => Some(value),
+            None => return false,
+        },
+        None => {
+            let link = if name.starts_with("Fill") { links.fill } else { links.line };
+            let found = res.resolve(&SheetRef::Style(link.unwrap_or(0)), &CellAddr::direct(name));
+            let held = found.and_then(|found| found.value.cell).and_then(|cell| cell.value.as_ref());
+            if held.is_some_and(Value::is_themed) {
+                return true;
+            }
+            held
+        }
+    };
+    let Some(held) = held else {
+        let default = if matches!(name, "BeginArrowSize" | "EndArrowSize") { 2.0 } else { 0.0 };
+        return shown.number().is_some_and(|n| crate::write::lengths::same(n, default));
+    };
+    match (held.number(), shown.number()) {
+        (Some(a), Some(b)) => crate::write::lengths::same(a, b),
+        (Some(index), None) => {
+            // As the readers of the drawing take an index: one that is no entry of the palette is entry 0.
+            let index = if (0.0..1.0e9).contains(&index) { index.round() as i64 } else { 0 };
+            let colour = doc.color(index).or_else(|| doc.color(0));
+            colour.is_some_and(|c| shown.text().eq_ignore_ascii_case(&format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)))
+        }
+        _ => held.text().eq_ignore_ascii_case(shown.text()),
+    }
 }
 
 /// The end cells `t` carries for a line or a connector, **with their values as the page has the ends** (`page`: the begin's place and the end's, in inches, y up), or `None` when no carried

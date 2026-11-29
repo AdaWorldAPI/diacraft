@@ -1,8 +1,8 @@
 //! Makes the file arguments of a completion script complete by their types: a drawing where a drawing is read, a picture where a picture is written, and always the
 //! folders, so that a path can be walked. clap_complete knows a file argument only as "a file", and offers every file.
 //!
-//! The types are [`crate::cli::FILE_TYPES`]. **Bash** gets code added after the script, which looks at the line first and hands what it does not know to the script's own function:
-//! nothing of clap's text is changed, so a new clap cannot break it. **Fish** gets the same, and the one line that forces every file for an option is made to ask for the types.
+//! The types are [`crate::cli::FILE_TYPES`]. **Bash** registers the typed-file wrapper for the public executable and delegates other words to clap's generated function.
+//! **Fish** gets a file helper too, and the one line that forces every file for an option is made to ask for the types.
 //! **Zsh** has the type in the action of the argument (`_files -g PATTERN`), which is a change to that line of clap's. **PowerShell** gets the values of the options that take a few (and
 //! the command ids of `run --cmd`), which clap_complete leaves out of its script, from a block put before the script's own `switch`; its files are completed as the shell does, as are
 //! Elvish's, which gets nothing: a script that Elvish would have to read here cannot be tried on this project's machines.
@@ -54,7 +54,7 @@ fn file_args(program: Program, command: &Command) -> Vec<(FileArg, Vec<String>)>
 pub fn files(shell: Shell, program: Program, command: &Command, script: String) -> String {
     let args = file_args(program, command);
     match shell {
-        Shell::Bash => bash(script, program, &args),
+        Shell::Bash => bash(script, program, command.get_name(), &args),
         Shell::Zsh => zsh(script, program, &args),
         Shell::Fish => fish(script, program, command, &args),
         Shell::PowerShell => powershell(script, program, command),
@@ -85,7 +85,7 @@ fn glob(extensions: &[&str], open: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------------------------------ bash
 
-fn bash(mut script: String, program: Program, args: &[(FileArg, Vec<String>)]) -> String {
+fn bash(generated: String, program: Program, stem: &str, args: &[(FileArg, Vec<String>)]) -> String {
     let name = name(program);
     let mut cases = String::new();
     let mut commands: Vec<&str> = args.iter().map(|(arg, _)| arg.command).collect();
@@ -125,9 +125,9 @@ fn bash(mut script: String, program: Program, args: &[(FileArg, Vec<String>)]) -
             "    local cmd=\"\" i word\n    for ((i = 1; i < COMP_CWORD; i++)); do\n        word=${{COMP_WORDS[i]}}\n        case $word in\n            --color) i=$((i + 1)) ;;\n            -*) ;;\n            *) cmd=$word; break ;;\n        esac\n    done\n    case \"$cmd\" in\n{cases}    esac\n"
         )
     };
-    script.push_str(&format!(
+    let mut script = format!(
         r#"
-# File arguments by their types, which the function above leaves to bash: a drawing where one is read, a picture where one is written, and always the folders.
+# File arguments by their types: a drawing where one is read, a picture where one is written, and always the folders.
 _{name}_by_type() {{
     local cur=$1 pattern=$2 oldifs=$IFS had_extglob=0
     shopt -q extglob && had_extglob=1 || shopt -s extglob
@@ -142,16 +142,22 @@ _{name}_by_type() {{
 
 _{name}_typed() {{
     local cur=${{COMP_WORDS[COMP_CWORD]}} prev=${{COMP_WORDS[COMP_CWORD - 1]}}
-{dispatch}    _{name} "$@"
+{dispatch}    _{stem} "$@"
 }}
 
-if [[ "${{BASH_VERSINFO[0]}}" -eq 4 && "${{BASH_VERSINFO[1]}}" -ge 4 || "${{BASH_VERSINFO[0]}}" -gt 4 ]]; then
-    complete -F _{name}_typed -o nosort -o bashdefault -o default {name}
-else
-    complete -F _{name}_typed -o bashdefault -o default {name}
-fi
 "#
-    ));
+    );
+    // Rebind only the generator's registrations, retaining the options it chooses for the running Bash.
+    let registration = format!("complete -F _{stem} ");
+    let target = format!(" {stem}");
+    for line in generated.lines() {
+        if let Some(options) = line.trim_start().strip_prefix(&registration).and_then(|rest| rest.strip_suffix(&target)) {
+            script.push_str(&format!("    complete -F _{name}_typed {options} {name}"));
+        } else {
+            script.push_str(line);
+        }
+        script.push('\n');
+    }
     script
 }
 

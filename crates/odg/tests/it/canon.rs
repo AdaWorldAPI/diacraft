@@ -267,8 +267,11 @@ fn text_s_against_spaces_passes_in_a_paragraph() {
     // A literal space and `text:s` add up, and counts add up.
     same(&text_of("a <text:s/>b"), &text_of("a<text:s text:c=\"2\"/>b"));
     same(&text_of("a<text:s/><text:s/>b"), &text_of("a<text:s text:c=\"2\"/>b"));
-    // The edges of a paragraph: leading and trailing white space is dropped, an explicit space is not.
-    same(&text_of("  a  "), &text_of("a"));
+    // The edges of a paragraph: leading white space is dropped, and white space that lays the file out at its end; a run of spaces at its end is a space of its text
+    // And an explicit space is never dropped.
+    same(&text_of("  a\n  "), &text_of("a"));
+    same(&text_of("  a  "), &text_of("a<text:s/>"));
+    assert!(!diff(&text_of("a "), &text_of("a")).same(), "a space that ends a paragraph stays");
     assert!(!diff(&text_of("<text:s/>a"), &text_of("a")).same(), "an explicit space at the start stays");
     assert!(!diff(&text_of("a<text:s/>"), &text_of("a")).same(), "an explicit space at the end stays");
     // Spaces in a span, as in the paragraph.
@@ -307,7 +310,8 @@ fn spaces_collapse_only_in_paragraph_content() {
 fn spaces_collapse_in_paragraph_content() {
     same(&text_of("a  b"), &text_of("a b"));
     same(&text_of("a\n   b"), &text_of("a b"));
-    same(&text_of("  a b  "), &text_of("a b"));
+    same(&text_of("  a b\n  "), &text_of("a b"));
+    same(&text_of("  a b  "), &text_of("a b<text:s/>"));
     // Not across a `text:s`, which is its own count.
     assert!(!diff(&text_of("a  <text:s/>b"), &text_of("a b")).same());
 }

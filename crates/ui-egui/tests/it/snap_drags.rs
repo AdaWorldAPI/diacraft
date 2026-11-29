@@ -222,19 +222,19 @@ fn a_shift_resize_keeps_its_proportions_by_the_engine_and_is_the_preview() {
     assert!(w.state().last_snap().is_some(), "it was sent with snap");
 }
 
-/// The snap a drag is sent with carries the view's zoom: at 63% the grid's lines are half an inch apart (a quarter inch at 100%) and its pull of 5 pixels is a wider reach in
-/// inches, and the release lands where the preview, worked out at 63%, showed.
+/// The snap a drag is sent with carries the view's zoom: at 50% the grid's lines are half an inch apart (a fifth of an inch at 100% on a 100% display) and its pull of 5 pixels is a
+/// wider reach in inches, and the release lands where the preview, worked out at 50%, showed.
 #[test]
 fn a_drag_at_another_zoom_lands_where_its_preview_showed() {
     let mut w = edit_window([1280.0, 900.0]);
-    // Its box from y = 3.56 to 4.56: 0.06 above a line of the half-inch grid, which is 3.6 pixels at 63% and so within the grid's 5, and 5.8 pixels at 100%, which is not.
+    // Its box from y = 3.56 to 4.56: 0.06 above a line of the half-inch grid at 50%, which is 2.9 pixels there and so within the grid's 5.
     let rectangle = rectangle_at(&mut w, 7.0, 4.06);
-    run_command(&mut w, "view.zoom", json!({"percent": 63}));
+    run_command(&mut w, "view.zoom", json!({"percent": 50}));
     let before = bounds(&w, rectangle);
     let (from, to) = (at(&w, 7.0, 4.22), at(&w, 6.0, 4.22));
     press_and_drag(&mut w, from, to);
     let delta = w.state().drag_preview().unwrap().delta.unwrap();
-    assert!(near(delta.1, -0.06, 1e-4), "pulled to the half-inch grid at 63%: {delta:?}");
+    assert!(near(delta.1, -0.06, 1e-4), "pulled to the half-inch grid at 50%: {delta:?}");
     release(&mut w, to);
     let after = bounds(&w, rectangle);
     assert!(near(after.0 - before.0, delta.0, 1e-9) && near(after.1 - before.1, delta.1, 1e-9), "{delta:?} {before:?} {after:?}");
@@ -251,7 +251,7 @@ fn a_connectors_free_end_snaps_where_its_preview_showed_and_alt_leaves_it() {
     let (from, to) = (at(&w, 3.0, 4.0), at(&w, 6.04, 2.21));
     press_and_drag(&mut w, from, to);
     let end = w.state().drag_preview().unwrap().end.expect("the free end's landing is shown");
-    assert!(near(end.0, 6.0, 1e-6) && near(end.1, 2.25, 1e-6), "the end is pulled to the grid: {end:?}");
+    assert!(near(end.0, 6.0, 1e-6) && near(end.1, 2.2, 1e-6), "the end is pulled to the grid (a fifth of an inch apart at 100%): {end:?}");
     release(&mut w, to);
     let connector = *shape_ids(&w).last().unwrap();
     let landed = end_of(&w, connector, true);
@@ -270,13 +270,13 @@ fn a_connectors_free_end_snaps_where_its_preview_showed_and_alt_leaves_it() {
     // The first connector's end dragged elsewhere (`connector.reconnect`): snapped as the preview showed.
     run_command(&mut w, "tool.pointer", json!({}));
     run_command(&mut w, "edit.select", json!({"ids": [connector]}));
-    let (from, to) = (at(&w, 6.0, 2.25), at(&w, 8.04, 2.71));
+    let (from, to) = (at(&w, 6.0, 2.2), at(&w, 8.04, 2.79));
     press_and_drag(&mut w, from, to);
     let end = w.state().drag_preview().unwrap().end.unwrap();
-    assert!(near(end.0, 8.0, 1e-6) && near(end.1, 2.75, 1e-6), "{end:?}");
+    assert!(near(end.0, 8.0, 1e-6) && near(end.1, 2.8, 1e-6), "{end:?}");
     release(&mut w, to);
     let landed = end_of(&w, connector, true);
-    assert!(near(landed.0, 8.0, 1e-3) && near(landed.1, 2.75, 1e-3), "connector.reconnect snapped it as the preview did: {landed:?}");
+    assert!(near(landed.0, 8.0, 1e-3) && near(landed.1, 2.8, 1e-3), "connector.reconnect snapped it as the preview did: {landed:?}");
 }
 
 /// A Ctrl copy-drag lines up with its originals: they stay where they are and are targets of the copy's snap, so a copy let go just past the
@@ -389,20 +389,21 @@ fn a_tile_held_still_over_the_page_asks_the_snap_nothing() {
 #[test]
 fn a_zoom_in_the_middle_of_a_drag_lands_it_again() {
     let mut w = edit_window([1280.0, 900.0]);
-    // Its box from y = 3.56 to 4.56: 0.06 (5.8 pixels at 100%) off a line, which the grid's 5 pixels do not reach, and 3.6 pixels at 63%, which they do.
+    // Its box from y = 3.56 to 4.56: at 100% (lines a fifth of an inch apart) 0.04 below the line at 3.6, 3.84 pixels, and at 50% (half an inch apart) 0.06 above the line at 3.5,
+    // 2.9 pixels: each within the grid's 5, the one up and the other down.
     let rectangle = rectangle_at(&mut w, 7.0, 4.06);
     let before = bounds(&w, rectangle);
     let (from, to) = (at(&w, 7.0, 4.06), at(&w, 6.0, 4.06));
     press_and_drag(&mut w, from, to);
     let at_100 = w.state().drag_preview().unwrap().delta.unwrap();
-    // 63% about the pointer: the grid goes from a quarter inch to half an inch, and its pull of 5 pixels is a wider reach in inches.
-    w.state_mut().execute("view.zoom", &json!({"percent": 63, "x": to.x, "y": to.y})).unwrap();
+    // 50% about the pointer: the grid goes from a fifth of an inch to half an inch.
+    w.state_mut().execute("view.zoom", &json!({"percent": 50, "x": to.x, "y": to.y})).unwrap();
     move_to(&mut w, to);
-    let at_63 = w.state().drag_preview().unwrap().delta.unwrap();
-    assert!(!near(at_63.1, at_100.1, 1e-3), "the landing follows the zoom: {at_100:?} {at_63:?}");
+    let at_50 = w.state().drag_preview().unwrap().delta.unwrap();
+    assert!(!near(at_50.1, at_100.1, 1e-3), "the landing follows the zoom: {at_100:?} {at_50:?}");
     release(&mut w, to);
     let after = bounds(&w, rectangle);
-    assert!(near(after.1 - before.1, at_63.1, 1e-6) && near(after.0 - before.0, at_63.0, 1e-6), "{at_63:?} {before:?} {after:?}");
+    assert!(near(after.1 - before.1, at_50.1, 1e-6) && near(after.0 - before.0, at_50.0, 1e-6), "{at_50:?} {before:?} {after:?}");
 }
 
 /// A move pulls the shapes' own connection points with their box (`own_points`, as `shape.move` does): a point 0.3 along a box's bottom edge, let go a

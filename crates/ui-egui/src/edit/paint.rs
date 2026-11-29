@@ -305,9 +305,13 @@ impl DiacraftApp {
         }
         let moving = edit.gesture.as_ref().filter(|g| g.active);
         // The selection stays painted where it was while a move is previewed elsewhere; the preview is what shows the new place.
-        // The Text Block tool shows the block's handles and not the shape's.
-        let with_handles = moving.is_none() && edit.tool != Tool::TextBlock;
-        select_look::paint_selection(painter, t, cx, &self.selected_items(scene), with_handles);
+        // The Text Block tool shows the block's handles and not the shape's. Text edited in place shows neither the selection nor any handle: its block has the dotted outline
+        // (`text_view.rs`).
+        let typing = edit.text.is_some();
+        let with_handles = moving.is_none() && edit.tool != Tool::TextBlock && !typing;
+        if !typing {
+            select_look::paint_selection(painter, t, cx, &self.selected_items(scene), with_handles);
+        }
         // The container of a member selected shows (`container_ui.rs`).
         self.paint_container_glow(painter, t, cx);
         // The handles at the middle of the legs of the connector selected (`legs.rs`).

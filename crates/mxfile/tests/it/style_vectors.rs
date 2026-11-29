@@ -480,6 +480,38 @@ mod style_strings {
         assert!(run.shape("html=1").html());
     }
 
+    /// S-R9 gives a label that no style names a family for `Arial,Helvetica`; the reader gave it none.
+    #[test]
+    fn v18_a_style_that_names_no_family_has_arial_and_helvetica() {
+        let mut run = Run::new();
+        // The first case: a style that starts with `;` starts from nothing, and the label is 11 px of `Arial,Helvetica`, centred across and in the middle down, its box on the shape.
+        let a = run.shape(";fillColor=#00ff00");
+        assert_eq!(a.font_family(), "Arial,Helvetica", "the built-in family of S-R9, which the default style does not give here");
+        assert_eq!(a.font_size(), 11.0);
+        assert_eq!((a.align(), a.vertical_align()), (HAlign::Center, VAlign::Middle));
+        assert_eq!((a.label_position(), a.vertical_label_position()), (HAlign::Center, VAlign::Middle));
+        assert!(!a.is_set(Key::FontFamily), "the built-in value is no value of the style");
+        // The second case: a `label` shape's picture is at the left of its box and in the middle down.
+        let b = run.shape(";shape=label;image=data:image/png,iVBORw0KGgo=");
+        assert_eq!((b.image_align(), b.image_vertical_align()), (HAlign::Left, VAlign::Middle));
+        // The third: with no leading `;` the default style gives 12 px of Helvetica, and a connector 11 px of Helvetica.
+        let c = run.shape("fillColor=#00ff00");
+        assert_eq!((c.font_family(), c.font_size()), ("Helvetica", 12.0));
+        let d = run.connector("");
+        assert_eq!((d.font_family(), d.font_size()), ("Helvetica", 11.0));
+        assert_eq!(run.connector(";endArrow=none").font_family(), "Arial,Helvetica", "a connector that starts from nothing has the built-in too");
+        // A key that `none` or an empty value took away (S-R4, S-R5) is no key: the built-in applies, even where the default style set one.
+        for text in ["fontFamily=none", "fontFamily=", ";fontFamily=none"] {
+            assert_eq!(run.shape(text).font_family(), "Arial,Helvetica", "{text}");
+        }
+        // A family that the style names is kept as written, a list of them whole, and any `=` after the first.
+        assert_eq!(run.shape("fontFamily=Courier New,monospace").font_family(), "Courier New,monospace");
+        assert_eq!(run.shape("fontFamily=a=b=c").font_family(), "a=b=c");
+        // A named style that sets no family leaves the default style's.
+        assert_eq!(run.shape("text").font_family(), "Helvetica");
+        assert_eq!(run.shape(";text").font_family(), "Arial,Helvetica");
+    }
+
     #[test]
     fn s_r22_the_spacing_adds_to_each_side_and_the_numbers_are_held() {
         let mut run = Run::new();
@@ -892,7 +924,7 @@ mod style_strings {
         for name in ["", "Html", "fillcolor", "fillColor ", "pointerEvents", "jettySize", "libavoidRouting", "childLayout", "fontSource"] {
             assert!(Key::from_name(name).is_none(), "{name:?}");
         }
-        assert!(Key::ALL.iter().filter(|k| k.is_lost()).map(|k| k.name()).eq(["glass", "sketch", "comic", "rough"]));
+        assert!(Key::ALL.iter().filter(|k| k.is_effect()).map(|k| k.name()).eq(["glass", "sketch", "comic", "rough"]));
     }
 
     #[test]
@@ -940,18 +972,24 @@ mod style_strings {
         assert_eq!(noted.cases.last().map(String::as_str), Some("k05 6"));
     }
 
+    /// S-R38 as amended it, and the vector V21 of the mapping spec: the four effect keys are flags that the model task counts in
+    /// `drawio_effect_dropped`, and **no effect key is among the ignored keys**; a key that tunes `sketch` is.
     #[test]
-    fn s_r6_an_effect_that_is_read_and_not_drawn_is_counted_as_ignored_when_the_file_writes_it() {
+    fn s_r38_an_effect_key_is_read_as_a_flag_and_is_not_an_ignored_key() {
         let mut run = Run::new();
         let style = run.shape("sketch=1;glass=1;comic=1;rough=1;rounded=1");
-        assert!(style.flag(Key::Sketch) && style.flag(Key::Glass) && style.flag(Key::Comic) && style.flag(Key::Rough));
-        run.shape("blue"); // `fancy` adds `glass`, which the file did not write
+        assert!(style.flag(Key::Sketch) && style.flag(Key::Glass) && style.flag(Key::Comic) && style.flag(Key::Rough), "each is read as a flag");
+        run.shape("blue"); // `fancy` adds `glass`
+        run.shape("sketch=1;fillStyle=hachure;glass=1");
+        run.shape("comic=1;rough=0");
+        run.shape("sketch=0");
         let reading = run.finish();
         let noted = reading.report.warnings.get(IGNORED).unwrap();
-        assert_eq!(
-            (noted.count, noted.cases.clone()),
-            (4, vec!["comic 1".to_owned(), "glass 1".to_owned(), "rough 1".to_owned(), "sketch 1".to_owned()])
-        );
+        assert_eq!((noted.count, noted.cases.clone()), (1, vec!["fillStyle 1".to_owned()]), "only the key that tunes `sketch` is ignored");
+        // A style with effect keys and nothing else ignored says nothing about ignored keys.
+        let mut run = Run::new();
+        run.shape("sketch=1;glass=1;comic=1;rough=1");
+        assert!(!run.finish().report.warnings.contains_key(IGNORED));
     }
 
     #[test]

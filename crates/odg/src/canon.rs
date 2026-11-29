@@ -58,8 +58,9 @@
 //! `draw:corner-radius`, `svg:viewBox`, `svg:d`, `draw:points` and `draw:transform` (text with numbers in it, which the writer keeps as written or
 //! writes whole).
 //!
-//! **Paragraphs** (`text:p`, `text:h`, `text:span`): white space is compared as ODF reads it (ODF 1.4 Part 3 §6.1.2): a run of
-//! white space is one space, a paragraph's first and last are dropped, and `text:s` stands for its `text:c` spaces. **Mixed content**
+//! **Paragraphs** (`text:p`, `text:h`, `text:span`): white space is compared as the reader reads it (ODF 1.4 Part 3 §6.1.2): a run of
+//! white space is one space, a paragraph's first is dropped, and so is its last when it holds a tab, a line feed or a carriage return (white space that lays
+//! the file out; a run of spaces alone at the end is a space), and `text:s` stands for its `text:c` spaces. **Mixed content**
 //! ([`CANON_RULES`]`.exact_text`): the elements ODF lets stand inside paragraph content that hold text and children and are not paragraph
 //! elements: `text:a`, `text:meta`, `text:meta-field`, `text:ruby-base` and `text:execute-macro` (ODF 1.4 Part 3 §6.1 to §6.4). In them blank text
 //! is never ignored: a lone space between two spans of a link is a space and not indentation.

@@ -130,9 +130,12 @@ fn the_manifest_names_the_glue_the_parts_and_the_assets_with_their_sizes_and_has
     assert_eq!(name, format!("parts/diacraft-web-1-{}.wasm", &parts::sha256(&bytes)[..16]));
     assert_eq!(listed[0]["sha256"], parts::sha256(&bytes));
     assert_eq!(fs::read(out.path().join(name)).unwrap(), bytes);
-    // The three assets, by the keys the program asks for.
+    // All assets, by the keys the program asks for.
     let assets = m["assets"].as_object().unwrap();
-    assert_eq!(assets.keys().map(String::as_str).collect::<Vec<_>>(), ["cover", "licenses", "splash"]);
+    assert_eq!(
+        assets.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["cover", "empty-quick-shapes", "empty-search", "empty-start", "imported-file", "licenses", "no-stencils", "splash"]
+    );
     for (key, _, stem, extension, _) in ASSETS {
         let entry = &assets[key];
         let file = entry["file"].as_str().unwrap();
@@ -360,7 +363,7 @@ fn an_asset_that_is_missing_damaged_or_over_its_limit_is_refused() {
             m["assets"].as_object_mut().unwrap().remove("cover");
             write_manifest(o, &m);
         },
-        "2 assets",
+        &format!("{} assets", ASSETS.len() - 1),
     );
     refuses(
         |o| {

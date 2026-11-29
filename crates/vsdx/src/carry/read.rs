@@ -17,9 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use diacraft_doc::stamp::Stamp;
-use diacraft_doc::{Document, Format, MAX_PARTS, Shape};
+use diacraft_doc::{Comments, Document, Format, MAX_PARTS, Shape};
 use diacraft_opc::Rels;
-use diacraft_opc::xml::El;
+use diacraft_opc::xml::{El, Node};
 use diacraft_sheetxml::model::{
     BlobId, BlobSource, Budget, CodecError, DecodeNote, decode, decode_master, decode_page, decode_shape, decode_style, part_lists, stamp_of_bytes,
 };
@@ -145,6 +145,15 @@ struct State {
     out_of_steps: bool,
     /// The type of the file allows a macro project. **A macro project of the other format is read only into one that does.**
     macros: bool,
+}
+
+/// Content of a thread record, ignoring XML formatting, comments and processing instructions.
+fn comment_nodes(el: &El) -> impl Iterator<Item = &Node> {
+    el.children.iter().filter(|node| match node {
+        Node::El(_) => true,
+        Node::Text(s) | Node::CData(s) => !s.trim().is_empty(),
+        Node::Comment(_) | Node::Pi { .. } => false,
+    })
 }
 
 impl<'p> Reader<'p> {
@@ -532,9 +541,24 @@ impl<'p> Reader<'p> {
 
     // ------------------------------------------------------------------------------------------------------------ pages, masters, styles
 
-    /// The threads of the comments: the item's links, put on the comments the comments part gave, when the stamp says the part is as it was when the item was written.
-    /// More than one item names nothing; a link that names a comment the file lacks, or two that cannot be a thread, is left out (`Comments::apply_threads`); the work is one step for
-    /// each link, taken from the judge's budget before the links are read.
+    /// Check the classic entries before thread inference or reordering. Both stamps visit the same fields once per entry.
+    fn comments_stamp_matches(&mut self, state: &mut State, comments: &Comments, fp: Stamp) -> Option<bool> {
+        let before = stamp::steps();
+        let canonical = stamp::comments_stamp(comments);
+        let cost = stamp::steps().saturating_sub(before).max(1);
+        self.spend(state, cost);
+        if state.stopped {
+            return None;
+        }
+        if canonical == fp || comments.iter().is_sorted_by_key(|c| c.id) {
+            return Some(canonical == fp);
+        }
+        // Only an out-of-order part can have a different 0.2.4 stamp. Pay for that pass before doing it.
+        self.spend(state, cost);
+        (!state.stopped).then(|| stamp::comments_stamp_in_file_order(comments) == fp)
+    }
+
+    /// Use the threads of a single, matching, fully valid record. A damaged record leaves the classic entries untouched for grouping by anchor.
     fn judge_comments(&mut self, doc: &mut Document, items: &[Item<'_>], state: &mut State) {
         let list: Vec<&Item<'_>> = items.iter().filter(|i| i.kind == Kind::Comments).collect();
         match list.as_slice() {
@@ -554,41 +578,41 @@ impl<'p> Reader<'p> {
         let Some(fp) = item.wrapper.attr("fp").and_then(Stamp::parse) else {
             return self.left_out(state, Decoded::Damaged, "the comments");
         };
-        let before = stamp::steps();
-        let current = stamp::comments_stamp(&doc.comments);
-        let spent = stamp::steps().saturating_sub(before);
-        self.spend(state, spent.max(1));
-        if state.stopped {
-            return;
-        }
-        if current != fp {
+        let Some(matches) = self.comments_stamp_matches(state, &doc.comments, fp) else { return };
+        if !matches {
             return self.drop_item(Drop::Stale);
         }
         // One step for each link, before any is read, and no more links than there are comments (a thread has a reply for each link).
-        let links: Vec<&El> = item.fragment.children_named("link").collect();
-        self.spend(state, links.len() as u64);
+        let count = comment_nodes(item.fragment).count();
+        self.spend(state, count as u64);
         if state.stopped {
             return;
         }
-        if links.len() > doc.comments.len() {
+        if count > doc.comments.len() || comment_nodes(item.wrapper).nth(1).is_some() {
             return self.left_out(state, Decoded::Damaged, "the comments");
         }
         let mut pairs: Vec<(u32, u32)> = Vec::new();
-        if pairs.try_reserve_exact(links.len()).is_err() {
+        if pairs.try_reserve_exact(count).is_err() {
             return self.left_out(state, Decoded::Unaffordable, "the comments");
         }
         let number = |text: Option<&str>| text.filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).and_then(|t| t.parse::<u32>().ok());
-        for link in links {
+        for node in comment_nodes(item.fragment) {
+            let link = match node {
+                Node::El(link) if link.is("link") && comment_nodes(link).next().is_none() => link,
+                _ => return self.left_out(state, Decoded::Damaged, "the comments"),
+            };
             let (Some(id), Some(parent)) = (number(link.attr("id")), number(link.attr("parent"))) else {
                 return self.left_out(state, Decoded::Damaged, "the comments");
             };
             pairs.push((id, parent));
         }
-        let made = doc.comments.apply_threads(&pairs);
-        if made < pairs.len() {
-            let left = (pairs.len() - made) as u64;
-            self.notes.report.carry.left_out = self.notes.report.carry.left_out.saturating_add(left);
+        // Stage the links on a shared copy: duplicate replies, missing comments, cross-anchor links and chains must reject the whole item.
+        let mut comments = doc.comments.clone();
+        if comments.apply_threads(&pairs) != pairs.len() {
+            return self.left_out(state, Decoded::Damaged, "the comments");
         }
+        comments.threads_recorded = true;
+        doc.comments = comments;
         self.kept_item(Vec::new());
     }
 

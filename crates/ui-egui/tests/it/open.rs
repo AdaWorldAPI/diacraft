@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use crate::fixture;
 use crate::support::{Rest, TempDir, Watchdog, Window, call, click, controlled_with, elements_named, send, window};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop_open_requests;
+
 /// A window with the renderer on its own thread's job done inline, so a picture is there in the frame that asked for it.
 fn viewer() -> (Window, Sender<ControlRequest>) {
     controlled_with(|app| app.with_inline_pictures(bundled_drawer()))
@@ -125,7 +128,14 @@ fn the_picture_of_the_page_is_laid_over_the_grid_and_has_ink() {
     let textured = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default());
     let picture_at = shapes.iter().position(textured).expect("a textured mesh: the picture");
     let t = diacraft_ui_egui::theme::Tokens::light();
-    let is_grid = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == t.grid_line || stroke.color == t.grid_major);
+    // The grid's lines are meshes of flat grays, each one of the grid's four made as transparent as a pixel is uncovered.
+    let tones: Vec<u8> = (0..4).map(|level| t.grid_tone(level).r()).collect();
+    let is_grid = |s: &egui::epaint::ClippedShape| {
+        matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == egui::TextureId::default() && !m.vertices.is_empty() && m.vertices.iter().all(|v| {
+            let [r, g, b, a] = v.color.to_array();
+            r == g && g == b && a > 0 && tones.iter().any(|tone| (f32::from(r) * 255.0 / f32::from(a) - f32::from(*tone)).abs() <= 2.5 + 255.0 / f32::from(a))
+        }))
+    };
     let grid_at = shapes.iter().position(is_grid).expect("grid lines");
     assert!(grid_at < picture_at, "the grid ({grid_at}) is under the picture ({picture_at})");
     // A page with nothing on it has no picture.

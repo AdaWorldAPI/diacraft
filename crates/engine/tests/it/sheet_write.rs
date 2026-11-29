@@ -878,6 +878,105 @@ fn a_cell_in_a_deleted_row_or_section_is_refused() {
     assert_eq!(state(&s), anchor);
 }
 
+/// Whole-page readers and the unpaged incremental commit both see the new literal. A local override in the same batch wins in either order.
+#[test]
+fn master_literal_reaches_cached_instances_before_their_readers() {
+    let master = MasterBuilder::new().name("Meter").shape(ShapeBuilder::new(5).formula("Width", "1 in + 1 in", "2"));
+    let instance = |id| ShapeBuilder::new(id).master(1).inh("Width", Some("2")).formula("Height", "Width*2", "4");
+    let style = StyleBuilder::new().formula("LineWeight", "Masters[Meter]!Sheet.5!Width+Pages[Plan]!Sheet.10!Width", "4");
+    let drawing = DocBuilder::new()
+        .master(1, master)
+        .style(1, style)
+        .page(
+            1,
+            PageBuilder::new().name("Plan").shape(instance(10)).shape(instance(11)).shape(ShapeBuilder::new(12).master(1).formula(
+                "Width",
+                "2 in+1 in",
+                "3",
+            )),
+        )
+        .page(2, PageBuilder::new().name("Other").shape(instance(20)))
+        .build();
+    for source_first in [true, false] {
+        let mut s = session_of(drawing.clone());
+        let source = json!({"master": 1, "id": 5, "cell": "Width", "formula": "25.4 mm"});
+        let local = json!({"page": 1, "id": 11, "cell": "Width", "formula": "5 in"});
+        let writes = if source_first { vec![source, local] } else { vec![local, source] };
+        run(&mut s, "sheet.set_cells", json!({"writes": writes}));
+        for (id, width) in [(10, 1.0), (11, 5.0), (12, 3.0), (20, 1.0)] {
+            let drawing = doc(&s);
+            let page = if id == 20 { 2 } else { 1 };
+            let sheet = SheetRef::Shape(drawing.find_shape(Owner::Page(page), id).unwrap());
+            let value = Resolver::new(drawing)
+                .resolve(&sheet, &CellAddr::direct("Width"))
+                .unwrap()
+                .value
+                .cell
+                .unwrap()
+                .value
+                .as_ref()
+                .unwrap()
+                .number()
+                .unwrap();
+            assert!(near(value, width), "shape {id}: {value} inches");
+        }
+        let view = cell(&mut s, "Width");
+        assert_eq!(view["unit"], "MM");
+        assert!(near(view["value"].as_f64().unwrap(), 25.4));
+        assert!(near(held_number(&s, "Height"), 2.0));
+        let read = run(&mut s, "sheet.cell", json!({"style": 1, "cell": "LineWeight"}));
+        assert!(near(read["value"].as_f64().unwrap(), 2.0), "{read}");
+    }
+}
+
+/// Each member resolves the row through the master shape it stands for. A nested instance starts its own master scope.
+#[test]
+fn master_literal_reaches_only_members_of_the_edited_master_shape() {
+    let addr = CellAddr::in_row("User", None, RowKey::name("Rate"), "Value");
+    let child = |id| ShapeBuilder::new(id).set(addr.clone(), Cell::constant(Held::from_text("9")));
+    let master = MasterBuilder::new().shape(
+        ShapeBuilder::new(5)
+            .group()
+            .child(ShapeBuilder::new(6).row_formula("User", None, RowKey::name("Rate"), "Value", "10+1", "11"))
+            .child(child(7)),
+    );
+    let member = |id, source| {
+        let mut cached = Cell::inherited(Some(Held::from_text("11")));
+        if id == 11 {
+            cached.unit = Some(Arc::from("STR"));
+            cached.error = Some(Arc::from("#VALUE!"));
+            cached.raw.push("probe", "member");
+        }
+        ShapeBuilder::new(id).master_shape(source).set(addr.clone(), cached)
+    };
+    let group = ShapeBuilder::new(10)
+        .group()
+        .master(1)
+        .child(member(11, 6))
+        .child(member(12, 7))
+        .child(ShapeBuilder::new(13).master(2).set(addr.clone(), Cell::inherited(Some(Held::from_text("11")))));
+    let style_reader = ShapeBuilder::new(14).set(addr.clone(), Cell::inherited(Some(Held::from_text("19"))));
+    let mut s = session_of(
+        DocBuilder::new()
+            .root(|root| root.row_cell("User", None, RowKey::name("Rate"), "Value", "9"))
+            .master(1, master)
+            .master(2, MasterBuilder::new().shape(child(6)))
+            .page(1, PageBuilder::new().shape(group).shape(style_reader))
+            .build(),
+    );
+    run(&mut s, "sheet.set_cell", json!({"master": 1, "id": 6, "cell": "User.Rate.Value", "formula": "-2.5"}));
+    for (id, expected) in [(11, -2.5), (12, 11.0), (13, 11.0), (14, 19.0)] {
+        let view = run(&mut s, "sheet.cell", json!({"id": id, "cell": "User.Rate.Value"}));
+        assert_eq!(view["value"].as_f64(), Some(expected), "{id}: {view}");
+    }
+    let drawing = doc(&s);
+    let member = drawing.shape(&drawing.find_shape(Owner::Page(1), 11).unwrap()).unwrap();
+    let diacraft_doc::Lookup::Found(held) = member.sheet.lookup(&addr) else { panic!("missing inherited cell") };
+    assert_eq!(held.formula, diacraft_doc::FormulaSlot::Inherit);
+    assert_eq!((held.error.as_deref(), held.unit.as_deref()), (None, None));
+    assert_eq!(held.raw.get("probe"), Some("member"));
+}
+
 /// A call works out **each page it touched once, at the end**, however many writes it holds, and only the pages the writes can reach: a count of commits, not a time.
 #[test]
 fn a_batch_works_out_each_page_it_touched_once_and_a_masters_cell_only_the_pages_that_hold_an_instance() {

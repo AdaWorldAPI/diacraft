@@ -9,9 +9,11 @@
 //!   deep costs what one alone does. A `pp` marker opens each paragraph whose row differs from the one before, and a `cp` marker
 //!   each run whose row differs; at the start, the row before is row 0 when row 0 holds no cells of its own (text with no marker uses row 0),
 //!   and none when it holds some, so a first row with cells is opened by its marker. `cp` comes before `pp` where both open one place.
-//! * **White space**: in a paragraph, runs of white space characters collapse to one space, and leading and trailing ones go; then
-//!   `text:s` stands for `text:c` spaces (one when absent), `text:tab` for U+0009 and `text:line-break` for U+2028. Paragraphs are joined by
-//!   U+000A, and a single empty paragraph is empty text (no text and no rows).
+//! * **White space**: in a paragraph, runs of white space characters collapse to one space, and a leading run goes. A run at the
+//!   paragraph's end goes only when it lays the file out, that is, when it holds a tab, a line feed or a carriage return (the indentation
+//!   before an end tag); a run of spaces alone there is a space of the text, as LibreOffice reads it. `text:s` stands
+//!   for `text:c` spaces (one when absent), `text:tab` for U+0009 and `text:line-break` for U+2028. Paragraphs are joined by U+000A, and a
+//!   single empty paragraph is empty text (no text and no rows).
 //! * **Lists**: a `text:list` whose list style's level is a bullet level makes its items' paragraphs bulleted (`Bullet`, `BulletStr`,
 //!   `BulletFont`, `BulletFontSize`, `IndLeft`, `IndFirst` in the paragraph's own set); a numbered level gives no cell and is kept.
 //! * **Fields**: `text:page-number`, `text:page-count`, `text:file-name`, and a `text:date` or `text:time` that is not fixed, are
@@ -31,7 +33,7 @@ use diacraft_fonts::script::FontSlot;
 
 use super::Reader;
 use super::cells::SHORT_TEXT;
-use super::names::{Names, Ns};
+use super::names::{Attrs, Names, Ns};
 use super::props::{self, Out, Serves, View};
 use super::shapes::Cx;
 use super::sheets;
@@ -536,8 +538,8 @@ fn paragraph<'t, 's>(
     let row = st.paragraphs.row(r, &base.paragraph, full_para)?;
     let mut run = Run { pieces: Vec::new(), space: Space::Start, trailing: None, count: 0, spans: Vec::new(), opened: 0 };
     let own_row = content(r, names, cx, el, st, &layers, &mut run, 0)?;
-    // Trailing white space goes.
-    if let Some((piece, at)) = run.trailing
+    // White space at the end that lays the file out goes; a run of spaces alone there is the paragraph's last character.
+    if let Some(Trailing { piece, at, lays_out: true }) = run.trailing
         && let Some(Piece::Chars { text, .. }) = run.pieces.get_mut(piece)
     {
         run.count = run.count.saturating_sub(text.get(at..).map_or(0, |gone| gone.chars().count()));
@@ -613,12 +615,21 @@ enum Space {
     Normal,
 }
 
+/// The collapsed space that is, so far, a paragraph's last character: where it was written, and whether its run of white space lays the file out.
+#[derive(Clone, Copy)]
+struct Trailing {
+    piece: usize,
+    at: usize,
+    /// The run holds a tab, a line feed or a carriage return: the paragraph's end takes the space off.
+    lays_out: bool,
+}
+
 /// The pieces of a paragraph as they are read, and its white space state.
 struct Run {
     pieces: Vec<Piece>,
     space: Space,
-    /// Where the last collapsed space was written (piece, byte), while it is the paragraph's last character, so that the end takes it off.
-    trailing: Option<(usize, usize)>,
+    /// The last collapsed space, while it is the paragraph's last character.
+    trailing: Option<Trailing>,
     /// The characters the paragraph holds so far.
     count: usize,
     /// The spans read so far, by where they lie in the characters.
@@ -642,7 +653,8 @@ impl Run {
         (self.pieces.len() - 1, 0)
     }
 
-    /// Text as the file holds it, white space collapsed: a run of white space characters is one space, none at the start.
+    /// Text as the file holds it, white space collapsed: a run of white space characters is one space, none at the start. A run goes on across
+    /// the text of elements (a span's last space and the line feed after the span are one run).
     fn collapsible(&mut self, row: u32, text: &str) {
         let mut word = String::new();
         for c in text.chars() {
@@ -652,8 +664,12 @@ impl Run {
                         self.push(row, &word);
                         word.clear();
                     }
-                    self.trailing = Some(self.push(row, " "));
+                    let (piece, at) = self.push(row, " ");
+                    self.trailing = Some(Trailing { piece, at, lays_out: false });
                     self.space = Space::Collapsed;
+                }
+                if let Some(trailing) = &mut self.trailing {
+                    trailing.lays_out |= c != ' ';
                 }
             } else {
                 word.push(c);
@@ -840,7 +856,7 @@ fn element<'t>(
                         r.keep("field_format");
                     }
                     let field = u32::try_from(st.fields.len()).unwrap_or(u32::MAX);
-                    st.fields.push(r.forms.text_cell(formula, &shown));
+                    st.fields.push(field_value(r, &attrs, kind, formula, &shown)?);
                     run.count = run.count.saturating_add(shown.chars().count());
                     run.pieces.push(Piece::Field { ix: field, shown, row: ix });
                     run.space = Space::Normal;
@@ -892,6 +908,23 @@ fn element<'t>(
         }
     }
     Ok(())
+}
+
+/// The `Value` cell of a field whose formula is `formula`, read from the element `kind` with the attributes `attrs`: the date the element states (`text:date-value`, a time's `text:time-value`) is
+/// the field's value, whatever text it shows; an element that states none, or one that is no date, gives the cell its shown text.
+fn field_value(r: &mut Reader, attrs: &Attrs<'_>, kind: &str, formula: &str, shown: &str) -> Result<Cell, OdgError> {
+    let stated = match kind {
+        "date" => attrs.peek(Ns::Text, "date-value").and_then(|v| units::date_time(v, false)),
+        "time" => attrs.peek(Ns::Text, "time-value").and_then(|v| units::date_time(v, true)),
+        _ => None,
+    };
+    Ok(match stated {
+        Some(date) => {
+            r.take_model_bytes(date.len())?;
+            r.forms.date_cell(formula, &date)
+        }
+        None => r.forms.text_cell(formula, shown),
+    })
 }
 
 /// The most spaces one `text:s` stands for: `text:c` is a count the file gives, so it is bounded before a string is made of it.

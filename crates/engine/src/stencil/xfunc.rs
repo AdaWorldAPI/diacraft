@@ -22,7 +22,7 @@ pub const SEPARATOR: &str = "xfunc.separator";
 pub(super) static MASTERS: [MasterSpec; 2] = [
     MasterSpec {
         id: SWIMLANE,
-        name: "Swimlane",
+        name: super::names::master(SWIMLANE),
         width: 3.0,
         height: 0.75,
         identity: (7, 1),
@@ -33,7 +33,7 @@ pub(super) static MASTERS: [MasterSpec; 2] = [
     },
     MasterSpec {
         id: SEPARATOR,
-        name: "Separator",
+        name: super::names::master(SEPARATOR),
         width: 0.1,
         height: 3.0,
         identity: (7, 2),

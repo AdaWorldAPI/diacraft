@@ -560,6 +560,33 @@ fn on_a_real_face_the_width_is_the_sum_of_its_advances() {
     assert!((q.stored - (sum + space + 0.2 + TERM)).abs() < 1e-6, "{family}: {} against {}", q.stored, sum + space + 0.2 + TERM);
 }
 
+/// In the measures, on the bundled Ubuntu Light at 12 pt with margins of 4 pt: `Order received` is 6,659 font units of
+/// 1,000 to the em, 1.109833 inch, and the space after it 228 units, 0.038 inch (the text crate's wrap tests record the advances). A limit
+/// between the two holds `Order received` on the first line, its space hanging, and `and payment` on the second. Counting the space at the
+/// break makes three lines, `Order`, `received and` and `payment`, the widest 5,667 units.
+#[test]
+fn a_limit_between_a_lines_width_and_its_width_with_the_trailing_space_keeps_the_last_word() {
+    let family = FontDb::bundled().pick("Ubuntu Light", FontStyle::default()).family().to_owned();
+    let bundled = || Fonts::new(FontDb::bundled());
+    let s = || shape("Order received and payment", 12.0).row_cell("Character", None, RowKey::Ix(0), "Font", &family);
+    let value = |formula: String| match run(s(), &formula, bundled()) {
+        Value::Number(q) => q.stored,
+        other => panic!("`{formula}`: {other:?}"),
+    };
+    let m = 8.0 / 72.0;
+    let (first, space, line) = (6659.0 / 6000.0, 228.0 / 6000.0, 0.2);
+    for limit in [m + first + 1e-4, m + first + space / 2.0, m + first + space - 1e-4, m + first + space + 1e-4] {
+        let w = value(format!("TEXTWIDTH(TheText,{limit})"));
+        assert!(near(w, m + first + TERM), "limit {limit}: the widest line is `Order received`: {w}");
+        let h = value(format!("TEXTHEIGHT(TheText,{limit})"));
+        assert!(near(h, m + 2.0 * line + TERM), "limit {limit}: two lines: {h}");
+    }
+    // Just below the first line's width it is `Order`, `received and` and `payment`.
+    let limit = m + first - 1e-4;
+    assert!(near(value(format!("TEXTWIDTH(TheText,{limit})")), m + 5667.0 / 6000.0 + TERM));
+    assert!(near(value(format!("TEXTHEIGHT(TheText,{limit})")), m + 3.0 * line + TERM));
+}
+
 /// The twin of Calibri, where the machine has it: measured in Carlito, counting nothing. Where it has not, the bundled stand-in is counted and
 /// the test says so.
 #[test]

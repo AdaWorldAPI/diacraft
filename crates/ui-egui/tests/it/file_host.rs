@@ -17,6 +17,9 @@ use crate::fixture;
 use crate::saving::ctrl;
 use crate::support::{Rest, Window, click, press, run_command};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod pending_open;
+
 /// Memory files for this thread while a test runs, and nothing left in the store after it.
 struct Memory;
 
@@ -566,5 +569,46 @@ fn a_picture_is_chosen_through_the_page_and_inserted() {
     assert_eq!(*page.wants.lock().unwrap(), [Want::Picture]);
     let after = w.state().session().document().map(|d| d.pages.iter().map(|p| p.shapes.len()).sum::<usize>()).unwrap();
     assert_eq!(after, before + 1, "the picture is a shape of the page");
+    assert_eq!(memfs::entries(), 0);
+}
+
+/// A diagram the person chooses in the browser's chooser, or drops on the page, opens as an import (the browser's Open takes `.drawio` and `.dio`, and a drop takes a file of any
+/// name): a new drawing named by the stem and clean, the card of the engine's words over it, nothing left in the store, and Save asking the page for `<stem>.diacraft` with no folder (a
+/// browser has none to start in).
+#[test]
+fn a_diagram_chosen_or_dropped_on_the_page_opens_as_an_import_and_save_names_a_diacraft_file() {
+    let _memory = Memory::on();
+    let page = Page::naming();
+    let mut w = window_with(&page);
+    page.will_pick("flow.drawio", crate::drawio_window::flow());
+    open_dialog(&mut w);
+    assert_eq!(*page.wants.lock().unwrap(), [Want::Drawing]);
+    assert!(w.state().open_error().is_none(), "{:?}", w.state().open_error());
+    assert_eq!(w.state().window_title(), "flow - DiaCraft");
+    assert!(!w.state().is_dirty());
+    let card = w.state().import_note().map(<[String]>::to_vec).expect("the card is shown");
+    assert!(card[0].starts_with("flow.drawio was opened as a new drawing."), "{card:?}");
+    assert!(card.len() > 1, "and says what changed: {card:?}");
+    assert_eq!(memfs::entries(), 0, "the page's copy of the file is let go: the engine has the drawing");
+    // Save asks the page for a name: the stem, DiaCraft's own type, and no folder.
+    page.save_names.lock().unwrap().push_back(Some("flow.diacraft".to_owned()));
+    key(&mut w, Key::S, ctrl());
+    let asked = page.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "Save asked the page: the drawing has no file");
+    assert_eq!(asked[0].name, "flow.diacraft");
+    assert_eq!(asked[0].kinds.first().map(|k| k.extension), Some("diacraft"));
+    assert_eq!(asked[0].directory, None, "a browser has no folder to start in");
+    assert_eq!(page.delivered_names(), ["flow.diacraft"], "the file the person named is handed over, and the diagram is not");
+    // A `.dio` dropped on the page opens too, and its card replaces the last: one card at a time.
+    page.drops.lock().unwrap().push(("dropped.dio".to_owned(), crate::drawio_window::flow()));
+    w.step();
+    w.rest();
+    if w.state().prompt_open() {
+        press(&mut w, "prompt.dont_save");
+        w.rest();
+    }
+    assert!(w.state().open_error().is_none(), "{:?}", w.state().open_error());
+    assert_eq!(w.state().window_title(), "dropped - DiaCraft");
+    assert!(w.state().import_note().is_some_and(|c| c[0].starts_with("dropped.dio was opened as a new drawing.")));
     assert_eq!(memfs::entries(), 0);
 }

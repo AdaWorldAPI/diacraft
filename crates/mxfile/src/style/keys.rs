@@ -272,10 +272,9 @@ impl Key {
     /// How many keys there are: the size of the table a style is resolved in.
     pub const COUNT: usize = Key::ALL.len();
 
-    /// Whether the key is read and not drawn: `glass`, `sketch`, `comic` and `rough`. They are kept so that the model task can count the effects it drops, and S-R38 names them among
-    /// the keys the importer ignores, so a cell that writes one has it counted in `drawio_style_keys_ignored` as well (a named style that adds one is not counted: the file did not
-    /// write it).
-    pub fn is_lost(self) -> bool {
+    /// Whether the key is one of the four **effect keys**, `glass`, `sketch`, `comic` and `rough` (S-R38): flags that are read and never drawn. The model task counts each cell that turns
+    /// one on in `drawio_effect_dropped`; they are **not** among the ignored keys (`drawio_style_keys_ignored`), whose names are the keys the importer does not read at all.
+    pub fn is_effect(self) -> bool {
         matches!(self, Key::Glass | Key::Sketch | Key::Comic | Key::Rough)
     }
 }

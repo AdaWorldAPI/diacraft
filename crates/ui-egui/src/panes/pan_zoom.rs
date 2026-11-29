@@ -21,7 +21,7 @@ use egui::{CornerRadius, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2,
 use serde_json::json;
 
 use crate::app::DiacraftApp;
-use crate::canvas::view::{MAX_ZOOM, MIN_ZOOM, POINTS_PER_INCH, View};
+use crate::canvas::view::{self, MAX_TOP, MIN_ZOOM, POINTS_PER_INCH, View};
 use crate::edit::geom::P;
 use crate::edit::scene::Scene;
 use crate::theme::{self, Tokens, size};
@@ -229,7 +229,8 @@ pub(super) fn zoom_for(map: &Map, area: Rect, half: egui::Vec2) -> Option<f64> {
         return None;
     }
     let zoom = f64::from(area.width()) / (width_in * POINTS_PER_INCH);
-    zoom.is_finite().then_some(zoom.clamp(MIN_ZOOM, MAX_ZOOM))
+    // The view holds it to the page's top (`View::zoom_about`).
+    zoom.is_finite().then_some(zoom.clamp(MIN_ZOOM, MAX_TOP))
 }
 
 impl DiacraftApp {
@@ -401,20 +402,21 @@ impl DiacraftApp {
         let percent = zoom * 100.0;
         resp.widget_info(|| egui::WidgetInfo::drag_value(enabled, percent));
         let track = Rect::from_min_max(pos2(r.left() + 7.0, r.center().y - 1.5), pos2(r.right() - 7.0, r.center().y + 1.5));
-        let (lo, hi) = (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0);
         if enabled
             && (resp.dragged() || resp.clicked())
             && let Some(p) = resp.interact_pointer_pos()
         {
+            // The status bar's mapping (`view::slider_zoom`, observed for that slider: 10% to 400% in two halves meeting at 100%); this pane's own slider was
+            // not observed, so it takes the same.
             let f = f64::from(((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
-            let target = lo + f * (hi - lo);
+            let target = view::slider_zoom(f) * 100.0;
             if (target - percent).abs() > 1e-6 {
                 let _ = self.execute("view.zoom", &json!({ "percent": target }));
             }
         }
         let painter = ui.painter();
         painter.rect_filled(track, CornerRadius::same(2), t.input_border);
-        let f = ((percent - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+        let f = view::slider_place(zoom) as f32;
         let x = track.left() + f * track.width();
         painter.rect_filled(
             Rect::from_min_max(track.min, pos2(x, track.max.y)),
@@ -527,7 +529,7 @@ mod tests {
     #[test]
     fn dragging_the_rectangle_pans_the_page_the_other_way_by_the_same_inches() {
         let m = Map::new((10.0, 8.0), 240.0, pos2(0.0, 0.0)).unwrap();
-        let mut view = View { zoom: 1.0, center: (5.0, 4.0), fitted: false };
+        let mut view = View { zoom: 1.0, center: (5.0, 4.0), ..View::default() };
         let before = m.view_rect(&view, area());
         let by = vec2(12.0, -7.0);
         let (dx, dy) = pan_for(&view, &m, by);
@@ -540,7 +542,7 @@ mod tests {
     #[test]
     fn dragging_a_corner_sets_the_zoom_that_shows_the_rectangle() {
         let m = Map::new((10.0, 8.0), 240.0, pos2(0.0, 0.0)).unwrap();
-        let view = View { zoom: 1.0, center: (5.0, 4.0), fitted: false };
+        let view = View { zoom: 1.0, center: (5.0, 4.0), ..View::default() };
         let rect = m.view_rect(&view, area());
         // A corner of the rectangle itself asks for the zoom it already has.
         let asked = zoom_for(&m, area(), rect.right_bottom() - rect.center()).unwrap();

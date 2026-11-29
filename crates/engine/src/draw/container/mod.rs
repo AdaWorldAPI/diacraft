@@ -57,6 +57,7 @@ use self::page::{Page, Unique, Work};
 use self::settings::{Settings, length_cell, number_cell, put as put_row, text_cell};
 use super::shapes::{delete_shapes, page_stats};
 use super::ties;
+use super::worked::Worked;
 use super::{Problem, checked, page_mut, require_page, settle, shape_mut};
 use crate::stencil::container::{
     DEFAULT_STYLE, HEADING_ROW, LOCK_ROW, MARGIN_ROW, Made, RESIZE_ROW, STYLE_ROW, STYLES, Side, container_shape, find_style, look,
@@ -137,10 +138,12 @@ pub fn locked_notes(doc: &Document, page: u32, ids: &[u32]) -> Result<Vec<String
     let wanted: HashSet<u32> = ids.iter().copied().collect();
     let found = super::scan::scan(doc, page, &wanted)?.found;
     let mut locks = super::layers::Locks::default();
+    let worked = Worked::new(doc);
     let mut out = Vec::new();
     for id in ids {
-        let Some(shape) = found.get(id).and_then(|at| doc.shape(at)) else { continue };
-        if let Some(layer) = locks.of(doc, page, shape)? {
+        let Some(at) = found.get(id) else { continue };
+        let Some(shape) = doc.shape(at) else { continue };
+        if let Some(layer) = locks.of(&worked, page, shape, || SheetRef::Shape(at.clone()))? {
             out.push(format!(
                 "container {id} is on layer {} (\"{}\"), which is locked, so it was left as it was: no shape joined or left it and it was not resized",
                 layer.ix,
@@ -716,11 +719,11 @@ pub fn describe(doc: &Document, page: u32, ids: &[u32]) -> Result<(Vec<Info>, He
     Ok((out, held_by))
 }
 
-/// What a move, a drop or a paste of `ids` did to membership, and the fitting that followed. A page with no container costs one
-/// read of its list. A shape of a locked container that was moved out of it is refused in words. → the containers fitted, and those on a locked layer passed over
-/// Which the command notes.
+/// What a move, a drop or a paste of `ids` did to membership, and the fitting that followed. A page none of whose shapes may be a container
+/// is told by the session's index of its chunks and is not read (`page_index.rs`); any other is read whole. A shape of a locked container that was moved out of it is
+/// refused in words. → the containers fitted, and those on a locked layer passed over, which the command notes.
 pub(crate) fn arrive(doc: &mut Document, page: u32, ids: &[u32]) -> Result<Fitted, Problem> {
-    if ids.is_empty() {
+    if ids.is_empty() || !super::page_index::ask(|index| index.may_hold_containers(doc, page)) {
         return Ok(Fitted::default());
     }
     let (graph, affected, passed) = {

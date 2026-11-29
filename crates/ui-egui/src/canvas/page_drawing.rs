@@ -7,7 +7,11 @@
 //! **Order (a project rule, no spec gives one):** the paper, the grid over it, then the shapes of the page and of its background
 //! pages over the grid, so that a shape with a fill hides the grid behind it.
 
-use diacraft_engine::doc::{Cell, Document};
+use std::collections::HashMap;
+
+use diacraft_engine::doc::{Cell, Document, FormulaSlot, SheetRef};
+use diacraft_engine::draw::units_per_inch;
+use diacraft_engine::draw::worked::Worked;
 use diacraft_units::{Measure, Unit, parse_unit};
 use egui::{CornerRadius, Painter, Rect, Shadow, Stroke, StrokeKind, pos2, vec2};
 
@@ -73,10 +77,20 @@ fn number(cell: Option<&Cell>) -> Option<f64> {
 }
 
 /// The settings of page `id` of `doc`. A cell the page does not hold reads the root's value; a size that is not a
-/// positive number reads as the default page's.
+/// positive number reads as the default page's. A cell that holds a formula and **no saved value** is what the formula works out to, as the picture reads it
+/// One whose formula gives no number reads as a cell the page does not hold. The window asks `DiacraftApp::page_settings_now`, which keeps them.
 pub fn page_settings(doc: &Document, id: u32) -> Option<PageSettings> {
     let page = doc.page(id)?;
-    let get = |name: &str| number(page.sheet.cell(name));
+    let worked = Worked::new(doc);
+    let sheet = SheetRef::Page(id);
+    let get = |name: &str| {
+        let cell = page.sheet.cell(name)?;
+        if cell.value.is_none() && matches!(cell.formula, FormulaSlot::Local(_)) {
+            worked.number_named(&sheet, name).filter(|n| n.is_finite())
+        } else {
+            number(Some(cell))
+        }
+    };
     let (root, mut s) = (PageSettings::default(), PageSettings::default());
     // The page's size on paper, as the renderer reads it (`PageWidth` and `PageHeight` times the page's scale), so that Fit shows the
     // page the picture is drawn on. A size that is not a number, or is absurd, reads as the default page's.
@@ -92,6 +106,46 @@ pub fn page_settings(doc: &Document, id: u32) -> Option<PageSettings> {
     let scale = positive("PageScale") / positive("DrawingScale");
     s.drawing_scale = if scale.is_finite() && scale > 0.0 { scale } else { root.drawing_scale };
     Some(s)
+}
+
+/// What the window reads of a page's sheet on every frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageRead {
+    pub settings: PageSettings,
+    /// Drawing units to a paper inch ([`units_per_inch`]).
+    pub units_per_inch: f64,
+}
+
+/// The pages read so far, **kept for a drawing and a revision**: a cell with a formula and no saved value is worked out once for them, and not by every
+/// frame. A page is read when it is first asked for; the table holds no more than the drawing's pages.
+#[derive(Debug, Default)]
+pub(crate) struct PageReads {
+    /// The window's drawing generation and the session's revision the pages were read at.
+    key: (u64, u64),
+    pages: HashMap<u32, PageRead>,
+}
+
+impl crate::app::DiacraftApp {
+    /// What page `page` says of its size, grid, rulers and scale, read once for the drawing and revision. `None` with no drawing or no such page.
+    pub(crate) fn page_read(&self, page: u32) -> Option<PageRead> {
+        let doc = self.session.document()?;
+        let key = (self.ui.generation, self.session.revision());
+        let mut kept = self.ui.page_reads.borrow_mut();
+        if kept.key != key {
+            *kept = PageReads { key, pages: HashMap::new() };
+        }
+        if let Some(read) = kept.pages.get(&page) {
+            return Some(*read);
+        }
+        let read = PageRead { settings: page_settings(doc, page)?, units_per_inch: units_per_inch(doc, page) };
+        kept.pages.insert(page, read);
+        Some(read)
+    }
+
+    /// The [`page_settings`] of page `page`, read once for the drawing and revision.
+    pub(crate) fn page_settings_now(&self, page: u32) -> Option<PageSettings> {
+        self.page_read(page).map(|read| read.settings)
+    }
 }
 
 /// Where the page is on the screen.

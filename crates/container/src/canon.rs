@@ -42,10 +42,11 @@
 //! * Text is compared after CDATA, references and entities are resolved, and adjacent runs (across a comment) are joined. Blank text
 //!   is ignored only in an element that has a child (an element or an instruction) and no text that is not blank, and that
 //!   [`Rules::exact_text`] does not name; `xml:space` is not read (every part of a package of one format may carry it on its root).
-//! * In an element [`Rules::paragraphs`] names, white space follows ODF's paragraph rules (odg-styles R24): a run of white space is
-//!   one space, the first and last of the paragraph are dropped, and `text:s` with `text:c` stands for that many spaces, counted and
-//!   never written out. It is a stricter reading than ODF's: it does not collapse across a mark or an element, so it never joins two
-//!   paragraphs that differ, and may keep apart two that ODF joins.
+//! * In an element [`Rules::paragraphs`] names, white space follows ODF's paragraph rules (odg-styles R24) as the drawing reader reads
+//!   them: a run of white space is one space, the first of the paragraph is dropped, and so is a run at its end that lays the file out (it
+//!   holds a tab, a line feed or a carriage return; a run of spaces alone there is a space of the text), and `text:s` with `text:c` stands
+//!   for that many spaces, counted and never written out. It is a stricter reading than ODF's: it does not collapse across a mark or an
+//!   element, so it never joins two paragraphs that differ, and may keep apart two that ODF joins.
 //! * Children are compared in order, except the siblings [`Rules::keyed`] names: those are compared as a set by their key, sorted
 //!   (`O(n log n)`), the order among them and against the rest ignored. Equal keys are compared in the order written.
 //! * **The children that are not keyed are set side by side by what they are, and not by the place they stand in**: see "What a difference is" below, and `align.rs`.
@@ -1114,13 +1115,15 @@ struct Para {
     run: u128,
     /// The last thing was a white-space character that a run already stands for (or the paragraph's start, which drops its leading ones).
     in_run: bool,
-    /// The last thing was a space a run of literal white space made, which the paragraph's end drops.
+    /// The last thing was a space a run of literal white space made.
     trailing: bool,
+    /// The run of literal white space that made it holds a tab, a line feed or a carriage return: it lays the file out, and the paragraph's end drops its space.
+    lays_out: bool,
 }
 
 impl Para {
     fn new(outermost: bool) -> Para {
-        Para { out: String::new(), run: 0, in_run: outermost, trailing: false }
+        Para { out: String::new(), run: 0, in_run: outermost, trailing: false, lays_out: false }
     }
 
     fn space(&mut self, n: u128) {
@@ -1149,7 +1152,9 @@ impl Para {
                     self.space(1);
                     self.in_run = true;
                     self.trailing = true;
+                    self.lays_out = false;
                 }
+                self.lays_out |= c != ' ';
             } else {
                 self.write_run();
                 self.out.push(c);
@@ -1174,9 +1179,9 @@ impl Para {
         if self.out.is_empty() { None } else { Some(std::mem::take(&mut self.out)) }
     }
 
-    /// The end of an outermost paragraph drops the last space a run made.
+    /// The end of an outermost paragraph drops the last space a run made when that run lays the file out.
     fn finish(&mut self, outermost: bool) -> Option<String> {
-        if outermost && self.trailing {
+        if outermost && self.trailing && self.lays_out {
             self.run = self.run.saturating_sub(1);
         }
         self.barrier()

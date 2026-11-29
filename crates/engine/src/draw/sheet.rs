@@ -762,6 +762,19 @@ pub fn apply(doc: &mut Document, writes: &[Write], batch: bool) -> Result<Done, 
                 .filter(|p| p.make.is_some() && !matches!(p.place, Place::Shape { owner: Owner::Page(_), .. } | Place::Page(_)))
                 .map(|p| (p.sheet.clone(), p.addr.clone()))
                 .collect();
+            if touched.iter().any(|p| {
+                matches!(p.place, Place::Shape { owner: Owner::Master(_), .. })
+                    && p.make.as_ref().is_some_and(|cell| matches!(cell.formula, FormulaSlot::Absent))
+            }) {
+                let finished = crate::calc_index::ask(|_, budget, options| {
+                    diacraft_calc::update_master_literal_caches(doc, &before, &on_no_page, budget, options)
+                })?;
+                if !finished {
+                    return Err(Problem::failed(
+                        "the drawing is too large to update inherited master values within the recalculation budget: nothing was changed",
+                    ));
+                }
+            }
             super::unpaged::work_out_written(doc, &before, &on_no_page)?;
         }
         let pages = pages_of(doc, &touched);
@@ -812,6 +825,31 @@ mod tests {
     fn literal(text: &str) -> Option<(f64, Unit)> {
         let formula = diacraft_formula::parse(text);
         literal_of(formula.ast.as_ref().unwrap())
+    }
+
+    #[test]
+    fn master_literal_budget_refusal_preserves_the_session_and_debits_the_shared_steps() {
+        use diacraft_testkit::build::{DocBuilder, MasterBuilder, PageBuilder, ShapeBuilder};
+        use serde_json::json;
+
+        let master = MasterBuilder::new().shape(ShapeBuilder::new(5).formula("BeginArrow", "10+1", "11"));
+        let page = PageBuilder::new().shape(ShapeBuilder::new(10).master(1).inh("BeginArrow", Some("11")));
+        let drawing = DocBuilder::new().master(1, master).page(1, page).build();
+        let mut session = crate::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session
+            .edit("fixture", |doc| {
+                *doc = drawing.clone();
+                Ok(())
+            })
+            .unwrap();
+        let undo = session.history().unwrap().undo_len();
+        let _shared = crate::calc_index::SharedSteps::enter(3);
+        let error = session.execute("sheet.set_cell", &json!({"master":1,"id":5,"cell":"BeginArrow","formula":"4"})).unwrap_err();
+        assert!(error.to_string().contains("update inherited master values"), "{error}");
+        assert_eq!(session.document(), Some(&drawing));
+        assert_eq!(session.history().unwrap().undo_len(), undo);
+        assert_eq!(crate::calc_index::shared_steps_left(), Some(0));
     }
 
     #[test]

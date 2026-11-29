@@ -1,24 +1,27 @@
-//! Text edited in place: an egui text box over the shape, holding the shape's characters, sent with `shape.set_text` when the edit ends.
+//! Text edited in place: the shape's characters, edited where the shape shows them, in the shape's own formatting (`text_view.rs`), and sent with
+//! `shape.set_text` when the edit ends.
 //!
-//! Double-click, F2, or typing on a selected shape opens the box with all of the shape's characters selected (so what is typed replaces
-//! them). **The characters are the ones the shape shows**: its own, and when it holds no text of its own its master's, so a UML compartment that shows
-//! `+ attribute : Type` opens on those characters, where they can be seen, selected and deleted. Typing edits them as if they were the shape's own; **an edit that changes nothing
-//! sends nothing**, and the shape goes on inheriting; the first change sends a range of those characters, and the engine gives the shape a text of its own made of the master's, with
-//! the change made (`docs/editing-commands.md`, "Text"). **On a group whose `IsTextEditTarget` is FALSE the box opens over the member on top of its stack** (`group_text.rs`), and
-//! the group stays selected. **Escape, Ctrl+Enter, or a click away ends the edit and keeps what was typed** ("Esc or a click away ends
-//! it"); Enter is a line break. Nothing is sent if the text did not change, so an edit that changes nothing is no undo step.
+//! Double-click or F2 selects the whole label and shows the caret after the next editing key or click. Typing on a selected shape replaces the label and shows the caret
+//! after the typed character. A new text box starts with the caret on its empty line. **The characters are the ones the shape shows**: its own, and when it holds no text of its
+//! own its master's, so a UML compartment that shows `+ attribute : Type` opens on those characters, where they can be seen, selected and deleted. Typing edits them as
+//! if they were the shape's own; **an edit that changes nothing sends nothing**, and the shape goes on inheriting; the first change sends a range of those characters, and the
+//! engine gives the shape a text of its own made of the master's, with the change made (`docs/editing-commands.md`, "Text"). **On a group whose `IsTextEditTarget` is FALSE the
+//! editor opens on the member on top of its stack** (`group_text.rs`), and the group stays selected. **Escape, Ctrl+Enter, or a click away ends the edit and
+//! keeps what was typed** ("Esc or a click away ends it"); Enter is a line break. Nothing is sent if the text did not change, so an edit that changes
+//! nothing is no undo step.
 //!
-//! **The box edits the characters and never the fields** (of the M3 review). A shape's text is kept in parts: the characters, the
-//! markers that start a run, and the fields with the text they show. The box holds the characters of
-//! [`diacraft_engine::draw::shown_text_view`]. Its fields are drawn under them as chips that take no keys and no pointer: shown, not typed into.
+//! **The editor edits the characters and never the fields** (of the M3 review). A shape's text is kept in parts: the characters, the
+//! markers that start a run, and the fields with the text they show. The editor holds the characters of
+//! [`diacraft_engine::draw::shown_text_view`]. Its fields are drawn in the text where they stand and are named again under the block, as chips that take no keys and no pointer:
+//! shown, not typed into.
 //! When the edit ends only the characters that changed are sent, as a range (`docs/editing-commands.md`, "Text"): the longest common prefix
 //! and suffix of the old characters and the new are left alone ([`changed_range`]), so a run's formatting and a field survive one changed
 //! letter.
 //!
-//! **A paragraph that reads right to left is edited right to left** (`bidi_text.rs`): text with a paragraph whose `Flags` is 1, or a right-to-left letter, is
-//! laid out by a layouter of ours that gives egui's galley the shape's own direction, alignment and side indents, which the engine reads for the text as it will be
-//! once it is sent (`editor_paragraphs`); all other text is laid out by egui's default layout, as it always was. The caret, the selection, Home and End and an input
-//! method's composition are egui's, whose fork orders and moves right-to-left text by the screen.
+//! **A paragraph that reads right to left is edited right to left** (`bidi_text.rs`): in text with a paragraph whose `Flags` is 1, or a right-to-left letter,
+//! egui's galley reads each row in the direction the engine reads for the text as it will be once it is sent (`editor_paragraphs`), and Home and End go to the first and last
+//! characters of a row. The rows and the places of the characters are the renderer's (`text_view.rs`). The caret, the selection and an input method's composition are egui's,
+//! whose fork orders and moves right-to-left text by the screen.
 //!
 //! **A text edit that is open is ended before anything else changes the drawing or leaves it**: a page change, Undo, Redo, Save,
 //! New, Open, the File view, an Export and the window's close all call [`DiacraftApp::commit_pending_text`] first, so a label being typed is
@@ -31,9 +34,10 @@ use diacraft_engine::draw::double_click::{DoubleClick, NO_GROUP_WINDOWS, on_doub
 use diacraft_engine::draw::{MAX_TEXT_CHARS, TextField, shown_text_view};
 use diacraft_engine::formatting::editor_paragraphs;
 use diacraft_engine::shown;
-use egui::text::{CCursor, CCursorRange};
+use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::{
-    Align2, Context, CornerRadius, Frame, Galley, Id, Key, Margin, Modifiers, Order, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Ui, vec2,
+    Context, CornerRadius, Event, FontId, Frame, Galley, Id, Key, Margin, Modifiers, Order, PointerButton, Pos2, Rect, RichText, Sense, Stroke,
+    TextBuffer, TextEdit, Ui, vec2,
 };
 use serde_json::json;
 
@@ -41,16 +45,13 @@ use super::bidi_text::{self, EditorLook};
 use super::geom::{self, P};
 use super::gesture::Gesture;
 use super::group_text;
+use super::text_view::{self, Board, Marks, Source, Target};
 use super::{Cx, LEAST_SIZE, Tool, inch};
 use crate::app::DiacraftApp;
+use crate::canvas::grid;
+use crate::canvas::page_drawing::{PageFrame, PageSettings};
 use crate::theme::{self, Tokens, size};
 
-/// The narrowest and the widest the box is made, in points.
-const LEAST_WIDTH: f32 = 96.0;
-const MOST_WIDTH: f32 = 420.0;
-/// The size of the text in the box, in points, at the zoom where the shape's own text (a sixth of an inch) is that size, held to what can be read.
-const LEAST_FONT: f32 = 10.0;
-const MOST_FONT: f32 = 40.0;
 /// The most characters of a field's result a chip shows.
 const FIELD_CHARS: usize = 40;
 
@@ -64,11 +65,11 @@ pub(super) struct NewBox {
     pub height: Option<f64>,
 }
 
-/// The width of the box `text.box` makes when it is given none, in inches (`docs/editing-commands.md`, "Text boxes and the text block"): the width
-/// the editor of a new box has.
-const BOX_WIDTH: f64 = 1.0;
+/// The size of the box `text.box` makes when it is given none, in inches (`docs/editing-commands.md`, "Text boxes and the text block"): where the editor of a new box stands until
+/// its layout is made.
+const BOX_SIZE: (f64, f64) = (1.0, 0.25);
 
-/// A text box open over a shape, or over the place a new box will be.
+/// A text editor open on a shape, or on the place a new box will be.
 pub(super) struct TextEditing {
     /// The shape being edited; 0 while the box is a new one (`new`): no shape has the `ID` 0. **It may be a member of the shape that is selected**: typing
     /// on a group goes to the member that holds its text (`group_text.rs`).
@@ -89,6 +90,8 @@ pub(super) struct TextEditing {
     fields: Vec<TextField>,
     /// The first frame: the box takes the keyboard and selects all.
     fresh: bool,
+    /// Show the blinking caret. Typing and a new box start with it visible; F2 and double-click wait for an editing key or a click.
+    armed: bool,
     /// Where the box was drawn in the last frame, to tell a click on it from one away from it.
     rect: Option<Rect>,
     /// The characters selected in the box as the last frame left them, `(start, end)` counted in characters with `start` not above `end`.
@@ -96,11 +99,11 @@ pub(super) struct TextEditing {
     selection: Option<(usize, usize)>,
     /// What is selected when the box opens: all of its characters when `None`.
     initial: Option<(usize, usize)>,
-    /// The text as the last frame laid it out, where on the screen the layout was drawn, and the room the text edit took. For the tests of what the box shows
-    /// (`edited_text_rows`, `edited_text_caret_rect`, `edited_text_area`).
+    /// The text as the last frame laid it out, where on the screen the layout stands, and the shape's text block. The canvas paints the selection from it, and the tests of what
+    /// the editor shows read it (`edited_text_rows`, `edited_text_caret_rect`, `edited_text_area`).
     shown: Option<Shown>,
-    /// How the box lays its text out when the text reads right to left or has a letter that does (`bidi_text.rs`); `None` for the box's own layout, which is all that
-    /// left-to-right text has. Read again when the text, or the drawing, has changed since `look_of`.
+    /// Which way the rows of text that reads right to left, or has a letter that does, are read (`bidi_text.rs`); `None` for text that reads left to right. Read again when the
+    /// text, or the drawing, has changed since `look_of`.
     look: Option<EditorLook>,
     look_of: Option<(u64, String)>,
 }
@@ -113,9 +116,19 @@ struct Shown {
     area: Rect,
     /// The caret as the text edit has it, with the side of a change of direction it sticks to.
     caret: Option<CCursor>,
+    /// Which characters are drawn light (`text_view.rs`).
+    light: Arc<[bool]>,
 }
 
 impl TextEditing {
+    /// What the editor edits, for its layout (`text_view.rs`).
+    fn target(&self) -> Target {
+        match self.new {
+            Some(new) => Target::New { page: self.page, new },
+            None => Target::Shape { page: self.page, id: self.id },
+        }
+    }
+
     /// Whether the characters in the box differ from the ones the shape had when the box opened.
     pub(super) fn changed(&self) -> bool {
         self.text != self.original
@@ -178,21 +191,41 @@ pub fn changed_range(old: &str, new: &str) -> Option<(usize, usize, String)> {
 
 /// `text` as a shape's text can hold it: no carriage returns, and none of the characters the file format cannot carry (the controls other than
 /// a line break and a tab, U+FFFE and U+FFFF), which a paste can bring in. The engine refuses them, and a refusal would lose the label.
-fn storable(text: &str) -> String {
-    text.chars().filter(|c| !(c.is_control() && !matches!(c, '\n' | '\t')) && !matches!(c, '\u{fffe}' | '\u{ffff}')).collect()
+pub(super) fn storable(text: &str) -> String {
+    text.chars().filter(|c| is_storable(*c)).collect()
 }
 
-/// Where the box goes on the screen for a shape whose box on the page is `lo` to `hi`: over the shape, at least [`LEAST_WIDTH`] wide.
-fn box_centre_and_width(cx: &Cx, (lo, hi): (P, P)) -> (Pos2, f32) {
-    let (a, b) = (cx.screen_at((lo.0, hi.1)), cx.screen_at((hi.0, lo.1)));
-    let rect = Rect::from_two_pos(a, b);
-    (rect.center(), rect.width().clamp(LEAST_WIDTH, MOST_WIDTH))
+/// Whether a shape's text can hold `c`.
+pub(super) fn is_storable(c: char) -> bool {
+    !(c.is_control() && !matches!(c, '\n' | '\t')) && !matches!(c, '\u{fffe}' | '\u{ffff}')
 }
 
-/// Where the box of a new text box goes on the screen: over the place it will have, at least [`LEAST_WIDTH`] wide.
-fn new_box_place(cx: &Cx, new: NewBox) -> (Pos2, f32) {
-    let width = (new.width.unwrap_or(BOX_WIDTH) * cx.view.scale()) as f32;
-    (cx.screen_at((new.x, new.y)), width.clamp(LEAST_WIDTH, MOST_WIDTH))
+/// Where a new text box will stand on the page, lower left and upper right in inches.
+fn new_box_bounds(new: NewBox) -> (P, P) {
+    let (w, h) = (new.width.unwrap_or(BOX_SIZE.0), new.height.unwrap_or(BOX_SIZE.1));
+    ((new.x - w / 2.0, new.y - h / 2.0), (new.x + w / 2.0, new.y + h / 2.0))
+}
+
+/// Whether the input of a frame edits the text or places the caret: it shows the caret (the F2 or the double click that opened the editor does not). A
+/// primary press counts inside `within`, the editor.
+fn shows_caret(input: &egui::InputState, within: Option<Rect>) -> bool {
+    use egui::ImeEvent;
+
+    input.events.iter().any(|event| match event {
+        Event::Text(_) | Event::Paste(_) | Event::Cut => true,
+        // An input method can edit without a key or text event. Empty composition notifications while idle and standalone
+        // line breaks are ignored by the text widget; an ongoing composition has already armed the caret.
+        Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) => !matches!(text.as_str(), "" | "\r" | "\n"),
+        Event::Ime(ImeEvent::DeleteSurrounding { before_chars, after_chars }) => *before_chars != 0 || *after_chars != 0,
+        Event::Ime(ImeEvent::DeleteSurroundingBytes { before_bytes, after_bytes }) => *before_bytes != 0 || *after_bytes != 0,
+        Event::Key { key, pressed: true, modifiers, .. } => {
+            use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Backspace, Delete, End, Enter, Home, PageDown, PageUp, Tab};
+            matches!(key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Home | End | PageUp | PageDown | Backspace | Delete | Enter | Tab)
+                || (modifiers.command && *key == Key::A)
+        }
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } => within.is_some_and(|rect| rect.contains(*pos)),
+        _ => false,
+    })
 }
 
 /// The two corners of the box a drag with the Text tool has made so far: the press and the pointer, each where the engine's snap puts a place (the
@@ -228,6 +261,7 @@ impl DiacraftApp {
     /// Opens the editor over the place a new text box will have. The box is made when the edit ends with characters in it.
     fn open_new_text_box(&mut self, page: u32, new: NewBox) {
         self.commit_pending_text();
+        self.ui.edit.text_canvas.forget_open();
         self.ui.edit.gesture = None;
         self.set_selection(page, Vec::new());
         self.ui.edit.text = Some(TextEditing {
@@ -239,6 +273,8 @@ impl DiacraftApp {
             text: String::new(),
             fields: Vec::new(),
             fresh: true,
+            // A new box has nothing selected: its caret shows where the words will go.
+            armed: true,
             rect: None,
             selection: None,
             initial: None,
@@ -249,10 +285,11 @@ impl DiacraftApp {
     }
 
     /// The edit of a new box ended: `text.box` with the characters typed, if there are any, and the box is selected. One command, one undo step.
-    fn commit_new_text_box(&mut self, page: u32, new: NewBox, typed: &str) {
+    /// → the box made.
+    fn commit_new_text_box(&mut self, page: u32, new: NewBox, typed: &str) -> Option<u32> {
         let text = storable(typed);
         if text.is_empty() {
-            return;
+            return None;
         }
         let mut params = json!({"page": page, "x": inch(new.x), "y": inch(new.y), "text": text});
         if let (Some(width), Some(object)) = (new.width, params.as_object_mut()) {
@@ -269,6 +306,7 @@ impl DiacraftApp {
             self.select(&[id]);
             self.keep_preview(page, &[id]);
         }
+        made
     }
 
     /// Paints the box the Text tool's drag has made so far.
@@ -308,11 +346,14 @@ impl DiacraftApp {
 
     /// Opens the text box over the one selected shape (F2, or typing on it). `typed` is only a sign that the box is opened by typing: the
     /// box sees the same key event this frame and takes it.
-    pub(super) fn edit_selected_text(&mut self, _typed: Option<String>) {
+    pub(super) fn edit_selected_text(&mut self, typed: Option<String>) {
         let Some(page) = self.current_page() else { return };
         if let [only] = self.ui.edit.selection.as_slice() {
             let id = *only;
             self.start_text(page, id);
+            if let Some(editing) = self.ui.edit.text.as_mut() {
+                editing.armed = typed.is_some();
+            }
         }
     }
 
@@ -327,6 +368,7 @@ impl DiacraftApp {
     fn open_text_box(&mut self, page: u32, id: u32, initial: Option<(usize, usize)>) {
         // A box that is open on another shape ends first: what was typed in it is kept.
         self.commit_pending_text();
+        self.ui.edit.text_canvas.forget_open();
         let Some(view) = self.session.document().and_then(|doc| shown_text_view(doc, page, id)) else { return };
         self.ui.edit.gesture = None;
         let unread = self.place_not_in_scene(page, id);
@@ -339,6 +381,7 @@ impl DiacraftApp {
             fields: view.fields,
             new: None,
             fresh: true,
+            armed: false,
             rect: None,
             selection: None,
             initial,
@@ -356,8 +399,8 @@ impl DiacraftApp {
         if self.ui.edit.scene.as_ref().is_some_and(|scene| scene.get(id).is_some()) {
             return None;
         }
+        let per_inch = self.page_read(page)?.units_per_inch;
         let doc = self.session.document()?;
-        let per_inch = diacraft_engine::draw::units_per_inch(doc, page);
         let corners = diacraft_engine::draw::shape_corners(doc, page, id)?.map(|(x, y)| (x / per_inch, y / per_inch));
         geom::bounds_of(&corners).filter(|(lo, hi)| [lo.0, lo.1, hi.0, hi.1].iter().all(|n| n.is_finite()))
     }
@@ -388,6 +431,10 @@ impl DiacraftApp {
     pub(crate) fn reopen_text(&mut self, page: u32, id: u32, selected: Option<(usize, usize)>) {
         let n = self.text_chars(page, id).unwrap_or(0);
         self.open_text_box(page, id, selected.map(|(from, to)| (from.min(n), to.min(n))));
+        // The person is in the middle of the edit: the caret goes on showing.
+        if let Some(editing) = self.ui.edit.text.as_mut() {
+            editing.armed = true;
+        }
     }
 
     /// The shape the open text box edits, if one is open over a shape (a new text box has none until its edit ends). **It may be a member of the
@@ -422,7 +469,7 @@ impl DiacraftApp {
         Some(shown.galley.pos_from_cursor(shown.caret?).translate(shown.at.to_vec2()))
     }
 
-    /// The room the text edit of the open box took on the screen in the last frame: the width the text is laid out and aligned in.
+    /// The text block of the open editor on the screen in the last frame, which the text is laid out and aligned in.
     pub fn edited_text_area(&self) -> Option<Rect> {
         self.ui.edit.text.as_ref()?.shown.as_ref().map(|shown| shown.area)
     }
@@ -444,28 +491,43 @@ impl DiacraftApp {
     /// by a program while the box was open): the markers and the fields are not touched. A failure is told in the status bar.
     pub fn commit_pending_text(&mut self) {
         let Some(editing) = self.ui.edit.text.take() else { return };
-        if let Some(new) = editing.new {
-            self.commit_new_text_box(editing.page, new, &editing.text);
-            return;
+        let before = self.session.revision();
+        let id = match editing.new {
+            Some(new) => self.commit_new_text_box(editing.page, new, &editing.text),
+            None => {
+                self.send_text(&editing);
+                Some(editing.id)
+            }
+        };
+        // The new text is drawn over its block until the page's picture has it (`text_view.rs`).
+        let (generation, revision) = (self.ui.generation, self.session.revision());
+        match id.filter(|_| revision != before) {
+            Some(id) => self.ui.edit.text_canvas.linger(generation, editing.page, revision, id),
+            None => self.ui.edit.text_canvas.forget_open(),
         }
+    }
+
+    /// Sends the characters of an editor of a shape that differ from the ones the shape shows, as a range.
+    fn send_text(&mut self, editing: &TextEditing) {
         let Some(view) = self.session.document().and_then(|doc| shown_text_view(doc, editing.page, editing.id)) else { return };
         let Some((start, end, text)) = changed_range(&view.chars, &storable(&editing.text)) else { return };
         let params = json!({"id": editing.id, "text": text, "start": start, "end": end, "page": editing.page});
         self.run_edit("shape.set_text", &params);
     }
 
-    /// One frame of the open text box: ends the edit on Escape, Ctrl+Enter or a press away from the box, and draws it.
+    /// One frame of the open editor: ends the edit on Escape, Ctrl+Enter or a press away from it, and draws it.
     pub(super) fn text_box_input(&mut self, ctx: &Context, cx: &Cx, pressed: bool, _over: Option<Pos2>) {
         let Some(editing) = &self.ui.edit.text else { return };
         let (id, unread, previous, new) = (editing.id, editing.unread, editing.rect, editing.new);
-        let place = match new {
-            Some(new) => new_box_place(cx, new),
+        let bounds = match new {
+            Some(new) => new_box_bounds(new),
             None => {
                 let Some(bounds) = self.ui.edit.scene.as_ref().and_then(|s| s.get(id)).map(|item| item.bounds).or(unread) else {
                     self.ui.edit.text = None;
+                    self.ui.edit.text_canvas.forget_open();
                     return;
                 };
-                box_centre_and_width(cx, bounds)
+                bounds
             }
         };
         let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -480,10 +542,10 @@ impl DiacraftApp {
             self.commit_pending_text();
             return;
         }
-        self.draw_text_box(ctx, cx, place);
+        self.draw_text_box(ctx, cx, bounds);
     }
 
-    /// Works out how the box lays its text out (`bidi_text.rs`), when the text in it or the drawing has changed since it was last worked out: the paragraphs of the
+    /// Works out how the rows of the text are read (`bidi_text.rs`), when the text in it or the drawing has changed since it was last worked out: the paragraphs of the
     /// shape are read as they will be once what was typed is sent (`editor_paragraphs`). A new box has no paragraph to read.
     fn refresh_look(&mut self) {
         let revision = self.session.revision();
@@ -507,16 +569,23 @@ impl DiacraftApp {
         }
     }
 
-    fn draw_text_box(&mut self, ctx: &Context, cx: &Cx, (centre, width): (Pos2, f32)) {
+    /// Draws the editor over the shape's text block: the text edit, whose rows and characters stand where the renderer has them and are never seen (`text_view.rs`), and the
+    /// fields' chips under it. `bounds` is where the shape or the new box is on the page, for a block that cannot be laid out.
+    fn draw_text_box(&mut self, ctx: &Context, cx: &Cx, bounds: (P, P)) {
         self.refresh_look();
-        let Some(editing) = self.ui.edit.text.as_mut() else { return };
         let t = Tokens::get(ctx);
-        let font = egui::FontId::proportional((cx.view.scale() as f32 / 6.0).clamp(LEAST_FONT, MOST_FONT));
-        let per_inch = cx.view.scale() as f32;
+        let generation = self.ui.generation;
+        let source = Source { session: &self.session, fonts: self.ui.format.shared.as_ref(), generation };
+        let edit_state = &mut self.ui.edit;
+        let Some(editing) = edit_state.text.as_mut() else { return };
+        let canvas = &mut edit_state.text_canvas;
+        let target = editing.target();
+        if !editing.fresh && ctx.input(|i| shows_caret(i, editing.rect)) {
+            editing.armed = true;
+        }
+        let fallback = Rect::from_two_pos(cx.screen_at(bounds.0), cx.screen_at(bounds.1));
+        let block = canvas.lay_out(&source, target, &editing.text).map_or(fallback, |placed| placed.block(cx));
         let look = editing.look;
-        // A look puts the room of the text in from the box's sides by the paragraph's indents, and the rows where its alignment says (`bidi_text.rs`).
-        let (left, right) = look.map_or((0, 0), |look| bidi_text::indents_in_points(&look, per_inch, width));
-        let align = look.map_or(Align2::CENTER_TOP, |look| Align2([look.halign, egui::Align::TOP]));
         let field = text_field_id(editing.id);
         // The box has the keyboard for as long as it is open (an area's first frame is a sizing pass that cannot take it).
         // (Unless another text field has it: the list of fonts has a box to type a name in, and the box would take the keyboard back.)
@@ -532,6 +601,8 @@ impl DiacraftApp {
                 Some((from, to)) => CCursorRange::two(CCursor::new(from), CCursor::new(to)),
                 None => CCursorRange::select_all_str(&editing.text),
             };
+            let [from, to] = range.sorted_cursors();
+            editing.selection = Some((from.index.0, to.index.0));
             state.cursor.set_char_range(Some(range));
             state.store(ctx, field);
             editing.fresh = false;
@@ -542,25 +613,41 @@ impl DiacraftApp {
         }
         let mut shown_rect = None;
         let mut chips = Vec::new();
-        egui::Area::new(Id::unique("shape_text_area")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(centre).show(ctx, |ui| {
-            let margin = Margin { left: left.saturating_add(4), right: right.saturating_add(4), top: 2, bottom: 2 };
-            Frame::new().fill(t.input_fill).stroke(Stroke::new(1.5, t.edit_line)).inner_margin(margin).show(ui, |ui| {
-                let edit = TextEdit::multiline(&mut editing.text)
-                    .id(field)
-                    .font(font.clone())
-                    .text_color(t.text)
-                    .frame(Frame::NONE)
-                    .desired_width(width - 8.0 - f32::from(left) - f32::from(right))
-                    .desired_rows(1)
-                    .char_limit(MAX_TEXT_CHARS)
-                    .align(align);
-                let out = match look {
-                    Some(look) => {
-                        let mut layouter =
-                            |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| bidi_text::lay_out(&look, ui, text, wrap_width, &font, t.text);
-                        edit.layouter(&mut layouter).show(ui)
-                    }
-                    None => edit.show(ui),
+        let ppi = cx.view.scale() as f32;
+        egui::Area::new(Id::unique("shape_text_area")).order(Order::Foreground).fixed_pos(block.left_top()).constrain(false).fade_in(false).show(
+            ctx,
+            |ui| {
+                ui.set_clip_rect(cx.area);
+                let width = block.width().max(1.0);
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                // egui paints the teal caret. The canvas paints the selection under the letters.
+                let visuals = ui.visuals_mut();
+                visuals.text_cursor.stroke = text_view::caret_stroke(&t, editing.armed);
+                visuals.selection.bg_fill = t.control_idle_fill;
+                visuals.selection.stroke = Stroke::NONE;
+                let mut light: Arc<[bool]> = Arc::from(Vec::new());
+                let out = {
+                    let mut layouter = |ui: &Ui, text: &dyn TextBuffer, wrap_width: f32| match canvas.lay_out(&source, target, text.as_str()) {
+                        Some(placed) => {
+                            let layout = text_view::galley(ui, text.as_str(), placed, look.as_ref(), ppi, t.control_idle_fill);
+                            light = layout.light;
+                            layout.galley
+                        }
+                        // A block that cannot be laid out: egui's own layout, seen.
+                        None => ui.fonts_mut(|fonts| {
+                            fonts.layout_job(LayoutJob::simple(text.as_str().to_owned(), FontId::proportional(size::LABEL), t.text, wrap_width))
+                        }),
+                    };
+                    TextEdit::multiline(&mut editing.text)
+                        .id(field)
+                        .frame(Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .desired_width(width)
+                        .desired_rows(1)
+                        .char_limit(MAX_TEXT_CHARS)
+                        .layouter(&mut layouter)
+                        .show(ui)
                 };
                 out.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Shape text"));
                 // (Kept when the box is not focused for a frame, as it is in the one where a press on the ribbon takes the keyboard.)
@@ -568,21 +655,65 @@ impl DiacraftApp {
                     let [from, to] = range.sorted_cursors();
                     editing.selection = Some((from.index.0, to.index.0));
                 }
-                // Where the galley's own origin is: the text edit paints it at `galley_pos` less the left of the galley's rectangle, which is not 0 for rows aligned to the
-                // right or the centre.
-                let origin = out.galley_pos - vec2(out.galley.rect.left(), 0.0);
+                // The block as it stands with what the box holds now: a block sized from its text moves as it is typed into.
+                let after = canvas.placed().map_or(block, |placed| placed.block(cx));
+                if after != block {
+                    ui.ctx().request_repaint();
+                }
+                // Where the galley's own origin is: the text edit paints it at `galley_pos` less the left of the galley's rectangle.
+                let origin = out.galley_pos - vec2(out.galley.rect.left(), 0.0) + (after.left_top() - block.left_top());
                 let caret = out.cursor_range.map(|range| range.primary);
-                editing.shown = Some(Shown { galley: Arc::clone(&out.galley), at: origin, area: out.response.rect, caret });
+                // The area's initial sizing pass hides its widgets. Paint just the insertion point on its normal layer until TextEdit can paint it.
+                if ui.is_sizing_pass()
+                    && editing.armed
+                    && let Some(caret) = caret
+                {
+                    let rect = out.galley.pos_from_cursor(caret).translate(origin.to_vec2());
+                    let painter = ctx.layer_painter(ui.layer_id()).with_clip_rect(cx.area);
+                    egui::text_selection::visuals::paint_text_cursor(ui, &painter, rect, 0.0);
+                }
+                editing.shown = Some(Shown { galley: Arc::clone(&out.galley), at: origin, area: after, caret, light });
+                ui.add_space(4.0);
                 chips = field_chips(ui, &t, &editing.fields);
-            });
-            shown_rect = Some(ui.min_rect().expand2(vec2(4.0, 2.0)));
-        });
+                shown_rect = Some(ui.min_rect().union(after).expand2(vec2(4.0, 2.0)));
+            },
+        );
         editing.rect = shown_rect;
         if let Some(rect) = shown_rect {
             self.note("shape.text", rect, true);
         }
         for (n, rect) in chips.into_iter().enumerate() {
             self.note(format!("shape.text.field.{n}"), rect, false);
+        }
+    }
+
+    /// Paints committed text still missing from the page's picture, then the open editor over it.
+    pub(crate) fn paint_text_editor(&mut self, painter: &egui::Painter, t: &Tokens, cx: &Cx, frame: PageFrame, settings: &PageSettings) {
+        if self.ui.edit.text.is_none() && !self.ui.edit.text_canvas.lingers() {
+            return;
+        }
+        let ppp = painter.ctx().pixels_per_point();
+        let lines = self.ui.show_grid.then(|| {
+            let [x, y] = self.grid_looks(cx.page, cx.view.scale());
+            grid::GridLines { x, y, ppp }
+        });
+        let on_screen = PageFrame { id: frame.id, rect: frame.rect, scale: frame.scale };
+        let grid = |painter: &egui::Painter| {
+            if let Some(lines) = &lines {
+                grid::paint_grid(painter, t, &cx.view, cx.area, &on_screen, settings, lines);
+            }
+        };
+        let board = Board { painter, t, cx, frame, grid: &grid };
+        let source = Source { session: &self.session, fonts: self.ui.format.shared.as_ref(), generation: self.ui.generation };
+        let arrived = self.ui.pictures.image(cx.page).map(|image| image.revision);
+        let edit = &mut self.ui.edit;
+        edit.text_canvas.paint_lingering(&board, &source, arrived);
+        if let Some(editing) = &edit.text
+            && editing.page == cx.page
+            && let Some(shown) = &editing.shown
+        {
+            let marks = Marks { galley: &shown.galley, at: shown.at, light: &shown.light, selection: editing.selection };
+            edit.text_canvas.paint_open(&board, &marks);
         }
     }
 }

@@ -325,8 +325,8 @@ fn assert_same(what: &str, a: &BTreeMap<String, Val>, b: &BTreeMap<String, Val>,
 
 /// **The third bug, BPMN.** A task dropped at 1:100 with its markers set, saved as `.odg` and read again: every cell is what it was; after a resize, the body's geometry (its corner a tenth of an
 /// inch on paper: `0.1*IF(Sheet.5!DropOnPageScale>0,...)`, 10 drawing units, which read the factor of the page's shape 5 and came out 0.1) and every marker's `NoShow` are what they were; and a marker
-/// set or cleared afterwards shows or hides as it does in the drawing that was never saved (`Sheet.5!Prop.BpmnLoopType` named the page's shape 5). (The size of a marker is a value in the file, as
-/// every member's frame is, so what a resize stretches of a marker is left to the limit that says so.)
+/// set or cleared afterwards shows or hides as it does in the drawing that was never saved (`Sheet.5!Prop.BpmnLoopType` named the page's shape 5). (The frames of the members after a resize are
+/// section 4's.)
 #[test]
 fn a_bpmn_task_read_from_an_odg_keeps_its_lengths_and_its_markers_by_the_group_it_is_in() {
     let data = [("BpmnTaskType", json!("Service")), ("BpmnLoopType", json!("Standard")), ("BpmnIsForCompensation", json!(true))];
@@ -563,6 +563,235 @@ fn every_group_master_read_from_an_odg_names_its_own_group_in_the_formulas_it_ho
                 stray.len(),
                 stray.iter().take(2).cloned().collect::<Vec<_>>().join("; ")
             ));
+        }
+    }
+    assert!(groups >= 20, "the sweep covers the group masters: {groups}");
+    assert!(failed.is_empty(), "{} group masters differ:\n{}", failed.len(), failed.join("\n"));
+}
+
+// ---- 4. the frames of a group instance's members after a resize -----------------------------------------------------------------------
+
+/// The cells of a member's frame.
+const MEMBER_FRAME: [&str; 6] = ["PinX", "PinY", "Width", "Height", "LocPinX", "LocPinY"];
+
+/// One cell of a member's frame: where it is (`m1.Width`), the formula it resolves to and its value.
+#[derive(Clone, Debug)]
+struct FrameCell {
+    key: String,
+    formula: Option<String>,
+    value: Option<f64>,
+}
+
+/// `source` with each `Sheet.<id>!` written as what `label` calls the shape the `ID` stands for: the formula of a master and the formula of a copy are then the same text when they name the same
+/// shapes of the instance.
+fn relabelled(source: &str, label: impl Fn(u32) -> String) -> String {
+    let lower = source.to_ascii_lowercase();
+    let (mut out, mut from) = (String::new(), 0);
+    while let Some(at) = lower[from..].find("sheet.") {
+        let digits_at = from + at + "sheet.".len();
+        let digits: String = lower[digits_at..].chars().take_while(char::is_ascii_digit).collect();
+        out.push_str(&source[from..digits_at]);
+        if !digits.is_empty() && lower[digits_at + digits.len()..].starts_with('!') {
+            out.push_str(&digits.parse::<u32>().map_or_else(|_| digits.clone(), &label));
+        } else {
+            out.push_str(&digits);
+        }
+        from = digits_at + digits.len();
+    }
+    out.push_str(&source[from..]);
+    out
+}
+
+/// The frame of each member of the instance `id`, through its master: the formula each cell resolves to, with the shapes it names written by their place in the instance (`Sheet.G!` for the
+/// group, `Sheet.M2!` for its third member), and the value.
+fn member_frames(d: &Document, id: u32) -> Vec<FrameCell> {
+    let at = d.find_shape(Owner::Page(first_page(d)), id).unwrap_or_else(|| panic!("no shape {id}"));
+    let res = Resolver::new(d);
+    let members: Vec<ShapeRef> = res
+        .effective_members(&at)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| if let Member::Local(child) = m { Some(child) } else { None })
+        .collect();
+    let ids: Vec<u32> = members.iter().filter_map(|m| res.shape(m).map(|s| s.id)).collect();
+    let label = |named: u32| {
+        if named == id { "G".to_owned() } else { ids.iter().position(|m| *m == named).map_or_else(|| format!("{named}?"), |k| format!("M{k}")) }
+    };
+    let mut out = Vec::new();
+    for (i, member) in members.iter().enumerate() {
+        for name in MEMBER_FRAME {
+            let found = res.resolve(&SheetRef::Shape(member.clone()), &CellAddr::direct(name));
+            let formula = found.as_ref().and_then(|f| {
+                let text = f.formula.cell?.formula.text()?;
+                // A formula found on the master names the master's shapes: each is read as the instance's.
+                Some(match &f.rebind {
+                    Some(rebind) => {
+                        relabelled(text, |n| res.rebind(rebind, n).and_then(|r| res.shape(&r)).map_or_else(|| format!("{n}?"), |s| label(s.id)))
+                    }
+                    None => relabelled(text, label),
+                })
+            });
+            let value = found.as_ref().and_then(|f| f.value.cell?.value.as_ref()?.number());
+            out.push(FrameCell { key: format!("m{i}.{name}"), formula, value });
+        }
+    }
+    out
+}
+
+/// The instance `id` made twice as wide, its lower-left corner where it was (`shape.resize`).
+fn twice_as_wide(s: &mut Session, id: u32) {
+    let page = first_page(doc(s));
+    let f = diacraft_engine::draw::shape_frame(doc(s), page, id).unwrap();
+    run(s, "shape.resize", json!({"id": id, "page": page, "x": f.x, "y": f.y, "width": f.width * 2.0, "height": f.height}));
+}
+
+/// The cell `key` of a list of frames, or a panic that says it is not there.
+fn cell_of<'a>(frames: &'a [FrameCell], key: &str) -> &'a FrameCell {
+    frames.iter().find(|c| c.key == key).unwrap_or_else(|| panic!("no {key} in {frames:?}"))
+}
+
+/// The cells whose values differ between `a` and `b`, in words with both formulas.
+fn frames_differ(a: &[FrameCell], b: &[FrameCell]) -> Vec<String> {
+    if a.len() != b.len() {
+        return vec![format!("{} cells against {}", a.len(), b.len())];
+    }
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| x.key != y.key || !matches!((x.value, y.value), (Some(p), Some(q)) if near(p, q)))
+        .map(|(x, y)| format!("{}: {:?} ({:?}) against {:?} ({:?})", x.key, x.value, x.formula, y.value, y.formula))
+        .collect()
+}
+
+/// **The case the limit named**. A BPMN task's type marker is 0.2 inch square, 0.07 inch in from the top left corner, by
+/// formulas of its master (`GUARD(0.2*IF(Sheet.5!DropOnPageScale>0,...))`, `GUARD(Sheet.5!Height-0.17*...)`), and its name's block is 0.1 inch narrower than the task. Dropped in a new drawing and made
+/// twice as wide, the marker keeps its size and place and the name's block follows the width. Saved as `.odg`, read again and made twice as wide by the same resize, the drawing read from the file
+/// stretched the marker to 0.4 inch, as a plain shape is stretched, since a member's frame was a value in the file; a `.diacraft` file kept the formulas. Now the frame of every member comes back
+/// from an `.odg` with the formulas of its master, each naming the shapes of the instance, and the two drawings are the same after the resize.
+#[test]
+fn a_bpmn_task_read_from_an_odg_keeps_its_markers_size_when_it_is_made_twice_as_wide() {
+    let dir = Dir::new();
+    let task = || {
+        let mut s = page_at(1.0);
+        let id = id_of(&drop_on(&mut s, "bpmn.task"));
+        (s, id)
+    };
+    // The drawing never saved, and two drops the same, one saved as `.odg` and one as `.diacraft`, each read again.
+    let (mut s, id) = task();
+    let before = member_frames(doc(&s), id);
+    // The type marker is the second member, the name's block the last.
+    let marker = cell_of(&before, "m1.Width");
+    assert!(marker.value.is_some_and(|w| near(w, 0.2)), "the marker is 0.2 inch wide: {marker:?}");
+    let mut from_odg = reopened(&mut task().0, &dir, "task.odg");
+    let mut from_diacraft = reopened(&mut task().0, &dir, "task.diacraft");
+    let (odg_id, diacraft_id) = (first_shape(&from_odg), first_shape(&from_diacraft));
+    let read = member_frames(doc(&from_odg), odg_id);
+    assert!(frames_differ(&before, &read).is_empty(), "the frames read from the .odg: {:#?}", frames_differ(&before, &read));
+    twice_as_wide(&mut s, id);
+    twice_as_wide(&mut from_odg, odg_id);
+    twice_as_wide(&mut from_diacraft, diacraft_id);
+    let (never, odg, native) = (member_frames(doc(&s), id), member_frames(doc(&from_odg), odg_id), member_frames(doc(&from_diacraft), diacraft_id));
+    // The drawing never saved: the marker keeps its size and its place from the top left corner, and the name's block is the new width less 0.1 inch.
+    for (key, want) in [("m1.Width", 0.2), ("m1.Height", 0.2), ("m1.PinX", 0.17), ("m1.PinY", 0.9 - 0.17), ("m5.Width", 2.8 - 0.1), ("m0.Width", 2.8)]
+    {
+        let got = cell_of(&never, key);
+        assert!(got.value.is_some_and(|v| near(v, want)), "never saved, after the resize: {key} is {want}: {got:?}");
+    }
+    assert!(frames_differ(&never, &native).is_empty(), "read from a .diacraft file and resized: {:#?}", frames_differ(&never, &native));
+    assert!(
+        frames_differ(&never, &odg).is_empty(),
+        "read from an .odg and resized, against the drawing never saved: {:#?}",
+        frames_differ(&never, &odg)
+    );
+    // The formulas are the master's, naming the shapes of the instance.
+    for key in ["m1.Width", "m1.PinY", "m5.Width"] {
+        let (a, b) = (cell_of(&never, key), cell_of(&odg, key));
+        assert_eq!(a.formula, b.formula, "{key}: the formula of the drawing never saved and of the one read from the .odg");
+    }
+    assert_eq!(check_session(&from_odg), Ok(()));
+}
+
+/// The `ID` of the member at `k` of the instance `id`.
+fn member_id(d: &Document, id: u32, k: usize) -> u32 {
+    let at = d.find_shape(Owner::Page(first_page(d)), id).unwrap();
+    d.shape(&at).and_then(|g| g.children.get(k)).map(|m| m.id).unwrap_or_else(|| panic!("no member {k} of {id}"))
+}
+
+/// **A UML class read from an `.odg` holds its size, and its compartments stay inside it**. A class is as tall as its compartments by a formula of its
+/// master, and a compartment as tall as its text needs; the file reads the class back as the box of its compartments, with no formula of its own, so the compartments
+/// keep the frames they had as values. Given six lines of attributes after the reopen, the drawing never saved grows the compartment and the class, and the one read from the `.odg` keeps both:
+/// had the compartments taken the formulas that name the class's height, the class would have stayed and the compartment under the attributes would have stood below it.
+#[test]
+fn a_uml_class_read_from_an_odg_holds_its_size_and_its_compartments_stay_inside_it_when_a_text_grows() {
+    let dir = Dir::new();
+    let class = || {
+        let mut s = page_at(1.0);
+        let id = id_of(&drop_on(&mut s, "uml-class.class"));
+        (s, id)
+    };
+    let (mut s, id) = class();
+    let mut t = reopened(&mut class().0, &dir, "class.odg");
+    let read = first_shape(&t);
+    let before = member_frames(doc(&t), read);
+    let lines = "+ one : int\n+ two : int\n+ three : int\n+ four : int\n+ five : int\n+ six : int";
+    for (session, group) in [(&mut s, id), (&mut t, read)] {
+        let member = member_id(doc(session), group, 1);
+        let page = first_page(doc(session));
+        run(session, "shape.set_text", json!({"page": page, "id": member, "text": lines}));
+    }
+    let (never, odg) = (member_frames(doc(&s), id), member_frames(doc(&t), read));
+    let grew = cell_of(&never, "m1.Height");
+    assert!(grew.value.is_some_and(|h| h > 0.6), "never saved: six lines make the compartment taller than its least: {grew:?}");
+    assert!(frames_differ(&before, &odg).is_empty(), "read from an .odg: the compartments keep their frames: {:#?}", frames_differ(&before, &odg));
+    let page = first_page(doc(&t));
+    let group = diacraft_engine::draw::shape_frame(doc(&t), page, read).unwrap();
+    for k in 0..3 {
+        let m = diacraft_engine::draw::shape_frame(doc(&t), page, member_id(doc(&t), read, k)).unwrap();
+        let (bottom, top) = (m.pin_y - m.height / 2.0, m.pin_y + m.height / 2.0);
+        assert!(bottom >= -1e-9 && top <= group.height + 1e-9, "member {k} stands inside the class: {m:?} in {group:?}");
+    }
+}
+
+/// **Every group master of the catalogue**, dropped in a new drawing, saved as `.odg`, read again and made twice as wide: each member's frame is what the same resize gives in the drawing that was
+/// never saved (a member whose frame follows the group by a share was right before; one with a fixed length, a marker, a tag, a ring inside a ring or a compartment's least height, was stretched).
+#[test]
+fn every_group_master_read_from_an_odg_and_made_twice_as_wide_has_the_member_frames_of_the_drawing_never_saved() {
+    let mut groups = 0;
+    let mut failed: Vec<String> = Vec::new();
+    for spec in all_masters().filter(|spec| spec.is_group()) {
+        let dir = Dir::new();
+        let mut s = page_at(1.0);
+        let r = drop_on(&mut s, spec.id);
+        if r["master"].is_null() {
+            continue;
+        }
+        let id = id_of(&r);
+        let mut saved = page_at(1.0);
+        drop_on(&mut saved, spec.id);
+        let mut t = reopened(&mut saved, &dir, "sweep.odg");
+        let read = first_shape(&t);
+        let page = first_page(doc(&s));
+        let f = diacraft_engine::draw::shape_frame(doc(&s), page, id).unwrap();
+        let params = json!({"id": id, "page": page, "x": f.x, "y": f.y, "width": f.width * 2.0, "height": f.height});
+        let mut t_params = params.clone();
+        t_params["id"] = json!(read);
+        t_params["page"] = json!(first_page(doc(&t)));
+        match (s.execute("shape.resize", &params), t.execute("shape.resize", &t_params)) {
+            (Ok(_), Ok(_)) => {}
+            (Err(_), Err(_)) => continue,
+            (a, b) => {
+                failed.push(format!(
+                    "{}: the resize of the drawing never saved {:?}, of the one read from the .odg {:?}",
+                    spec.id,
+                    a.is_ok(),
+                    b.is_ok()
+                ));
+                continue;
+            }
+        }
+        groups += 1;
+        let bad = frames_differ(&member_frames(doc(&s), id), &member_frames(doc(&t), read));
+        if !bad.is_empty() {
+            failed.push(format!("{}: {} cells differ, e.g. {}", spec.id, bad.len(), bad.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
         }
     }
     assert!(groups >= 20, "the sweep covers the group masters: {groups}");

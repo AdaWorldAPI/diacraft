@@ -343,7 +343,8 @@ a:hover > .arrow-out { translate: .14em -.14em; }
 
 .flow { display: grid; min-width: 0; }
 .flow ul { display: grid; margin: 0; padding: 0; list-style: none; }
-.flow-in { grid-template-columns: repeat(3, 1fr); justify-items: center; }
+/* Four equal columns whatever the types' widths, so that each type's connection point sits where its wire comes down. */
+.flow-in { grid-template-columns: repeat(4, minmax(0, 1fr)); justify-items: center; }
 .flow-out { grid-template-columns: repeat(2, 1fr); justify-items: center; }
 .node .label { flex-basis: 100%; text-align: center; color: var(--ink-muted); font-size: .64rem; letter-spacing: .1em; }
 .node code { font-size: 1em; font-weight: 600; }
@@ -355,9 +356,15 @@ a:hover > .arrow-out { translate: .14em -.14em; }
 .wire { position: relative; height: 2.9rem; color: var(--wire); }
 .wire::before, .wire::after { content: ""; position: absolute; }
 .wire i { position: absolute; bottom: .4rem; width: .7rem; height: .6rem; translate: -50% 0; background: currentColor; clip-path: polygon(0 0, 100% 0, 50% 100%); }
-/* Three types run down to one line and into the top of the window. */
-.wire-in::before { inset: 0 calc(100% / 6) auto; height: 52%; border: var(--wire-width) solid currentColor; border-top: 0; border-radius: 0 0 .65rem .65rem; }
-.wire-in::after { inset: 0 auto .9rem calc(50% - var(--wire-width) / 2); width: var(--wire-width); background: currentColor; }
+/* Four types run down to one line and into the top of the window: the outer two turn into it, the inner two drop onto it (the two lines of the background, centred on their
+   columns), and one line runs on from its middle. */
+.wire-in {
+  background:
+    linear-gradient(currentColor, currentColor) calc(37.5% - var(--wire-width) / 8) 0 / var(--wire-width) 52% no-repeat,
+    linear-gradient(currentColor, currentColor) calc(62.5% + var(--wire-width) / 8) 0 / var(--wire-width) 52% no-repeat;
+}
+.wire-in::before { inset: 0 calc(100% / 8 - var(--wire-width) / 2) auto; height: 52%; border: var(--wire-width) solid currentColor; border-top: 0; border-radius: 0 0 .65rem .65rem; }
+.wire-in::after { inset: calc(52% - var(--wire-width)) auto .9rem calc(50% - var(--wire-width) / 2); width: var(--wire-width); background: currentColor; }
 .wire-in i { left: 50%; }
 /* One line leaves the bottom of the window and branches to the two things it writes. */
 .wire-out::before { inset: 46% 25% .75rem; border: var(--wire-width) solid currentColor; border-bottom: 0; border-radius: .65rem .65rem 0 0; }
@@ -451,7 +458,7 @@ a:hover > .arrow-out { translate: .14em -.14em; }
 .feature { padding-top: 1.1rem; border-top: var(--stroke) solid var(--ink); }
 .feature h3 { display: flex; align-items: center; gap: .65rem; margin-bottom: .55rem; font-size: 1.15rem; }
 .feature p, .extra p { color: var(--ink-muted); font-size: .97rem; line-height: 1.55; }
-.extras { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem clamp(1.25rem, 2.4vw, 2.25rem); margin: clamp(1.75rem, 3vw, 2.5rem) 0 0; padding: clamp(1.5rem, 3vw, 2.25rem) 0 0; border-top: 1px solid var(--line); list-style: none; }
+.extras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem clamp(1.25rem, 2.4vw, 2.25rem); margin: clamp(1.75rem, 3vw, 2.5rem) 0 0; padding: clamp(1.5rem, 3vw, 2.25rem) 0 0; border-top: 1px solid var(--line); list-style: none; }
 .extra { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 .extra h3 { margin-bottom: .4rem; font-size: 1.15rem; }
 .extra .text-link { margin-top: .2rem; font-size: .97rem; }
@@ -466,6 +473,21 @@ a:hover > .arrow-out { translate: .14em -.14em; }
 .doodle:not(.doodle-tab)::before { inset: auto auto 1.75rem 4.15rem; }
 .doodle:not(.doodle-tab)::after { inset: auto auto .55rem 5.85rem; }
 /* A browser tab holding a page. */
+/* Doubled connection points: a shape whose top and bottom edges each hold the point it started with (ink) and the two a doubling put in the middle of the gaps beside it (teal). */
+.doodle.doodle-points::before, .doodle.doodle-points::after { content: none; }
+.doodle-points i:nth-child(1) { inset: .8rem auto auto .3rem; width: 5.4rem; height: 2.6rem; }
+.doodle-points i:nth-child(2), .doodle-points i:nth-child(3) {
+  left: .3rem;
+  width: 5.4rem;
+  height: .7rem;
+  border: 0;
+  background:
+    radial-gradient(circle closest-side, var(--wire) 0 62%, transparent 70%) 1rem 0 / .7rem .7rem no-repeat,
+    radial-gradient(circle closest-side, var(--paper-raised) 0 34%, var(--ink) 40% 62%, transparent 70%) 2.35rem 0 / .7rem .7rem no-repeat,
+    radial-gradient(circle closest-side, var(--wire) 0 62%, transparent 70%) 3.7rem 0 / .7rem .7rem no-repeat;
+}
+.doodle-points i:nth-child(2) { top: calc(.8rem + var(--stroke) / 2 - .35rem); }
+.doodle-points i:nth-child(3) { top: calc(3.4rem - var(--stroke) / 2 - .35rem); }
 .doodle-tab i:nth-child(1) { inset: .2rem auto auto 0; width: 2.4rem; height: .95rem; border-bottom: 0; border-color: var(--wire); border-radius: .35rem .35rem 0 0; background: var(--teal-wash); }
 .doodle-tab i:nth-child(2) { inset: .2rem auto auto 2.3rem; width: 1.9rem; height: .95rem; border-bottom: 0; border-radius: .35rem .35rem 0 0; }
 .doodle-tab::after { content: ""; position: absolute; inset: 1.1rem auto auto 0; width: 6.2rem; height: 2.7rem; border: var(--stroke) solid var(--ink); border-radius: 0 .35rem .35rem .35rem; background: linear-gradient(var(--wire), var(--wire)) .6rem .7rem / 2.6rem var(--wire-width) no-repeat, linear-gradient(var(--line-strong), var(--line-strong)) .6rem 1.3rem / 4.4rem 1px no-repeat, linear-gradient(var(--line-strong), var(--line-strong)) .6rem 1.8rem / 3.2rem 1px no-repeat, var(--paper-raised); }
@@ -678,11 +700,6 @@ footer .ruler { border-top: 0; }
 .toc a::after { content: ""; align-self: center; width: .6rem; height: .6rem; border: var(--stroke) solid var(--wire); border-radius: 50%; }
 .toc a:hover { color: var(--teal); }
 .toc a:hover::after { background: var(--wire); }
-/* A row that holds a list of its own (the changelog's sections of 0.2.0): its rows are numbered under it (04.01), set in under its text and a size smaller, and the last of them closes on the row's own rule. */
-.toc ol ol { margin: 0 0 0 2.1rem; border-top: 1px solid var(--line); }
-.toc ol ol li:last-child { border-bottom: 0; }
-.toc ol ol a { grid-template-columns: 2.6rem minmax(0, 1fr) auto; padding-block: .5rem; font-size: .95rem; }
-.toc ol ol a::before { content: counters(toc, ".", decimal-leading-zero); }
 .rail-note { color: var(--ink-muted); font-size: .95rem; line-height: 1.55; }
 
 /* The text */
@@ -692,11 +709,10 @@ footer .ruler { border-top: 0; }
 .prose h2 { margin-bottom: 1.1rem; font-size: var(--text-xl); letter-spacing: -.015em; line-height: 1.15; }
 .prose > section > h2::before { content: counter(sec, decimal-leading-zero); display: block; margin-bottom: .7rem; color: var(--teal); font: 500 var(--text-xs)/1 var(--font-mono); letter-spacing: .09em; }
 .prose h3 { margin: 1.75rem 0 .5rem; }
-.prose > section > section { counter-increment: subsec; }
-.prose > section { counter-reset: subsec; }
-.prose > section > * + section { margin-top: clamp(1.75rem, 3vw, 2.5rem); }
-.prose > section > section > h3 { margin-top: 0; font-size: var(--text-l); }
-.prose > section > section > h3::before { content: counter(sec, decimal-leading-zero) "." counter(subsec, decimal-leading-zero); display: block; margin-bottom: .5rem; color: var(--teal); font: 500 var(--text-xs)/1 var(--font-mono); letter-spacing: .09em; }
+/* The changelog is one flat section per release, newest first: each release heading and its row in the rail keep the two-digit number of the sections above (01 for the newest), each release shows its date under its heading, and its theme headings carry no number. */
+.doc-changelog .prose > section > h2 { margin-bottom: 0; }
+.doc-changelog .release-date { margin: .45rem 0 1.25rem; color: var(--ink-muted); font: 500 var(--text-xs)/1.4 var(--font-mono); letter-spacing: .09em; text-transform: uppercase; }
+.doc-changelog .prose h3 { margin: 1.85rem 0 .7rem; font-size: var(--text-l); }
 .prose p, .prose ul, .prose ol { max-width: var(--measure-read); }
 .prose p + p, .prose p + ul, .prose p + ol, .prose ul + p, .prose ol + p, .prose .table-scroll + p, .prose figure + p { margin-top: 1.1rem; }
 .prose ul, .prose ol { margin: 0; padding: 0; list-style: none; }
@@ -860,6 +876,10 @@ footer .ruler { border-top: 0; }
   .formats .head-split { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: var(--split-gap); }
   .format-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(1.25rem, 2.4vw, 2.25rem); }
   .legend { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Two to a row, and a third alone takes the row's whole width. */
+  .extras { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .extras .extra:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .extras .extra:last-child:nth-child(odd) p { max-width: var(--measure-read); }
   .consoles { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 2.5rem; }
   .console-col { grid-template-rows: none; grid-row: auto; }
   .get { --pad: calc(var(--grid-step) * 3); }
@@ -977,7 +997,7 @@ footer .ruler { border-top: 0; }
 /* The list of a page's sections marks the section that is being read: each section is a timeline of its own, seen through a band a third of the way down the screen, and
    its row in the list takes the teal, and the point at the end of the row is filled, while the section crosses that band. Nothing moves, so this is for every reader whose browser can do it. */
 @supports (animation-timeline: view()) and (timeline-scope: --a) {
-  .doc { timeline-scope: --sec-1, --sec-2, --sec-3, --sec-4, --sec-5, --sec-6, --sec-7, --sec-8, --sec-9, --sec-10, --sec-11, --sec-12, --sec-13, --sec-14, --sec-15, --sec-16, --sub-1, --sub-2, --sub-3, --sub-4, --sub-5, --sub-6, --sub-7, --sub-8; }
+  .doc { timeline-scope: --sec-1, --sec-2, --sec-3, --sec-4, --sec-5, --sec-6, --sec-7, --sec-8, --sec-9, --sec-10, --sec-11, --sec-12, --sec-13, --sec-14, --sec-15, --sec-16; }
   .prose > section { view-timeline-inset: 30% 66%; }
   .prose > section:nth-of-type(1) { view-timeline-name: --sec-1; }
   .prose > section:nth-of-type(2) { view-timeline-name: --sec-2; }
@@ -995,15 +1015,6 @@ footer .ruler { border-top: 0; }
   .prose > section:nth-of-type(14) { view-timeline-name: --sec-14; }
   .prose > section:nth-of-type(15) { view-timeline-name: --sec-15; }
   .prose > section:nth-of-type(16) { view-timeline-name: --sec-16; }
-  .prose > section > section { view-timeline-inset: 30% 66%; }
-  .prose > section > section:nth-of-type(1) { view-timeline-name: --sub-1; }
-  .prose > section > section:nth-of-type(2) { view-timeline-name: --sub-2; }
-  .prose > section > section:nth-of-type(3) { view-timeline-name: --sub-3; }
-  .prose > section > section:nth-of-type(4) { view-timeline-name: --sub-4; }
-  .prose > section > section:nth-of-type(5) { view-timeline-name: --sub-5; }
-  .prose > section > section:nth-of-type(6) { view-timeline-name: --sub-6; }
-  .prose > section > section:nth-of-type(7) { view-timeline-name: --sub-7; }
-  .prose > section > section:nth-of-type(8) { view-timeline-name: --sub-8; }
   .toc > ol > li:nth-child(1) { --section: --sec-1; }
   .toc > ol > li:nth-child(2) { --section: --sec-2; }
   .toc > ol > li:nth-child(3) { --section: --sec-3; }
@@ -1020,16 +1031,12 @@ footer .ruler { border-top: 0; }
   .toc > ol > li:nth-child(14) { --section: --sec-14; }
   .toc > ol > li:nth-child(15) { --section: --sec-15; }
   .toc > ol > li:nth-child(16) { --section: --sec-16; }
-  .toc ol ol > li:nth-child(1) { --section: --sub-1; }
-  .toc ol ol > li:nth-child(2) { --section: --sub-2; }
-  .toc ol ol > li:nth-child(3) { --section: --sub-3; }
-  .toc ol ol > li:nth-child(4) { --section: --sub-4; }
-  .toc ol ol > li:nth-child(5) { --section: --sub-5; }
-  .toc ol ol > li:nth-child(6) { --section: --sub-6; }
-  .toc ol ol > li:nth-child(7) { --section: --sub-7; }
-  .toc ol ol > li:nth-child(8) { --section: --sub-8; }
   .toc a { animation: row-on-screen linear both; animation-timeline: var(--section); animation-range: cover 0% cover 100%; }
   .toc a::after { animation: on-screen linear both; animation-timeline: var(--section); animation-range: cover 0% cover 100%; }
+}
+/* Under 24.25rem the four columns are narrower than the longest type at the small screens' size: the types are set smaller, so each fits its column. */
+@media (max-width: 24.25rem) {
+  .flow-in .node { padding-inline: .3rem; font-size: .62rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .hero-copy > * { animation: rise .7s var(--ease) both; }
@@ -1041,6 +1048,7 @@ footer .ruler { border-top: 0; }
   .flow-in li:nth-child(1) .node { animation-delay: .25s; }
   .flow-in li:nth-child(2) .node { animation-delay: .33s; }
   .flow-in li:nth-child(3) .node { animation-delay: .41s; }
+  .flow-in li:nth-child(4) .node { animation-delay: .49s; }
   .wire-in { animation: draw-down .55s cubic-bezier(.6, 0, .3, 1) .6s both; }
   .window::after { animation: select .45s var(--ease) 1.1s both; }
   .wire-out { animation: draw-down .55s cubic-bezier(.6, 0, .3, 1) 1.4s both; }

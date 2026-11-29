@@ -553,12 +553,13 @@ fn read_diagram(el: El, position: usize, span: u64, ids: &mut HashSet<String>, r
 }
 
 /// Walks the file in `bytes`, of the kind `kind` ([`Kind::Document`] or [`Kind::Page`]), and hands each page to `page`, one at a time, so that what is held is one page's
-/// tree. The reader of the cells is the closure `page` is.
+/// tree. The reader of the cells is the closure `page` is. **It is given the root `mxfile` element's start tag with each page** (none for a file that is one page), so that
+/// what the element says of the whole file (its `vars`) is known before the first page is built, which its placeholders look names up in.
 pub(crate) fn walk(
     bytes: &[u8],
     kind: Kind,
     reading: &mut Reading<'_>,
-    mut page: impl FnMut(&mut Reading<'_>, Page) -> Result<(), DrawioError>,
+    mut page: impl FnMut(&mut Reading<'_>, Option<&El>, Page) -> Result<(), DrawioError>,
 ) -> Result<Walked, DrawioError> {
     let options = ParseOptions { allow_us_ascii: true, ..ParseOptions::default() };
     if kind != Kind::Document {
@@ -588,7 +589,7 @@ pub(crate) fn walk(
             reading.charge(Unit::Pages, 1)?;
             let span = u64::try_from(pull.position().saturating_sub(before)).unwrap_or(u64::MAX);
             let read = read_diagram(child, position, span, &mut ids, reading)?;
-            page(reading, read)?;
+            page(reading, Some(&head), read)?;
         }
         pull.finish().map_err(|e| xml_refusal(&e))
     })();
@@ -604,7 +605,7 @@ fn walk_page(
     bytes: &[u8],
     options: ParseOptions,
     reading: &mut Reading<'_>,
-    page: &mut impl FnMut(&mut Reading<'_>, Page) -> Result<(), DrawioError>,
+    page: &mut impl FnMut(&mut Reading<'_>, Option<&El>, Page) -> Result<(), DrawioError>,
 ) -> Result<Walked, DrawioError> {
     reading.report.form = Form::Page;
     let len = bytes.len() as u64;
@@ -634,6 +635,6 @@ fn walk_page(
         }
         _ => return Err(DrawioError::not_a_drawing()),
     };
-    page(reading, read)?;
+    page(reading, None, read)?;
     Ok(Walked::default())
 }

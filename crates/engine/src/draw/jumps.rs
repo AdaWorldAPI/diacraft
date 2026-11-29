@@ -49,6 +49,7 @@ use super::route::P;
 use super::rows::{self, Seg};
 use super::scan;
 use super::style::{PathStyle, path_style};
+use super::worked::Worked;
 
 /// The most connectors that take part; a page with more has no jumps made, so that the work is the connectors and their crossings and no more.
 pub const MAX_PARTICIPANTS: usize = 2_000;
@@ -479,17 +480,31 @@ fn crosses(points: &[P], route: &[P], work: &mut u64) -> Option<bool> {
 }
 
 /// Rebuilds the jumps after connectors `rerouted` were routed (or removed): theirs, and those of every connector that crosses their old route (in
-/// `before`) or their new one. With `all` every connector's are rebuilt (the page's jump cells changed).
+/// `before`) or their new one. With `all` every connector's are rebuilt (the page's jump cells changed). What reads the routes written
+/// is worked out too, in the budget a commit has.
 pub(crate) fn refresh(doc: &mut Document, before: &Document, page: u32, rerouted: &[u32], all: bool) -> Result<(), Problem> {
+    let rewritten = rewrite(doc, before, page, rerouted, all)?;
+    // The rows are written after the recalculation of the edit that moved the connectors, so what reads a route that was given a hop, or lost one (a shape tied to it by
+    // `POINTALONGPATH`, a text that shows its length), is worked out now, and nothing else is (`Changes::only_if_read`). A recalculation that runs out of its budget is no refusal of
+    // the edit, whose jumps are made: what reads the routes holds what it held, as it did before it was worked out here, so the result is let go.
+    if !rewritten.is_empty() {
+        let _ = super::settle::recalculate_written(doc, page, &rewritten, Vec::new());
+    }
+    Ok(())
+}
+
+/// [`refresh`] without the recalculation of what reads the routes it writes, which is then the caller's to make: a routing works it out with the routes it wrote itself, within the steps it was
+/// given. → the connectors whose routes were written.
+pub(super) fn rewrite(doc: &mut Document, before: &Document, page: u32, rerouted: &[u32], all: bool) -> Result<Vec<ShapeRef>, Problem> {
     let writes = {
         let reader = Reader::new(doc);
         let settings = Settings::of_page(&reader, page);
         let mut rows_left = MAX_JUMP_ROWS;
-        let Some(parts) = participants(doc, &reader, page, &mut rows_left) else { return Ok(()) };
+        let Some(parts) = participants(doc, &reader, page, &mut rows_left) else { return Ok(Vec::new()) };
         // With the page's code at 0 only a connector with a code of its own (2, always) can carry a jump, and none does at an edit that changes
         // none: nothing to rebuild unless the page's cells were just changed.
         if !all && settings.code == 0 && !parts.iter().any(|p| p.code != 0) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut work = MAX_WORK;
         let changed: BTreeSet<u32> = rerouted.iter().copied().collect();
@@ -497,7 +512,7 @@ pub(crate) fn refresh(doc: &mut Document, before: &Document, page: u32, rerouted
         if all {
             affected.extend(0..parts.len());
         } else {
-            let Some(mut routes) = old_routes(before, page, rerouted, &mut rows_left) else { return Ok(()) };
+            let Some(mut routes) = old_routes(before, page, rerouted, &mut rows_left) else { return Ok(Vec::new()) };
             for (i, part) in parts.iter().enumerate() {
                 if changed.contains(&part.id) {
                     affected.insert(i);
@@ -515,7 +530,7 @@ pub(crate) fn refresh(doc: &mut Document, before: &Document, page: u32, rerouted
                             affected.insert(i);
                         }
                         Some(false) => {}
-                        None => return Ok(()),
+                        None => return Ok(Vec::new()),
                     }
                 }
             }
@@ -525,15 +540,16 @@ pub(crate) fn refresh(doc: &mut Document, before: &Document, page: u32, rerouted
         // A connector on a locked layer takes no jump and loses none: its route is rows of its own, which a locked shape does not have written.
         // It still crosses the others, which carry a jump over it as the page's code gives them one.
         let mut locks = super::layers::Locks::default();
+        let worked = Worked::new(doc);
         for &i in &affected {
             let Some(me) = parts.get(i) else { continue };
             if let Some(shape) = doc.shape(&me.at)
-                && locks.of(doc, page, shape)?.is_some()
+                && locks.of(&worked, page, shape, || SheetRef::Shape(me.at.clone()))?.is_some()
             {
                 continue;
             }
             let others: Vec<&Part> = everyone.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| *p).collect();
-            let Some(path) = path_of(me, &others, &settings, &mut work) else { return Ok(()) };
+            let Some(path) = path_of(me, &others, &settings, &mut work) else { return Ok(Vec::new()) };
             // A connector is rewritten only when its route changes: a hop is made, taken away or moved. One that has no hop and needs none keeps the rows it has,
             // though they are not the rows this writes. For a connector the command did not route, which the rebuild reached because its legs cross the old or the
             // new route of one that was, they are a route a file made, or a point on a leg, which a rebuild takes out: rewriting them changed a connector nobody
@@ -544,7 +560,7 @@ pub(crate) fn refresh(doc: &mut Document, before: &Document, page: u32, rerouted
             if is_plain(&path) {
                 // The look at the rows is charged to the budget of the rebuild, before it is made.
                 if !spend(&mut work, route_row_count(doc, &me.at)) {
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 if current_rows(doc, &me.at).as_deref().is_some_and(rows_are_plain) {
                     continue;
@@ -567,13 +583,7 @@ pub(crate) fn refresh(doc: &mut Document, before: &Document, page: u32, rerouted
         WRITTEN.with(|c| c.set(c.get().saturating_add(1)));
         rewritten.push(ShapeRef { owner: Owner::Page(page), path });
     }
-    // The rows are written after the recalculation of the edit that moved the connectors, so what reads a route that was given a hop, or lost one (a shape tied to it by
-    // `POINTALONGPATH`, a text that shows its length), is worked out now, and nothing else is (`Changes::only_if_read`). A recalculation that runs out of its budget is no refusal of
-    // the edit, whose jumps are made: what reads the routes holds what it held, as it did before it was worked out here, so the result is let go.
-    if !rewritten.is_empty() {
-        let _ = super::settle::recalculate_written(doc, page, &rewritten, Vec::new());
-    }
-    Ok(())
+    Ok(rewritten)
 }
 
 #[cfg(test)]

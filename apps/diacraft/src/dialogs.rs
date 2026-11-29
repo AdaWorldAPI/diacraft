@@ -18,13 +18,18 @@ const DIACRAFT_EXTENSIONS: [&str; 3] = ["diacraft", "diacraft-template", "diacra
 /// back as a flat file, and which Save As does not offer).
 const OTHER_EXTENSIONS: [&str; 9] = ["vsdx", "vsdm", "vssx", "vssm", "vstx", "vstm", "odg", "otg", "fodg"];
 
+/// The extensions of a draw.io diagram: `.drawio` and `.dio` only, as the owner ruled on 2026-11-26. `file.open` reads a diagram by its bytes whatever it is called, a `.xml`
+/// that draw.io's export writes among them, so the dialog does not list that name (it would list every XML file there is), and "All files" shows it.
+const DRAWIO_EXTENSIONS: [&str; 2] = ["drawio", "dio"];
+
 /// The filters of the Open dialog, in the order it lists them, the first the one it selects: DiaCraft's own files, then the other formats as they were before 0.2 (named by
-/// the product of the VSDX types, as the Save dialog's labels are: owner, 2026-11-23), then every file so a file with another name can be tried (the window
-/// says plainly if it is not a drawing).
-fn open_filters() -> [(&'static str, &'static [&'static str]); 3] {
+/// the product of the VSDX types, as the Save dialog's labels are: owner, 2026-11-23), then draw.io diagrams (the label is the owner's, 2026-11-26, once the terms of the name were read),
+/// then every file so a file with another name can be tried (the window says plainly if it is not a drawing).
+fn open_filters() -> [(&'static str, &'static [&'static str]); 4] {
     [
         ("DiaCraft drawings", &DIACRAFT_EXTENSIONS),
         ("Visio and OpenDocument drawings, stencils and templates", &OTHER_EXTENSIONS),
+        ("draw.io diagrams (*.drawio, *.dio)", &DRAWIO_EXTENSIONS),
         ("All files", &["*"]),
     ]
 }
@@ -70,6 +75,10 @@ pub fn picture_picker() -> FilePicker {
 pub fn save_picker() -> SavePicker {
     Arc::new(|request: SaveRequest| {
         let mut dialog = rfd::FileDialog::new().set_title("Save the drawing").set_file_name(request.name.as_str());
+        // The drawing made of a diagram has no file: the dialog starts in the folder the diagram came from.
+        if let Some(directory) = &request.directory {
+            dialog = dialog.set_directory(directory);
+        }
         for kind in &request.kinds {
             dialog = dialog.add_filter(kind.label, &[kind.extension]);
         }
@@ -129,19 +138,28 @@ mod tests {
     fn the_filter_names_exactly_the_extensions_file_open_takes() {
         // The engine's command lists them in its parameter doc; a change in one must be a change in both.
         let command = diacraft_engine::find_command("file.open").map(|c| c.params).unwrap_or_default();
-        for extension in DIACRAFT_EXTENSIONS.iter().chain(OTHER_EXTENSIONS.iter()) {
+        let filters = open_filters();
+        let listed: Vec<&str> = filters.iter().flat_map(|(_, extensions)| extensions.iter().copied()).filter(|e| *e != "*").collect();
+        for extension in &listed {
             assert!(names(command, extension), ".{extension} is not in the engine's doc of file.open: {command}");
         }
+        // The two types of a draw.io diagram are listed and the engine's doc names them; `.xml`, which `file.open` reads by its bytes, is not listed (owner, 2026-11-26).
+        for extension in ["drawio", "dio"] {
+            assert!(listed.contains(&extension), ".{extension} is in the Open dialog");
+        }
+        assert!(!listed.contains(&"xml"), "the dialog lists only .drawio and .dio of the draw.io types");
+        assert!(command.contains("a .xml among them"), "the engine's doc says a .xml opens by its bytes: {command}");
         assert!(OTHER_EXTENSIONS.contains(&"odg"), "the Open filter accepts an .odg");
         assert!(OTHER_EXTENSIONS.contains(&"otg"), "and an .otg, the drawing template: the engine opens it, and the dialog must list it");
         assert!(OTHER_EXTENSIONS.contains(&"fodg"), "and a flat .fodg, which the engine opens by what the file is");
     }
 
     /// The Open dialog lists "DiaCraft drawings" first (the filter it selects), with the three types of DiaCraft's own format, then the formats as they were,
-    /// then every file; and between them the filters hold every type `file.open` takes, none twice.
+    /// then draw.io diagrams, then every file; and between them the filters hold every type `file.open` takes, none twice.
     #[test]
     fn the_open_filter_lists_diacraft_drawings_first() {
         let filters = open_filters();
+        assert_eq!(filters.len(), 4, "DiaCraft's own, the other formats, draw.io diagrams, and every file");
         assert_eq!(filters[0], ("DiaCraft drawings", &["diacraft", "diacraft-template", "diacraft-stencil"][..]));
         assert_eq!(
             filters[1].1,
@@ -150,13 +168,15 @@ mod tests {
         );
         // The owner, 2026-11-23: the filter names the VSDX types by their product, as the Save dialog's labels do.
         assert_eq!(filters[1].0, "Visio and OpenDocument drawings, stencils and templates");
-        assert_eq!(filters[2], ("All files", &["*"][..]), "and every file last");
-        let mut listed: Vec<&str> = filters[..2].iter().flat_map(|(_, extensions)| extensions.iter().copied()).collect();
+        // The owner, 2026-11-26 (done, Q1 settled): the label and its two types, between the other formats and "All files".
+        assert_eq!(filters.get(2), Some(&("draw.io diagrams (*.drawio, *.dio)", &["drawio", "dio"][..])), "draw.io diagrams: those two types only");
+        assert_eq!(filters.get(3), Some(&("All files", &["*"][..])), "and every file last");
+        let mut listed: Vec<&str> = filters.iter().take(3).flat_map(|(_, extensions)| extensions.iter().copied()).collect();
         let count = listed.len();
         listed.sort_unstable();
         listed.dedup();
         assert_eq!(listed.len(), count, "no type is in two filters");
-        assert_eq!(count, 12, "the three of DiaCraft's own and the nine of the other formats");
+        assert_eq!(count, 14, "the three of DiaCraft's own, the nine of the other formats and the two of draw.io");
     }
 
     /// The Open Stencil dialog takes DiaCraft's stencil beside the VSDX ones, and these are exactly the types `stencil.open` takes.

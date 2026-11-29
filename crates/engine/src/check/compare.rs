@@ -1291,7 +1291,12 @@ impl<'d> Compare<'d> {
         if let Some(wanted) = before.ext.get() {
             let found = after.ext.get();
             let have: &[diacraft_doc::Held] = found.map_or(&[], |f| f.odf.held.as_slice());
-            let lost = self.held_lost(&wanted.odf.held, have);
+            let lost = kept::held_lost_with_outline(&wanted.odf.held, have, &self.meter, || {
+                let Some(found) = found else { return false };
+                let children = &found.odf.kept.kept;
+                !self.meter.charge(children.len().saturating_add(before.sheet.sections.len()))
+                    || diacraft_odg::write::matches_flipped_outline(&before.sheet, children)
+            });
             flags |= self.flags(lost, "a held value of the shape did not come back");
             let empty = diacraft_doc::Kept::default();
             let kept = found.map_or(&empty, |f| &f.odf.kept);

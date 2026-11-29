@@ -21,7 +21,13 @@
 //! the PNG: [`Target::min_stroke`] is 1) draws a stroke under a pixel **one pixel wide, in the line's full colour and see-through share**, and a
 //! writer of SVG or PDF (0) writes the **true width** and leaves the pixels to the reader. The rule covers a shape's outline, its shadow's
 //! outline, the strokes of a hollow line end, the pens of a metafile picture and the stand-in for a picture that is not drawn; it leaves the
-//! hatch marks of a fill pattern (our own artwork) and the thickening of a made-up bold alone. The line is not snapped to the pixel grid.
+//! hatch marks of a fill pattern (our own artwork) and the thickening of a made-up bold alone. **A thin straight run along the pixel grid is
+//! drawn on the middles of pixels** on screen: where a shape's outline or a connector has a weight of at most 1.5 device pixels
+//! (`dash::SNAP_MAX_PX`) and a subpath only of segments along the rows and columns, each row's line goes to the middle of the pixel row it
+//! falls in (the one below, for a line on the edge of two) and each column's likewise, keeping its own width, so it shows full colour on whole
+//! pixels; its ends along it, its line ends and its dashes stay where they were, and a slanted or curved subpath, a wider line, a compound
+//! line and every export (including PNG) keep the drawing's place. The target app's screen draws 0.24, 0.75 and 1 point so at 100% display scaling (1.32
+//! pixels and less) and 1 point (1.67 pixels) where it falls at 125%; the 1.5 between is our rule, the same at every density.
 //! **What stays the line's own weight:** the size of a line end and the dashes, whose marks and gaps are laid out in weights
 //! of the line, not of the width it is drawn at; the caps' share is taken out of each mark so that a mark is as long as seen as the pattern says.
 //! A weight of 0 is one device pixel on a raster at any zoom and a quarter point in a file, with `S` taking weight 0. PDF's own
@@ -82,6 +88,7 @@ mod placeholder;
 pub mod print;
 mod read;
 mod record;
+mod shape_text;
 mod share;
 mod skips;
 mod style;
@@ -102,11 +109,13 @@ use kurbo::Affine;
 
 pub use clock::Clock;
 pub use diacraft_fonts::Face;
+pub use diacraft_text::{GlyphRun, Laid, Line, PlacedGlyph};
 pub use face::{FaceReader, with_face_reader};
 pub use geometry::{geom_rows, geom_rows_worked};
 pub use limits::{Cancel, Limits};
 pub use par::{MAX_THREADS, ParStats, Parallel, default_threads, threads_from};
 pub use read::{UNSAVED_STEPS, Val as CellValue, read_cell, read_cell_within};
+pub use shape_text::ShapeText;
 pub use skips::{SkipKind, Skipped};
 pub use target::{Gradient, GradientKind, GradientStop, Paint, Refused, ShapeLabel, Target, TextRun, TextSource};
 pub use vello_cpu::Pixmap;
@@ -131,6 +140,20 @@ pub struct View {
 }
 
 impl View {
+    fn raster_size(&self) -> Result<(u16, u16), Rendered> {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        if self.width == 0 || self.height == 0 || self.width > MAX_VIEW_SIDE || self.height > MAX_VIEW_SIDE || pixels > MAX_VIEW_PIXELS {
+            return Err(Rendered::refused(format!("a view of {} by {} pixels", self.width, self.height)));
+        }
+        if !self.to_px.as_coeffs().iter().all(|c| c.is_finite()) {
+            return Err(Rendered::refused("a view transform that is not a number".to_owned()));
+        }
+        match (u16::try_from(self.width), u16::try_from(self.height)) {
+            (Ok(w), Ok(h)) => Ok((w, h)),
+            _ => Err(Rendered::refused("a view too wide for the rasteriser".to_owned())),
+        }
+    }
+
     /// The view of a whole page at `px_per_inch` pixels to a paper inch, the page's top-left corner at the pixel origin: the transform
     /// flips y. `None` for a page the document lacks, or one without a size. The size is the page's, rounded up.
     pub fn fit_page(doc: &Document, page: PageId, px_per_inch: f64) -> Option<View> {
@@ -198,6 +221,8 @@ pub struct Renderer {
     cancel: Option<Cancel>,
     /// The walk is a print's (`print.rs`): shapes marked non-printing and layers marked unprinted are left off.
     print: bool,
+    /// Align thin outlines with screen pixels. A PNG export rasterises at the drawing coordinates.
+    snap_strokes: bool,
     /// How the sheets of a print show their colours (`print.rs`, `gray.rs`): a page drawn for the screen or an export never reads it.
     print_color: print::PrintColor,
     /// How many threads a frame is drawn on (`par.rs`): one until the caller says.
@@ -211,6 +236,8 @@ pub struct Renderer {
     work_done: u64,
     /// What the frames of one document worked out for the cells that hold a formula and no saved value, when the caller keeps it.
     worked: Option<Arc<WorkedCache>>,
+    /// The shape whose text the frames leave out ([`Renderer::set_omitted_text`]).
+    omit_text: Option<(PageId, u32)>,
 }
 
 impl Default for Renderer {
@@ -241,6 +268,7 @@ impl Renderer {
             caches: text::Caches::default(),
             cancel: None,
             print: false,
+            snap_strokes: true,
             print_color: print::PrintColor::Color,
             par: Parallel::SINGLE,
             share_caches: Vec::new(),
@@ -248,6 +276,7 @@ impl Renderer {
             clock: Clock::system(),
             work_done: 0,
             worked: None,
+            omit_text: None,
         }
     }
 
@@ -358,18 +387,11 @@ impl Renderer {
     /// Never panics: a view that is too large, a page the document lacks and a bug in drawing each give a result with the reason in
     /// [`Rendered::skipped`].
     pub fn render(&mut self, doc: &Document, page: PageId, view: &View) -> Rendered {
-        let pixels = u64::from(view.width) * u64::from(view.height);
-        if view.width == 0 || view.height == 0 || view.width > MAX_VIEW_SIDE || view.height > MAX_VIEW_SIDE || pixels > MAX_VIEW_PIXELS {
-            return Rendered::refused(format!("a view of {} by {} pixels", view.width, view.height));
-        }
-        let coeffs = view.to_px.as_coeffs();
-        if !coeffs.iter().all(|c| c.is_finite()) {
-            return Rendered::refused("a view transform that is not a number".to_owned());
-        }
-        let (Ok(w), Ok(h)) = (u16::try_from(view.width), u16::try_from(view.height)) else {
-            return Rendered::refused("a view too wide for the rasteriser".to_owned());
+        let (w, h) = match view.raster_size() {
+            Ok(size) => size,
+            Err(refused) => return refused,
         };
-        let blank = || vec![0u8; usize::try_from(pixels).unwrap_or(0).saturating_mul(4)];
+        let blank = || vec![0u8; usize::from(w) * usize::from(h) * 4];
         if doc.page(page).is_none() {
             let mut skips = Skips::default();
             skips.note(SkipKind::NoSuchPage, || format!("page {page}"));
@@ -470,7 +492,7 @@ impl Renderer {
         if let Some(clip) = clip {
             canvas.push_clip(clip);
         }
-        let skips = self.walk_started(doc, page, &mut canvas, started);
+        let skips = self.walk_started(doc, page, &mut canvas, started, None);
         if skips.has(SkipKind::Cancelled) {
             return Ok((Vec::new(), skips));
         }
@@ -488,11 +510,18 @@ impl Renderer {
 
     /// The walk of a page and its backgrounds onto `target`.
     fn walk<T: Target>(&mut self, doc: &Document, page: PageId, target: &mut T) -> Skips {
-        self.walk_started(doc, page, target, self.clock.now())
+        self.walk_started(doc, page, target, self.clock.now(), None)
     }
 
     /// As [`Renderer::walk`] for a frame that began at `started` (a reading of the renderer's clock): the frame's time budget counts from there.
-    fn walk_started<T: Target>(&mut self, doc: &Document, page: PageId, target: &mut T, started: std::time::Duration) -> Skips {
+    fn walk_started<T: Target>(
+        &mut self,
+        doc: &Document,
+        page: PageId,
+        target: &mut T,
+        started: std::time::Duration,
+        split: Option<frame::TextSplit<'_, T>>,
+    ) -> Skips {
         let mut eval = eval_ctx();
         let cx = Cx::new(doc, &mut eval).with_kept(self.worked.as_ref());
         let mut frame = Frame::new(&cx, target, &self.fonts, &mut self.caches, self.limits);
@@ -500,6 +529,9 @@ impl Renderer {
         frame.start = started;
         frame.cancel = self.cancel.clone();
         frame.print = self.print;
+        frame.snap_strokes = self.snap_strokes;
+        frame.omit_text = self.omit_text;
+        frame.split_at_text = split;
         if let Some(paper) = self.paper {
             frame.paper(page, paper);
         }

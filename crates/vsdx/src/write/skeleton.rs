@@ -36,6 +36,7 @@ use super::props::{new_app, new_core, new_custom};
 use super::types::TypesTree;
 use super::{WriteError, WriteOptions};
 use crate::ns::{NS_2012, NS_REL};
+use crate::report::Kind;
 
 const PART_DOCUMENT: &str = "/visio/document.xml"; // brand-ok: a part name the format defines
 const PART_DOCUMENT_RELS: &str = "/visio/_rels/document.xml.rels"; // brand-ok: a part name the format defines
@@ -248,7 +249,10 @@ pub(super) fn build(doc: &Document, options: &WriteOptions) -> Result<Vec<u8>, W
     // **The drawing's creation date is its own**: a drawing written as VSDX for the first time from another format (an `.odg`, or a `.diacraft` drawing of one)
     // says when it was made, as the file it came from did, and only a new document (one made new here, or a copy made from a template) is made now.
     let created = if options.new_copy { now.as_deref() } else { doc.props.created.as_deref().or(now.as_deref()) };
-    add("/docProps/core.xml", &new_core(&doc.title, &doc.props, created, now.as_deref()))?;
+    // A stencil with no title has no `dc:title`; a drawing keeps its empty one.
+    let stencil = options.variant.is_some_and(|v| v.kind == Kind::Stencil);
+    let title = (!stencil || !doc.title.is_empty()).then_some(&*doc.title);
+    add("/docProps/core.xml", &new_core(title, &doc.props, created, now.as_deref()))?;
     add("/docProps/custom.xml", &new_custom(false))?;
     add(PART_DOCUMENT, &Tree::new(document))?;
     add(PART_DOCUMENT_RELS, &document_rels.tree)?;

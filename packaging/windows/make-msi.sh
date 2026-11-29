@@ -12,7 +12,7 @@
 # downloads' (diacraft-<version>-windows-<cpu>), which also says what CPU it is for.
 #
 # What the installer does is written in packaging/windows/diacraft.wxs: per user, into %LocalAppData%\Programs\DiaCraft, a Start menu shortcut, the folder on the person's
-# PATH, "Open with" for .diacraft, .vsdx and .odg and never the default program. The installer's version is the plain MAJOR.MINOR.PATCH of the name (v0.2.0-rc1 is 0.2.0:
+# PATH, "Open with" for .diacraft, .vsdx, .vssx, .vstx and .odg and never the default program. The installer's version is the plain MAJOR.MINOR.PATCH of the name (v0.2.0-rc1 is 0.2.0:
 # an installer's version has no suffix), and for a name that holds none (a rehearsal's dev-<commit>) the workspace's own. The application's icon is made into an .ico
 # here, from the PNG that is in the repository (an icon file is an asset, and there is one picture): a PNG inside an .ico is what Windows reads since Vista.
 #

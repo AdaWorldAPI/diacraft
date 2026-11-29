@@ -597,12 +597,13 @@ fn text_s_against_spaces_passes_in_a_paragraph() {
 fn spaces_collapse_only_in_paragraph_content() {
     assert!(same(&para("a   b"), &para("a b")));
     assert!(same(&para("a\n\t b"), &para("a b")));
-    // Leading and trailing white space of a paragraph go; explicit spaces are not white space.
-    assert!(same(&para("  a  "), &para("a")));
+    // Leading white space of a paragraph goes, and so does white space at its end that lays the file out; explicit spaces are not white space.
+    assert!(same(&para("  a\n  "), &para("a")));
     assert!(same(&para("\n  a b\n"), &para("a b")));
+    assert!(same(&para("   "), &para("")));
     assert!(!same(&para("<text:s/>a"), &para("a")));
     assert!(!same(&para("a<text:s/>"), &para("a")));
-    assert!(same(&para("a<text:s/> "), &para("a<text:s/>")));
+    assert!(same(&para("a<text:s/> "), &para("a<text:s text:c=\"2\"/>")));
     // A run's space before `text:s` and after it are each a space of their own, and the explicit ones are not taken off the end.
     assert!(same(&para("a <text:s/> b"), &para("a<text:s text:c=\"3\"/>b")));
     assert!(same(&para("a <text:s/>"), &para("a<text:s text:c=\"2\"/>")));
@@ -628,6 +629,21 @@ fn spaces_collapse_only_in_paragraph_content() {
     let two = |gap: &str| format!("<office:text xmlns:office=\"urn:o\" xmlns:text=\"{T}\"><text:p>a</text:p>{gap}<text:p>b</text:p></office:text>");
     assert!(same(&two("\n  "), &two("")));
     assert!(!same(&two(""), &two("x")));
+}
+
+/// A run of white space at a paragraph's end: dropped when it lays the file out (it holds a line feed, a carriage return or a tab), and one space of the text when it
+/// is spaces alone.
+#[test]
+fn a_run_of_spaces_that_ends_a_paragraph_is_its_text() {
+    assert!(same(&para("  a  "), &para("a<text:s/>")));
+    assert!(!same(&para("a "), &para("a")));
+    assert!(same(&para("a "), &para("a<text:s/>")));
+    assert!(same(&para("a   "), &para("a ")));
+    for layout in ["a\n", "a \n  ", "a\t", "a  &#13;&#10;"] {
+        assert!(same(&para(layout), &para("a")), "{layout:?}");
+        assert!(!same(&para(layout), &para("a ")), "{layout:?}");
+    }
+    assert!(same(&para("a<text:s/>\n"), &para("a<text:s/>")));
 }
 
 #[test]

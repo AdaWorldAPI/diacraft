@@ -22,8 +22,8 @@
 //! end follows its shape, and what reads a pose cell is worked out again (the way a paste or a group does, `draw::settle::settle_kept`). Growing on
 //! the right or the top moves nothing.
 //!
-//! **What it costs.** With Auto Size off the hook reads two cells. With it on, it makes one walk of the page to find the shapes (`scan`), reads
-//! their boxes, and writes two cells (three the first time: `PrintPageOrientation`) when the page grows. A shift is linear in the top-level shapes and the `Connect` rows, once, and is made
+//! **What it costs.** With Auto Size off the hook reads two cells. With it on, it finds the shapes (one of them by the session's index of the page, `page_index.rs`; several by one walk of
+//! the page, `scan`), reads their boxes, and writes two cells (three the first time: `PrintPageOrientation`) when the page grows. A shift is linear in the top-level shapes and the `Connect` rows, once, and is made
 //! only for the growth that needs it; a page of more than [`MAX_SHIFT_SHAPES`] top-level shapes is not shifted, so it does not grow on the left or
 //! the bottom (the shape stays off the page) and still grows on the other sides.
 //!
@@ -114,9 +114,12 @@ fn plan(doc: &Document, page: u32, ids: &[u32], whatever_auto_size_says: bool) -
     if !(sheet_w.is_finite() && sheet_h.is_finite() && sheet_w > 0.0 && sheet_h > 0.0) {
         return None;
     }
-    let wanted: HashSet<u32> = ids.iter().copied().collect();
-    let found = scan(doc, page, &wanted).ok()?;
-    let (low, high) = bounds(&reader, found.found.values())?;
+    // One shape (a drop's) is asked of the index of the page, which reads the chunk it is in; many are found in one walk of the page.
+    let found: Vec<ShapeRef> = match ids {
+        [one] => super::page_index::find_shape(doc, page, *one).into_iter().collect(),
+        _ => scan(doc, page, &ids.iter().copied().collect::<HashSet<u32>>()).ok()?.found.into_values().collect(),
+    };
+    let (low, high) = bounds(&reader, found.iter())?;
     let may_shift = doc.page(page)?.shapes.len() <= MAX_SHIFT_SHAPES;
     let (left, right) = axis(low.0, high.0, g.width, (sheet_w, g.k), may_shift);
     let (bottom, top) = axis(low.1, high.1, g.height, (sheet_h, g.k), may_shift);
@@ -260,9 +263,10 @@ mod tests {
     }
 
     #[test]
-    fn the_hook_on_a_page_of_a_hundred_thousand_shapes_is_one_walk_of_it() {
-        // Counted, not timed (`tests/it/page_setup_cost.rs` held this to seconds): with Auto Size on, finding where the new shape is takes one walk
-        // of the page, a visit to each shape, and not a walk for each of the shapes asked about or a search from the top of the page.
+    fn the_hook_on_a_page_of_a_hundred_thousand_shapes_reads_each_once_for_one_shape_and_is_one_walk_for_several() {
+        // Counted, not timed (`tests/it/page_setup_cost.rs` held this to seconds). With Auto Size on, finding where one new shape is asks the index of the page, which with no session's index to ask reads
+        // each shape once and then those of the chunk the shape is in; several shapes are found in one walk of the page, a visit to each shape. Neither is a walk for each of the shapes
+        // asked about or a search from the top of the page.
         let n = 100_000_u32;
         let mut doc = Document::new_blank();
         if let Some(page) = crate::draw::page_mut(&mut doc, 1) {
@@ -274,9 +278,16 @@ mod tests {
         doc.write_cell(&SheetRef::Page(1), &CellAddr::direct("DrawingResizeType"), on, WriteOrigin::Drawing).unwrap();
         crate::draw::scan::NODES_WALKED.with(|c| c.set(0));
         crate::draw::read::FINDS.with(|c| c.set(0));
+        diacraft_doc::work::reset();
         let grew = fit_page(&mut doc, 1, &[n]).unwrap();
         assert!(!grew, "the new shape is inside the page, so it does not grow");
-        assert_eq!(crate::draw::scan::NODES_WALKED.with(std::cell::Cell::get), n as usize, "one visit to each shape of the page");
+        assert_eq!(crate::draw::scan::NODES_WALKED.with(std::cell::Cell::get), 0, "no walk of the page for one shape");
+        let read = diacraft_doc::work::list_reads();
+        assert!(read <= u64::from(n) + 256, "each shape once and those of its chunk again: {read} list elements read for {n} shapes");
         assert_eq!(crate::draw::read::FINDS.with(std::cell::Cell::get), 0, "no search from the top of the page for the shape");
+        let grew = fit_page(&mut doc, 1, &[1, n]).unwrap();
+        assert!(!grew);
+        assert_eq!(crate::draw::scan::NODES_WALKED.with(std::cell::Cell::get), n as usize, "one visit to each shape of the page for two shapes");
+        assert_eq!(crate::draw::read::FINDS.with(std::cell::Cell::get), 0, "no search from the top of the page for the shapes");
     }
 }

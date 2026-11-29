@@ -78,6 +78,7 @@ pub(crate) enum Picture {
 
 #[derive(Default)]
 pub(crate) struct Artwork {
+    illustrations: std::collections::HashMap<Asset, Option<Result<TextureHandle, String>>>,
     cover: Option<Result<TextureHandle, String>>,
     splash: Option<Result<TextureHandle, String>>,
     /// Whether the person was told that the cover could not be had (once: the File view is drawn every frame it is open).
@@ -164,6 +165,25 @@ impl Artwork {
 }
 
 impl DiacraftApp {
+    /// Reserve the same space while the browser fetches a visible illustration. Text and controls stay usable if the picture fails.
+    pub(crate) fn illustration(&mut self, ui: &mut Ui, asset: Asset, width: f32, t: &crate::theme::Tokens) {
+        let width = width.min(ui.available_width()).max(0.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, width * 0.75), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let source = self.asset_source();
+        let slot = self.artwork.illustrations.entry(asset).or_default();
+        let first = slot.is_none();
+        match picture(slot, ui.ctx(), &source, asset, (192, 144)) {
+            Picture::Ready(texture) => {
+                ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), t.image_tint);
+            }
+            Picture::Failed(error) if first => log::warn!("Could not load {}: {error}", asset.key()),
+            _ => {}
+        }
+    }
+
     /// Cache even a failed decode, so a broken bundled image reports once without retrying every frame. **A cover that has not come yet** (the web build fetches it when the File view first
     /// shows it) **is a placeholder with a short wait in it**, and one that could not be had is the placeholder with the reason: the File view works without it.
     pub(crate) fn paint_cover(&mut self, ui: &Ui, rect: Rect, t: &crate::theme::Tokens) {

@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Open and save Visio .vsdx and .odg files · DiaCraft</title>
-  <meta name="description" content="How DiaCraft opens and saves Visio drawings, stencils and templates and OpenDocument .odg files, and what Save As can turn each kind of drawing into." />
+  <title>Open and convert Visio, draw.io and .odg files · DiaCraft</title>
+  <meta name="description" content="Open Visio, draw.io and OpenDocument drawings, then save an editable copy as a .vsdx, .odg or .diacraft file. See what each file type can hold." />
   <link rel="canonical" href="https://diacraft.dev/guides/file-formats" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="DiaCraft" />
-  <meta property="og:title" content="Open and save Visio .vsdx and .odg files · DiaCraft" />
-  <meta property="og:description" content="How DiaCraft opens and saves Visio drawings, stencils and templates and OpenDocument .odg files, and what Save As can turn each kind of drawing into." />
+  <meta property="og:title" content="Open and convert Visio, draw.io and .odg files · DiaCraft" />
+  <meta property="og:description" content="Open Visio, draw.io and OpenDocument drawings, then save an editable copy as a .vsdx, .odg or .diacraft file. See what each file type can hold." />
   <meta property="og:url" content="https://diacraft.dev/guides/file-formats" />
   <meta property="og:image" content="https://diacraft.dev/assets/social.jpg" />
   <meta property="og:image:alt" content="DiaCraft diagramming software, illustrated with an octopus connecting shapes." />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Open and save Visio .vsdx and .odg files · DiaCraft" />
-  <meta name="twitter:description" content="How DiaCraft opens and saves Visio drawings, stencils and templates and OpenDocument .odg files, and what Save As can turn each kind of drawing into." />
+  <meta name="twitter:title" content="Open and convert Visio, draw.io and .odg files · DiaCraft" />
+  <meta name="twitter:description" content="Open Visio, draw.io and OpenDocument drawings, then save an editable copy as a .vsdx, .odg or .diacraft file. See what each file type can hold." />
   <meta name="twitter:image" content="https://diacraft.dev/assets/social.jpg" />
   <meta name="twitter:image:alt" content="DiaCraft diagramming software, illustrated with an octopus connecting shapes." />
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#efe9dc" />
@@ -31,8 +31,8 @@
     {
       "@context": "https://schema.org",
       "@type": "TechArticle",
-      "description": "How DiaCraft opens and saves Visio drawings, stencils and templates and OpenDocument .odg files, and what Save As can turn each kind of drawing into.",
-      "headline": "Open and save Visio .vsdx and .odg files",
+      "description": "Open Visio, draw.io and OpenDocument drawings, then save an editable copy as a .vsdx, .odg or .diacraft file. See what each file type can hold.",
+      "headline": "Open and convert Visio, draw.io and .odg files",
       "image": "https://diacraft.dev/assets/social.jpg",
       "inLanguage": "en",
       "isPartOf": {
@@ -64,7 +64,7 @@
         <div class="page-title">
           <p class="label label-wire crumb"><a href="/guides/">Guides</a><i aria-hidden="true">/</i><span>2 of 5</span></p>
           <h1>Open and save <em>drawing files</em></h1>
-          <p class="lead">Have a drawing to revise? Use File → Open, make your changes, then choose Save to keep using its current format. Templates and flat drawings have different save rules.</p>
+          <p class="lead">Use File → Open to revise a drawing. Save updates an existing VSDX or OpenDocument drawing in its own format. A template or a draw.io import starts a new drawing and asks for a name when you save.</p>
         </div>
         <nav class="head-route" aria-label="Drawing guides">
           <ol>
@@ -93,6 +93,12 @@
           <p>Open an <code>.odg</code> to edit a packaged drawing. Open an <code>.otg</code> to start a new drawing from a template. If an edit cannot be written to the requested format, DiaCraft explains why and leaves the existing file intact.</p>
           <p>A <code>.fodg</code> holds its drawing in a single XML file. Save writes edits back to that file. Save As writes the drawing as another type and leaves the <code>.fodg</code> as it was; no Save As writes a <code>.fodg</code>.</p>
         </section>
+        <section id="drawio">
+          <h2>Import a draw.io diagram</h2>
+          <p>Choose File → Open and select a <code>.drawio</code> or <code>.dio</code> file. Plain and compressed diagrams open as new drawings with their pages, layers, shapes, connectors, text and data. Read the import summary to see which items DiaCraft simplified or left out.</p>
+          <p>For example, DiaCraft routes right-angle connectors that have no waypoints and draws library shapes as rectangles. Pictures, page colours, inline stencils and drawings embedded in <code>.drawio.svg</code> or <code>.drawio.png</code> images are unsupported.</p>
+          <p>Use Save to name a native <code>.diacraft</code> copy, or choose VSDX or OpenDocument in Save As. The original draw.io file stays intact.</p>
+        </section>
         <section id="another-format">
           <h2>Choose another format</h2>
           <p>Choose <strong>File → Save As</strong> and pick a type. Select <code>.diacraft</code> to keep editing in DiaCraft’s native format, or save a VSDX drawing as an OpenDocument drawing and an OpenDocument drawing as a VSDX type. Where the new type cannot hold part of a drawing, the save tells you what, in words. To share a finished page, use <strong>File → Export</strong> for PNG, SVG or PDF.</p>
@@ -103,6 +109,7 @@
               </thead>
               <tbody>
                 <tr><th scope="row">A VSDX drawing, <code>.vsdx</code> or <code>.vsdm</code></th><td>The same file</td><td>Any of the six VSDX types, a <code>.diacraft</code> file, <code>.odg</code> or <code>.otg</code></td></tr>
+                <tr><th scope="row">An imported draw.io diagram, <code>.drawio</code> or <code>.dio</code></th><td>A new drawing, with a name you choose</td><td>A <code>.diacraft</code>, VSDX or OpenDocument drawing</td></tr>
                 <tr><th scope="row">An OpenDocument drawing, <code>.odg</code></th><td>The same file</td><td><code>.odg</code>, <code>.otg</code>, a <code>.diacraft</code> file or a VSDX type</td></tr>
                 <tr><th scope="row">A flat OpenDocument drawing, <code>.fodg</code></th><td>The same flat file</td><td>A <code>.diacraft</code> file, <code>.odg</code>, <code>.otg</code> or a VSDX type</td></tr>
                 <tr><th scope="row">A DiaCraft drawing, <code>.diacraft</code></th><td>The same file</td><td>The three <code>.diacraft</code> kinds, the six VSDX types, <code>.odg</code> or <code>.otg</code></td></tr>
@@ -118,6 +125,7 @@
           <ol>
             <li><a href="#vsdx"><span>VSDX drawings, stencils and templates</span></a></li>
             <li><a href="#opendocument"><span>OpenDocument drawings</span></a></li>
+            <li><a href="#drawio"><span>Import a draw.io diagram</span></a></li>
             <li><a href="#another-format"><span>Choose another format</span></a></li>
           </ol>
         </nav>

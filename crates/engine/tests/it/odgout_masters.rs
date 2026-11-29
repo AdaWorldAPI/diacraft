@@ -400,6 +400,34 @@ fn open_in(dir: &Dir, name: &str) -> Session {
     s
 }
 
+#[test]
+fn a_members_inherited_pin_can_move_off_centre_after_an_odg_save() {
+    use diacraft_doc::{CellAddr, Owner, Resolver, SheetRef};
+
+    let dir = Dir::new();
+    dir.write("group.vsdx", &group_master());
+    let mut source = open_in(&dir, "group.vsdx");
+    let formula = "IF(Width<2 in,Width*0.5,0 in)";
+    run(&mut source, "sheet.set_cell", json!({"master": 7, "id": 5, "cell": "LocPinX", "formula": formula}));
+    save_as(&mut source, &dir.path("group.odg")).unwrap();
+    let mut reopened = open_in(&dir, "group.odg");
+
+    let pin_inches = |s: &Session, id| {
+        let doc = s.document().unwrap();
+        let at = doc.find_shape(Owner::Page(1), id).unwrap();
+        let found = Resolver::new(doc).resolve(&SheetRef::Shape(at), &CellAddr::direct("LocPinX")).unwrap();
+        found.value.cell.unwrap().value.as_ref().unwrap().number().unwrap()
+    };
+    for (label, s) in [("source", &mut source), ("reopened", &mut reopened)] {
+        // Both members start one inch wide with centred pins. Only member 11 inherits the conditional formula.
+        for (id, expected) in [(11, 0.0), (12, 1.5)] {
+            assert_eq!(pin_inches(s, id), 0.5);
+            run(s, "sheet.set_cell", json!({"id": id, "cell": "Width", "formula": "3 in"}));
+            assert_eq!(pin_inches(s, id), expected, "{label}, member {id}");
+        }
+    }
+}
+
 /// The trip: the VSDX file, as `.diacraft`, as `.odg`, as `.diacraft` again and as VSDX. `Err` names the leg that was refused.
 fn trip(bytes: &[u8], dir: &Dir) -> Result<Document, String> {
     trip_with_result(bytes, dir).map(|(back, _)| back)

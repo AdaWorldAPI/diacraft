@@ -951,6 +951,106 @@ pub(crate) fn smallest_new_gap(edge: &Edge, alongs: &[f64]) -> f64 {
     least_portion(edge.length, edge.is_closed(), alongs) / 2.0
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Counts of this target's usize width. The multiplication saturates *before* the fifths
+    /// are taken; characterize the ceiling by its defining inequalities, including saturation.
+    #[kani::proof]
+    fn connection_point_walk_charge_counts_and_saturates() {
+        let cost = SectionCost { ix: None, cells: kani::any(), steps: kani::any(), curve_work: kani::any() };
+        let got = cost.walk();
+        let base = cost.cells as u128 + 3 * cost.steps as u128 + u128::from(cost.curve_work / 512);
+        let scaled = (6 * base).min(u128::from(u64::MAX));
+        let fifths = u128::from(got - 64);
+        assert!(5 * fifths >= scaled && 5 * fifths < scaled + 5);
+        kani::cover!(got == 64, "empty walk");
+        kani::cover!((cost.cells == 0) & (cost.steps == 0) & (cost.curve_work == 512) & (got == 66), "first spline charge");
+        kani::cover!((cost.cells == usize::MAX) & (cost.steps == usize::MAX) & (cost.curve_work == u64::MAX), "largest counters");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(22)]
+    fn connection_point_walk_charges_the_cells_of_each_row_type() {
+        let rows = [
+            (None, 0),
+            (Some("Unknown"), 0),
+            (Some("MoveTo"), 2),
+            (Some("RelMoveTo"), 2),
+            (Some("LineTo"), 2),
+            (Some("RelLineTo"), 2),
+            (Some("ArcTo"), 3),
+            (Some("SplineKnot"), 3),
+            (Some("PolylineTo"), 3),
+            (Some("RelQuadBezTo"), 4),
+            (Some("InfiniteLine"), 4),
+            (Some("EllipticalArcTo"), 6),
+            (Some("RelEllipticalArcTo"), 6),
+            (Some("SplineStart"), 6),
+            (Some("RelCubBezTo"), 6),
+            (Some("Ellipse"), 6),
+            (Some("NURBSTo"), 7),
+        ];
+        let i: usize = kani::any();
+        kani::assume(i < rows.len());
+        let (row, expected) = rows[i];
+        let n = cells_read(row);
+        assert_eq!(n, expected);
+        kani::cover!(n == 0, "no known cells");
+        kani::cover!(n == 7, "largest row");
+    }
+
+    /// A nonempty box, arbitrary finite point coordinates and a nonnegative finite reach.
+    #[kani::proof]
+    fn connection_point_box_includes_its_expanded_boundary() {
+        let (x, y, reach): (f64, f64, f64) = kani::any();
+        kani::assume(x.is_finite() && y.is_finite() && reach.is_finite() && reach >= 0.0);
+        let found = near_box(&Rect::new(-1.0, -2.0, 1.0, 2.0), Point::new(x, y), reach);
+        assert_eq!(found, x.abs() <= 1.0 + reach && y.abs() <= 2.0 + reach);
+        kani::cover!((reach == 1.0) & (x == -2.0) & (y == 3.0) & found, "expanded corner included");
+        kani::cover!(!found & (x.abs() <= 1.0), "outside on the vertical axis");
+        kani::cover!(!found & (y == 0.0), "outside on the horizontal axis");
+    }
+
+    /// Two points on a grid of 256 ticks. With no point the whole length is the portion.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn connection_point_least_portion_includes_the_end_or_wrap_gaps() {
+        let (first, last): (u8, u8) = kani::any();
+        kani::assume(first <= last);
+        let closed: bool = kani::any();
+        let (a, b) = (u16::from(first), u16::from(last));
+        let ends = if closed { 256 - (b - a) } else { a.min(256 - b) };
+        let points = [f64::from(first) / 256.0, f64::from(last) / 256.0];
+        let gap = least_portion(1.0, closed, &points);
+        assert_eq!(gap * 256.0, f64::from(ends.min(b - a)));
+        assert_eq!(least_portion(1.0, closed, &[]), 1.0);
+        kani::cover!(closed & (ends < b - a) & (gap > 0.0), "wrap gap is shortest");
+        kani::cover!(!closed & (ends < b - a) & (gap > 0.0), "end gap is shortest");
+        kani::cover!((a == b) & (gap == 0.0), "coincident points have zero gap");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn connection_point_guard_recognizes_case_and_open_paren() {
+        let mut bytes = *b"  GUARD(";
+        let lower: [bool; 5] = kani::any();
+        for (letter, fold) in bytes[2..7].iter_mut().zip(lower) {
+            if fold {
+                letter.make_ascii_lowercase();
+            }
+        }
+        let last: u8 = kani::any();
+        kani::assume(last.is_ascii());
+        bytes[7] = last;
+        let protected = is_guard(std::str::from_utf8(&bytes).unwrap());
+        assert_eq!(protected, last == b'(');
+        kani::cover!(protected & (lower == [true; 5]), "lowercase guard after leading blanks");
+        kani::cover!(!protected & (last == b'S'), "a longer word is unprotected");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

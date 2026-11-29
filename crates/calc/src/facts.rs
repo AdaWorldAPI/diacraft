@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use diacraft_formula::{CellRef, Expr, Formula, MAX_DEPTH, Qualifier};
+use diacraft_formula::{Call, CellRef, Expr, Formula, MAX_DEPTH, Qualifier};
 
 use crate::eval::Evaluator;
 
@@ -22,16 +22,21 @@ pub(crate) enum TextRead {
 }
 
 /// The functions whose argument names a cell and is no read of it ("A `GETREF` or `GETVAL` argument: No"). A change to the cell
-/// does not work out the formula that holds the call, which is also why a `SETF` names its target through `GETREF`: a write to the target is no read of it.
+/// does not work out the formula that holds the call, which is also why a `SETF` names its target through `GETREF`: a write to the target is no read of it. There the cell
+/// is not even worked out for the call (see [`Named`]).
 pub(crate) const ADDRESS_FUNCTIONS: [&str; 2] = ["GETREF", "GETVAL"];
 
-/// A reference a formula names, with how it names it. **This is the one place the two notions of "reads" are told apart**: a reference that is the argument of
+/// A reference a formula names, with how it names it. **This is the one place the notions of "reads" are told apart**: a reference that is the argument of
 /// [`ADDRESS_FUNCTIONS`] is *address only*, and a reference anywhere else is a read.
+///
+/// **The target of a `SETF` is neither and is not listed** ("`SETF`'s target is not read"): the reference of the `GETREF` that is the first argument
+/// of a `SETF` ([`crate::setf::through_getref`]) gives the call a cell to write and no value, so no walk works that cell out, follows it or links it. Elsewhere in the
+/// formula the same cell is listed as any other.
 ///
 /// * The graph of what an edit reaches ([`Facts::links`]: `affected.rs`, the reader lists of `index.rs`) holds the reads: **a change to a cell that is only an address does
 ///   not work the formula out again.**
 /// * The order cells are worked out in, and what follows the cells a cell's value comes from ([`Facts::named`]: `cycle.rs`, `entry.rs`, the clock walk of `recalc.rs`),
-///   hold every reference. `GETVAL(Width)` and `GETREF(User.Q)*22` give the value of the cell they name, so the cell is worked out before them, in the same recalculation,
+///   hold every reference that is listed. `GETVAL(Width)` and `GETREF(User.Q)*22` give the value of the cell they name, so the cell is worked out before them, in the same recalculation,
 ///   and a loop of such reads is a loop for the evaluator (it needs the result of the cell it is reading): what the graph leaves out is only when the formula is asked to run.
 #[derive(Clone, Debug)]
 pub(crate) struct Named {
@@ -48,8 +53,8 @@ pub(crate) struct Facts {
     pub functions: Vec<String>,
     /// Whether a clock function (`NOW`, `RAND`, `DOC*`, `FILENAME`, `DIRECTORY`) is called anywhere, in a branch taken or not.
     pub calls_clock: bool,
-    /// The references with no sheet-returning call before them, each with whether it is an address only (see [`Named`]); [`Facts::named`] and [`Facts::links`] are the two views
-    /// the walks take of them.
+    /// The references with no sheet-returning call before them, the targets of `SETF` aside, each with whether it is an address only (see [`Named`]); [`Facts::named`] and
+    /// [`Facts::links`] are the two views the walks take of them.
     pub refs: Vec<Named>,
     /// The reads of shape text.
     pub text_reads: Vec<TextRead>,
@@ -71,7 +76,8 @@ impl Facts {
         64 + (self.functions.len() as u64) * 32 + (self.refs.len() as u64) * 160 + (self.text_reads.len() as u64) * 160
     }
 
-    /// **Every reference the formula names**, the addresses of `GETREF` and `GETVAL` too: the cells a walk of the cells a cell reads follows, so that they are worked out first.
+    /// **Every reference whose cell the formula can take a value of**, the addresses of `GETREF` and `GETVAL` too: the cells a walk of the cells a cell reads follows, so that
+    /// they are worked out first. The target of a `SETF` is not one of them.
     pub fn named(&self) -> impl Iterator<Item = &CellRef> {
         self.refs.iter().map(|named| &named.cell)
     }
@@ -286,15 +292,38 @@ fn names_the_text(r: &CellRef) -> bool {
     r.path.last().is_some_and(|s| &*s.name == "TheText")
 }
 
+/// Where a walk meets an expression, which says what a reference there is ([`Named`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Anywhere but the two below: a reference is read.
+    Read,
+    /// The argument of `GETREF` or `GETVAL` itself: a reference is an address only. What a sum or a branch under the call reads is no name of a cell, and is read.
+    Address,
+    /// The first argument of a `SETF` that names its target through `GETREF`, and the reference that call holds: a cell to write, which is not listed.
+    Target,
+}
+
+/// The arguments of `call` (`upper` is its name in capitals), met at `place`, each with the place it is met at.
+fn arguments<'a>(call: &'a Call, upper: &str, place: Place) -> impl Iterator<Item = (&'a Expr, Place)> {
+    let inside = match place {
+        Place::Target => Place::Target,
+        _ if ADDRESS_FUNCTIONS.contains(&upper) => Place::Address,
+        _ => Place::Read,
+    };
+    // `SETF(GETREF(cell), ...)`, and no other form of a first argument: any other is worked out for the value that names the cell (`setf::target_of`).
+    let first = call.args.first().and_then(Option::as_ref);
+    let sets = upper == "SETF" && first.and_then(crate::setf::through_getref).is_some_and(|args| matches!(args, [Some(Expr::Ref(_))]));
+    call.args.iter().enumerate().filter_map(move |(nth, arg)| Some((arg.as_ref()?, if sets && nth == 0 { Place::Target } else { inside })))
+}
+
 /// Walks a tree once, with an explicit stack.
 pub(crate) fn walk(expr: &Expr) -> Facts {
     let mut facts = Facts::default();
     // The names met so far, so that a formula of thousands of names is not searched once for each.
     let mut met: HashSet<String> = HashSet::new();
-    // Each expression comes with whether it is the argument of `GETREF` or `GETVAL`: only a reference that is the argument itself is an address (a sum under the call is
-    // no name of a cell, and what it reads is read).
-    let mut stack: Vec<(&Expr, bool)> = vec![(expr, false)];
-    while let Some((e, address_only)) = stack.pop() {
+    // Each expression comes with the place it is met at.
+    let mut stack: Vec<(&Expr, Place)> = vec![(expr, Place::Read)];
+    while let Some((e, place)) = stack.pop() {
         match e {
             Expr::Call(c) => {
                 let upper = c.name.to_ascii_uppercase();
@@ -308,34 +337,36 @@ pub(crate) fn walk(expr: &Expr) -> Facts {
                         _ => facts.text_reads.push(TextRead::Own),
                     }
                 }
-                let names_a_cell_only = ADDRESS_FUNCTIONS.contains(&upper.as_str());
+                stack.extend(arguments(c, &upper, place));
                 if met.insert(upper.clone()) {
                     facts.functions.push(upper);
                 }
-                stack.extend(c.args.iter().flatten().map(|arg| (arg, names_a_cell_only)));
                 for q in &c.qualifiers {
                     if let Qualifier::Call { args, .. } = q {
-                        stack.extend(args.iter().flatten().map(|arg| (arg, false)));
+                        stack.extend(args.iter().flatten().map(|arg| (arg, Place::Read)));
                     }
                 }
             }
             Expr::Ref(r) => {
-                if names_the_text(r) {
-                    facts.text_reads.push(TextRead::Of((**r).clone()));
+                if place != Place::Target {
+                    if names_the_text(r) {
+                        facts.text_reads.push(TextRead::Of((**r).clone()));
+                    }
+                    if r.qualifiers.iter().all(|q| matches!(q, Qualifier::Path(_))) {
+                        facts.refs.push(Named { cell: (**r).clone(), address_only: place == Place::Address });
+                    }
                 }
-                if r.qualifiers.iter().all(|q| matches!(q, Qualifier::Path(_))) {
-                    facts.refs.push(Named { cell: (**r).clone(), address_only });
-                }
+                // What a call before the reference takes chooses the sheet: it is read, wherever the reference stands.
                 for q in &r.qualifiers {
                     if let Qualifier::Call { args, .. } = q {
-                        stack.extend(args.iter().flatten().map(|arg| (arg, false)));
+                        stack.extend(args.iter().flatten().map(|arg| (arg, Place::Read)));
                     }
                 }
             }
-            Expr::Unary(_, x) | Expr::Percent(x) => stack.push((x, false)),
+            Expr::Unary(_, x) | Expr::Percent(x) => stack.push((x, Place::Read)),
             Expr::Binary(_, a, b) => {
-                stack.push((a, false));
-                stack.push((b, false));
+                stack.push((a, Place::Read));
+                stack.push((b, Place::Read));
             }
             Expr::Number(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Color { .. } | Expr::Currency { .. } | Expr::Guid(_) => {}
         }
@@ -425,12 +456,23 @@ mod tests {
     }
 
     /// The reference that is the argument of `GETREF` or `GETVAL` is named, so the cell is worked out first, and is no link of the dependency graph;
-    /// a reference anywhere else is both, and one that is named in both ways is a link once for the place that reads it.
+    /// a reference anywhere else is both, and one that is named in both ways is a link once for the place that reads it. The target of a `SETF` is neither.
     #[test]
     fn a_getref_or_getval_argument_is_named_and_is_no_link() {
-        let cases: [(&str, &[&str], &[&str]); 9] = [
-            // SETF's target ("No, which is why it goes through GETREF").
-            ("SETF(GETREF(Scratch.A1),Width*2)", &["Scratch.A1", "Width"], &["Width"]),
+        let cases: [(&str, &[&str], &[&str]); 17] = [
+            // SETF's target ("SETF's target is not read"): not named and no link.
+            ("SETF(GETREF(Scratch.A1),Width*2)", &["Width"], &["Width"]),
+            ("setf(getref(Sheet.4!Scratch.A1),2)", &[], &[]),
+            ("IF(Width>1,1+SETF(GETREF(Pages[Page-2]!Sheet.1!User.N),2),0)", &["Width"], &["Width"]),
+            // What chooses the sheet of a target is read, and the cell chosen is listed by nobody.
+            ("SETF(GETREF(CONTAINERSHEETREF(User.K)!User.N),2)", &["User.K"], &["User.K"]),
+            // A first argument that is not an unqualified `GETREF` of one reference is a value that is worked out (or an error): its `GETREF` gives a value.
+            ("SETF(IF(1,GETREF(User.A),GETREF(User.B)),2)", &["User.A", "User.B"], &[]),
+            ("SETF(GETVAL(User.A),2)", &["User.A"], &[]),
+            ("SETF(Sheet.2!GETREF(User.A),2)", &["User.A"], &[]),
+            ("SETF(GETREF(User.A,User.B),2)", &["User.A", "User.B"], &[]),
+            // Only the first argument is the target: a `GETREF` in the value's place gives the value.
+            ("SETF(GETREF(User.N),GETREF(User.A))", &["User.A"], &[]),
             // Links on `PinX` and `Angle`, none on `PinY`.
             ("PinX*2+GetVal(PinY)+DEPENDSON(Angle)", &["Angle", "PinX", "PinY"], &["Angle", "PinX"]),
             // The formula: a link on `Width` alone.
@@ -438,7 +480,7 @@ mod tests {
             ("GETVAL(Sheet.4!PinX)", &["Sheet.4!PinX"], &[]),
             ("getref(User.Q)*22", &["User.Q"], &[]),
             // A cell a call names and reads too is read.
-            ("SETF(GETREF(User.N),User.N+User.Step)", &["User.N", "User.N", "User.Step"], &["User.N", "User.Step"]),
+            ("SETF(GETREF(User.N),User.N+User.Step)", &["User.N", "User.Step"], &["User.N", "User.Step"]),
             ("GETVAL(PinX)+PinX", &["PinX", "PinX"], &["PinX"]),
             // Only the argument itself is an address: what a sum or a branch under the call reads is read.
             ("GETREF(User.A*2)", &["User.A"], &["User.A"]),

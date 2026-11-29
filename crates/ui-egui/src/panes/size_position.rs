@@ -25,7 +25,7 @@ use egui::{Sense, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::app::DiacraftApp;
-use crate::canvas::page_drawing::{PageSettings, page_settings};
+use crate::canvas::page_drawing::PageSettings;
 use crate::edit::inch;
 use crate::edit::scene::Kind;
 use crate::measure::{angle_text, length_text, parse_angle, parse_length};
@@ -204,7 +204,7 @@ impl DiacraftApp {
         if read.shapes.len() != ids.len() {
             return None;
         }
-        let settings = self.session.document().and_then(|doc| page_settings(doc, page))?;
+        let settings = self.page_settings_now(page)?;
         Some(Selected { page, ids, caps: caps.into_iter().map(|(_, c)| c).collect(), read, settings })
     }
 

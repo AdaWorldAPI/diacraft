@@ -91,7 +91,7 @@ impl DiacraftApp {
         // With a host (the browser) the page names the file, or the window's own card does (`file_host.rs`).
         if self.has_file_host() {
             if self.export_dialog_available() {
-                let request = crate::save_kinds::SaveRequest { name: suggestion, kinds: DiacraftApp::export_kinds() };
+                let request = crate::save_kinds::SaveRequest { name: suggestion, kinds: DiacraftApp::export_kinds(), directory: None };
                 self.exporting.pick = self.ask_for_name(ctx, crate::file_host::Purpose::Export, request);
             }
             return;

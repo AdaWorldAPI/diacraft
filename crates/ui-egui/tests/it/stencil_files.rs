@@ -115,40 +115,33 @@ pub(crate) fn tile_names(w: &Window) -> Vec<String> {
     tiles.into_iter().map(|(n, ..)| n.trim_start_matches("shapes.tile.").to_owned()).collect()
 }
 
+/// The stencils' title rows, from the top: the Quick Shapes row and the search results are the window's own and are left out. A row the list
+/// shows no part of is listed too.
 pub(crate) fn rows(w: &mut Window) -> Vec<String> {
-    hit(w, "shapes.more");
+    w.rest();
     let mut rows = elements_named(w, "shapes.stencil.");
     rows.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
-    let names = rows.into_iter().map(|(n, ..)| n.trim_start_matches("shapes.stencil.").to_owned()).collect();
-    key(w, Key::Escape, egui::Modifiers::NONE);
-    names
+    let names = rows.into_iter().map(|(n, ..)| n.trim_start_matches("shapes.stencil.").to_owned());
+    names.filter(|n| n != "Quick Shapes" && n != "Search Results").collect()
 }
 
 /// A click on the control `name`, then the window comes to rest (the dialog's thread and what follows are waited for).
 fn hit(w: &mut Window, name: &str) {
-    if name.starts_with("shapes.stencil") && w.state().element(name).is_none() {
-        hit(w, "shapes.more");
-    }
-    if name.starts_with("shapes.stencil") {
-        scroll_into_the_menu(w, name);
-    }
     let at = w.state().element(name).unwrap_or_else(|| panic!("{name} is not drawn")).rect.center();
     click(w, at);
     w.rest();
 }
 
-/// A row of the stencil menu (or its close control) below or above what the menu's list shows is scrolled into it with the wheel, as a person does, before it
-/// is clicked: the list is at most 440 points high, and the built-in stencils, their headings and the Quick Shapes row fill it before a stencil file's row
-/// (the stencil and the row together pushed `Mine` past it, and the click landed outside the menu).
-fn scroll_into_the_menu(w: &mut Window, name: &str) {
+/// A title row below or above what the title list shows is scrolled into it with the wheel, as a person does, before it is clicked.
+fn scroll_into_the_titles(w: &mut Window, name: &str) {
     use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, vec2};
-    let Some(list) = w.state().element("shapes.catalogue").map(|e| e.rect) else { return };
-    for _ in 0..40 {
+    for _ in 0..80 {
+        let list = w.state().element("shapes.titles").expect("the title list").rect;
         let row = w.state().element(name).unwrap_or_else(|| panic!("{name} is not drawn")).rect;
-        if list.contains_rect(row) {
+        if list.expand(0.5).contains_rect(row) {
             return;
         }
-        let dy = if row.top() < list.top() { 44.0 } else { -44.0 };
+        let dy = if row.top() < list.top() { 24.0 } else { -24.0 };
         crate::support::move_to(w, list.center());
         w.input_mut().events.push(Event::MouseWheel {
             unit: MouseWheelUnit::Point,
@@ -163,7 +156,31 @@ fn scroll_into_the_menu(w: &mut Window, name: &str) {
         }
         w.rest();
     }
-    panic!("{name} was not scrolled into the stencil menu");
+    panic!("{name} was not scrolled into the title list");
+}
+
+/// Shows the stencil `name` with a click on its title row.
+pub(crate) fn click_title(w: &mut Window, name: &str) {
+    let row = format!("shapes.stencil.{name}");
+    scroll_into_the_titles(w, &row);
+    hit(w, &row);
+}
+
+/// Chooses `item` of the right-click menu of the title row of the stencil `name`.
+pub(crate) fn title_menu(w: &mut Window, name: &str, item: &str) {
+    use egui::{Event, Modifiers, PointerButton};
+    let row = format!("shapes.stencil.{name}");
+    scroll_into_the_titles(w, &row);
+    let at = w.state().element(&row).unwrap().rect.center();
+    for _ in 0..3 {
+        crate::support::move_to(w, at);
+    }
+    for pressed in [true, false] {
+        crate::support::input(w, Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+    }
+    w.step();
+    w.step();
+    hit(w, &format!("shapes.titleMenu.{item}"));
 }
 
 /// More Shapes, Open Stencil, as a person does it.
@@ -235,11 +252,11 @@ fn open_stencil_opens_the_file_the_dialog_chose_and_shows_its_masters() {
         rows(&mut w),
         [
             "Basic Shapes",
+            "Basic Flowchart",
             "Decorative Shapes",
             "Arrow Shapes",
-            "Basic Flowchart",
-            "Cross-Functional Flowchart Shapes",
             "Gane-Sarson",
+            "Cross-Functional Flowchart Shapes",
             "Organization Chart Shapes"
         ]
     );
@@ -249,11 +266,11 @@ fn open_stencil_opens_the_file_the_dialog_chose_and_shows_its_masters() {
         rows(&mut w),
         [
             "Basic Shapes",
+            "Basic Flowchart",
             "Decorative Shapes",
             "Arrow Shapes",
-            "Basic Flowchart",
-            "Cross-Functional Flowchart Shapes",
             "Gane-Sarson",
+            "Cross-Functional Flowchart Shapes",
             "Organization Chart Shapes",
             "Mine"
         ],
@@ -262,10 +279,7 @@ fn open_stencil_opens_the_file_the_dialog_chose_and_shows_its_masters() {
     assert_eq!(w.state().window_state()["stencil"], "file-1", "and is the one shown");
     assert_eq!(tile_names(&w), ["Box", "Triangle", "Bad icon", "Empty"], "the masters in the file's order, and the hidden one left out");
     assert!(elements_named(&w, "shapes.tile.").iter().all(|(_, _, enabled)| *enabled));
-    hit(&mut w, "shapes.more");
-    assert!(w.state().element("shapes.stencilClose.Mine").is_some_and(|c| c.enabled), "a stencil file can be closed");
-    assert!(elements_named(&w, "shapes.stencilClose.").len() == 1, "the engine's own stencils cannot");
-    key(&mut w, Key::Escape, egui::Modifiers::NONE);
+    assert!(elements_named(&w, "shapes.stencilClose.").is_empty(), "a title row has no close button of its own");
     assert_eq!(w.state().notice(), None);
     assert_eq!(w.state().ui_panics(), 0);
     // The same file again is the same stencil: nothing is added.
@@ -308,8 +322,10 @@ fn a_tile_of_a_stencil_file_drops_its_shape_and_the_drop_is_one_undo_step() {
     let (x, y, width, height) = crate::editing::frame_of(&w, ids[0]);
     assert!((width - 2.0).abs() < 1e-9 && (height - 1.0).abs() < 1e-9, "the master's size: {width} by {height}");
     assert!((x + width / 2.0 - 4.0).abs() < 1e-6 && (y + height / 2.0 - 4.0).abs() < 1e-6, "centred where it was dropped");
-    // A click on a tile drops one too.
+    // A click on a tile selects its master, and Ctrl+Enter drops it too.
     hit(&mut w, "shapes.tile.Triangle");
+    assert_eq!(shape_ids(&w).len(), 1, "a click places nothing");
+    key(&mut w, Key::Enter, crate::saving::ctrl());
     assert_eq!(shape_ids(&w).len(), 2);
     run_command(&mut w, "edit.undo", json!({}));
     run_command(&mut w, "edit.undo", json!({}));
@@ -368,11 +384,11 @@ fn a_file_that_is_not_a_stencil_is_told_in_words_and_the_list_is_unchanged() {
         rows(&mut w),
         [
             "Basic Shapes",
+            "Basic Flowchart",
             "Decorative Shapes",
             "Arrow Shapes",
-            "Basic Flowchart",
-            "Cross-Functional Flowchart Shapes",
             "Gane-Sarson",
+            "Cross-Functional Flowchart Shapes",
             "Organization Chart Shapes"
         ]
     );
@@ -385,24 +401,25 @@ fn a_file_that_is_not_a_stencil_is_told_in_words_and_the_list_is_unchanged() {
     assert_eq!(w.state().ui_panics(), 0);
 }
 
-/// The close control sends `stencil.close`: the row and the tiles go, the Shapes window shows the first stencil, and the drawing keeps the masters it took.
+/// Close on the title's menu sends `stencil.close`: the row and the tiles go, the Shapes window shows the first stencil, and the drawing keeps the masters
+/// it took.
 #[test]
-fn the_close_control_closes_the_stencil_and_the_drawing_keeps_its_masters() {
+fn close_on_the_title_menu_closes_the_stencil_and_the_drawing_keeps_its_masters() {
     let dir = TempDir::new("close-stencil");
     let mut w = window(write_stencil(&dir, "Mine.vssx"));
     open_from_the_flyout(&mut w);
     drag_tile_to(&mut w, "Box", 4.0, 4.0);
-    hit(&mut w, "shapes.stencilClose.Mine");
+    title_menu(&mut w, "Mine", "close");
     assert!(opened_ids(&w).is_empty());
     assert_eq!(
         rows(&mut w),
         [
             "Basic Shapes",
+            "Basic Flowchart",
             "Decorative Shapes",
             "Arrow Shapes",
-            "Basic Flowchart",
-            "Cross-Functional Flowchart Shapes",
             "Gane-Sarson",
+            "Cross-Functional Flowchart Shapes",
             "Organization Chart Shapes"
         ]
     );
@@ -413,8 +430,9 @@ fn the_close_control_closes_the_stencil_and_the_drawing_keeps_its_masters() {
     // The window command, with the id, and its refusals in words.
     run_command(&mut w, "shapes.openStencil", json!({"path": dir.file("Mine.vssx").to_str().unwrap()}));
     assert_eq!(opened_ids(&w), ["file-2"], "an id is not given again");
-    let refusal = w.state_mut().execute("shapes.closeStencil", &json!({"id": "basic"})).unwrap_err().to_string();
-    assert!(refusal.contains("built-in"), "{refusal}");
+    // A built-in stencil closes the same way.
+    run_command(&mut w, "shapes.closeStencil", json!({"id": "basic"}));
+    assert!(!w.state().session().stencils().open_builtins().contains(&"basic"));
     run_command(&mut w, "shapes.closeStencil", json!({"id": "file-2"}));
     assert!(opened_ids(&w).is_empty());
     assert_eq!(w.state().ui_panics(), 0);
@@ -447,18 +465,18 @@ fn the_stencils_are_kept_when_a_drawing_is_read_from_a_file() {
         rows(&mut w),
         [
             "Basic Shapes",
+            "Basic Flowchart",
             "Decorative Shapes",
             "Arrow Shapes",
-            "Basic Flowchart",
-            "Cross-Functional Flowchart Shapes",
             "Gane-Sarson",
+            "Cross-Functional Flowchart Shapes",
             "Organization Chart Shapes",
             "Mine",
             "Other"
         ]
     );
     // Show the first of the two, then lose the second's file.
-    hit(&mut w, "shapes.stencil.Mine");
+    click_title(&mut w, "Mine");
     std::fs::remove_file(&other).unwrap();
     key(&mut w, Key::O, crate::saving::ctrl());
     w.rest();
@@ -472,11 +490,11 @@ fn the_stencils_are_kept_when_a_drawing_is_read_from_a_file() {
         rows(&mut w),
         [
             "Basic Shapes",
+            "Basic Flowchart",
             "Decorative Shapes",
             "Arrow Shapes",
-            "Basic Flowchart",
-            "Cross-Functional Flowchart Shapes",
             "Gane-Sarson",
+            "Cross-Functional Flowchart Shapes",
             "Organization Chart Shapes",
             "Mine"
         ]
@@ -509,7 +527,7 @@ fn a_stencil_opened_through_a_link_to_its_folder_is_kept_when_a_drawing_is_read(
     let mut w = edit_window_with(WIDE, |app| app.with_stencil_picker(picker(mine.clone())).with_file_picker(picker(drawing.clone())));
     open_from_the_flyout(&mut w);
     assert_eq!(opened_ids(&w), ["file-1"]);
-    hit(&mut w, "shapes.stencil.Mine");
+    click_title(&mut w, "Mine");
     for read in 1..=2 {
         key(&mut w, Key::O, crate::saving::ctrl());
         w.rest();
@@ -661,8 +679,8 @@ fn the_answer_of_an_open_on_the_control_channel_lists_the_stencils_that_were_not
     assert!(note.contains("Other.vssx") && note.contains("was not found") && !note.contains("Mine.vssx") && !note.contains("answer-notes"), "{note}");
 }
 
-/// The Shapes window with a stencil file open at narrow and wide windows: the row's name does not run under its close control, the control is inside
-/// the row, and no tile is wider than the window.
+/// The Shapes window with a stencil file open at narrow and wide windows: the row is inside the window, its menu can be opened, and no tile is wider
+/// than the window.
 #[test]
 fn the_row_of_a_stencil_file_fits_at_narrow_and_wide_windows() {
     let dir = TempDir::new("fit-stencil");
@@ -673,15 +691,14 @@ fn the_row_of_a_stencil_file_fits_at_narrow_and_wide_windows() {
     for size in [[480.0, 700.0], [800.0, 700.0], [1280.0, 900.0], [1900.0, 1000.0]] {
         w.set_size(egui::vec2(size[0], size[1]));
         w.rest();
-        hit(&mut w, "shapes.more");
+        let pane = w.state().element("shapes.pane").expect("the pane").rect;
         let row = w.state().element(&format!("shapes.stencil.{long}")).expect("the row is drawn").rect;
-        let close = w.state().element(&format!("shapes.stencilClose.{long}")).expect("the close control is drawn").rect;
-        assert!(row.contains_rect(close), "{size:?}: the close control {close:?} is inside the row {row:?}");
-        assert!(close.width() >= 16.0 && close.height() >= 16.0, "{size:?}: big enough to hit: {close:?}");
+        assert!(pane.expand(0.5).x_range().contains(row.left()) && row.right() <= pane.right() + 0.5, "{size:?}: {row:?} in {pane:?}");
+        title_menu(&mut w, long, "order");
         key(&mut w, Key::Escape, egui::Modifiers::NONE);
-        let chooser = w.state().element("shapes.more").unwrap().rect;
+        key(&mut w, Key::Escape, egui::Modifiers::NONE);
         for (name, rect, _) in elements_named(&w, "shapes.tile.") {
-            assert!(rect.right() <= chooser.right() + 1.0, "{size:?}: {name} {rect:?} is inside the Shapes window {chooser:?}");
+            assert!(rect.right() <= pane.right() + 1.0, "{size:?}: {name} {rect:?} is inside the Shapes window {pane:?}");
         }
     }
     assert_eq!(w.state().ui_panics(), 0);

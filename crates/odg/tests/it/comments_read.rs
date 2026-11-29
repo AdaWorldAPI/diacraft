@@ -73,11 +73,13 @@ fn libreoffice_s_own_form_is_read_the_same() {
 
 #[test]
 fn white_space_is_read_as_odf_has_it() {
-    // Runs collapse to one space, a leading and a trailing run is dropped, `text:s` stands for its count, `text:tab` for a tab and `text:line-break` for a line.
+    // Runs collapse to one space, a leading run is dropped, `text:s` stands for its count, `text:tab` for a tab and `text:line-break` for a line. A run of spaces that ends
+    // a line is its text, one space; one that lays the file out (it holds a line feed, a carriage return or a tab) is dropped.
     let body = r#"<office:annotation><text:p>  a   b
-  c<text:s text:c="2"/>d<text:tab/>e<text:line-break/>f  </text:p><text:p/><text:p><text:s text:c="3"/>x<text:s/></text:p></office:annotation>"#;
+  c<text:s text:c="2"/>d<text:tab/>e<text:line-break/>f  </text:p><text:p/><text:p><text:s text:c="3"/>x<text:s/></text:p><text:p>g
+  </text:p><text:p>h </text:p><text:p>i<text:s/> </text:p><text:p>   </text:p></office:annotation>"#;
     let (doc, _) = read_with(&Drawing::a4().page(body));
-    assert_eq!(&*comments(&doc)[0].text, "a b c  d\te\nf\n\n   x ");
+    assert_eq!(&*comments(&doc)[0].text, "a b c  d\te\nf \n\n   x \ng\nh \ni  \n");
 }
 
 #[test]

@@ -194,6 +194,69 @@ pub(crate) fn boolean(text: &str) -> Option<bool> {
     }
 }
 
+/// The value a date field's `text:date-value` states, or, with `time` set, a time field's `text:time-value`, as a cell of unit `DATE` holds it: `YYYY-MM-DDThh:mm:ss`. The forms are
+/// XML Schema's with a year of four digits: a date, or a date and a time of day, with a fraction of a second or none (a cell holds whole seconds, so the fraction goes), and for a time also a time of
+/// day alone, which is on the day the serial 0 is (30 December 1899). A time zone (`Z` or an offset) is dropped, so the clock is the one the file writes. Anything else, and a day or a time the
+/// calendar does not have, is `None`.
+pub(crate) fn date_time(text: &str, time: bool) -> Option<String> {
+    let text = without_zone(text);
+    let (date, clock) = match text.split_once('T') {
+        Some((date, clock)) => (Some(date), Some(clock)),
+        None if time => (None, Some(text)),
+        None => (Some(text), None),
+    };
+    let day = match date {
+        Some(date) => {
+            let [year, month, day] = three_numbers(date, '-', [4, 2, 2])?;
+            jiff::civil::Date::new(year, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()?
+        }
+        None => jiff::civil::Date::constant(1899, 12, 30),
+    };
+    let at = match clock {
+        Some(clock) => {
+            let whole = match clock.split_once('.') {
+                Some((whole, fraction)) => (!fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit())).then_some(whole)?,
+                None => clock,
+            };
+            let [hour, minute, second] = three_numbers(whole, ':', [2, 2, 2])?;
+            jiff::civil::Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, i8::try_from(second).ok()?, 0).ok()?
+        }
+        None => jiff::civil::Time::midnight(),
+    };
+    Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", day.year(), day.month(), day.day(), at.hour(), at.minute(), at.second()))
+}
+
+/// `text` with the time zone XML Schema allows after a date or a time taken off: `Z`, or a sign and `hh:mm`.
+fn without_zone(text: &str) -> &str {
+    if let Some(local) = text.strip_suffix('Z') {
+        return local;
+    }
+    let offset = text.len().checked_sub(6).and_then(|at| Some((text.get(..at)?, text.get(at..)?)));
+    match offset {
+        Some((local, zone))
+            if zone.strip_prefix(['+', '-']).and_then(|z| z.split_once(':')).is_some_and(|(h, m)| is_two_digits(h) && is_two_digits(m)) =>
+        {
+            local
+        }
+        _ => text,
+    }
+}
+
+fn is_two_digits(text: &str) -> bool {
+    text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The three numbers of `text`, a `separator` between them, each of exactly the digits `widths` says (four at most, which an `i16` holds).
+fn three_numbers(text: &str, separator: char, widths: [usize; 3]) -> Option<[i16; 3]> {
+    let mut parts = text.split(separator);
+    let mut numbers = [0i16; 3];
+    for (number, width) in numbers.iter_mut().zip(widths) {
+        let part = parts.next().filter(|p| p.len() == width && p.bytes().all(|b| b.is_ascii_digit()))?;
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,4 +304,63 @@ mod tests {
             assert_eq!(integer(bad), None, "{bad}");
         }
     }
+
+    #[test]
+    fn a_date_and_a_time_value_read_strictly() {
+        for (text, time, want) in [
+            ("2026-03-04", false, "2026-03-04T00:00:00"),
+            ("2024-02-29", false, "2024-02-29T00:00:00"),
+            ("0000-01-01", false, "0000-01-01T00:00:00"),
+            ("9999-12-31T23:59:59.999999999Z", false, "9999-12-31T23:59:59"),
+            ("2026-03-04-05:00", false, "2026-03-04T00:00:00"),
+            ("2026-03-04T10:20:30+14:00", true, "2026-03-04T10:20:30"),
+            ("00:00:00", true, "1899-12-30T00:00:00"),
+        ] {
+            let canonical = date_time(text, time).unwrap();
+            assert_eq!(canonical, want, "{text}");
+            assert_eq!(date_time(&canonical, false).as_deref(), Some(want));
+        }
+        let bad = [
+            "",
+            "Z",
+            "+01:00",
+            "2026",
+            "2026-03",
+            "2026-03-04T",
+            "T10:20:30",
+            "2026-3-04",
+            "26-03-04",
+            "-2026-03-04",
+            "12026-03-04",
+            "2026-02-29",
+            "2026-00-10",
+            "2026-13-01",
+            "2026-03-32",
+            "2026-03-04 10:20:30",
+            "2026-03-04T10:20",
+            "2026-03-04T10:20:30.",
+            "2026-03-04T10:20:30.5x",
+            "2026-03-04T24:00:00",
+            "2026-03-04T10:60:00",
+            "2026-03-04T10:20:60",
+            "2026-03-04T10:20:30+0100",
+            "2026-03-04T10:20:30ZZ",
+            "２０２６-03-04",
+            "2026-03-04é",
+            "é",
+            "éééééé",
+        ];
+        for text in bad {
+            assert_eq!(date_time(text, false), None, "{text:?}");
+            assert_eq!(date_time(text, true), None, "{text:?} as a time");
+        }
+        // A time of day alone is a time's value and no date's.
+        assert_eq!(date_time("10:20:30", false), None);
+        // A value that is a megabyte long is no date, and costs one pass.
+        assert_eq!(date_time(&"1".repeat(1 << 20), false), None);
+        assert_eq!(date_time(&format!("2026-03-04T10:20:30.{}", "1".repeat(1 << 20)), false).as_deref(), Some("2026-03-04T10:20:30"));
+    }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

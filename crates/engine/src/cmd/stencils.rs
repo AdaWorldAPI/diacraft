@@ -47,7 +47,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Close Stencil",
             ["Home", "Shapes", "More Shapes"],
             None,
-            "id: text, the id of an opened stencil (see stencil.list), and not a built-in one",
+            "id: text, the id of an open stencil (see stencil.list), a built-in one or a stencil file: it leaves the list, and stencil.open {id} opens a built-in one again",
             always,
             close
         ),
@@ -155,10 +155,17 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     // hold: the reservation is kept until it has (`_reading`, dropped when this ends), for either reader.
     let read = if diacraft_native::sniff(&bytes).is_some() {
         read_native_stencil(s, &bytes, path, &reservation)?
+    } else if diacraft_mxfile::sniff(&bytes) == Some(diacraft_mxfile::Kind::Library) {
+        // A library of shapes of another application's: its shapes are not stencils DiaCraft opens.
+        return Err(cannot_open(
+            ID,
+            crate::error::OpenProblem::NotAPackage,
+            "this is a library of shapes, which DiaCraft does not open yet: choose a .diacraft-stencil, .vssx or .vssm file",
+        ));
     } else {
         read_vsdx_stencil(s, &bytes, path, &reservation)?
     };
-    let ReadStencil { doc, cost, warnings, warning_count, skipped_count, variant } = read;
+    let ReadStencil { doc, cost, warnings, warning_count, skipped_count, variant, title } = read;
     drop(bytes);
     if s.stencils().fits(&cost).is_err() {
         return Err(failed(
@@ -173,7 +180,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let name = path.file_stem().and_then(|n| n.to_str()).map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| "Stencil".to_owned(), shown);
     let id = s.stencils_mut().next_id();
-    let stencil = s.stencils_mut().add(OpenedStencil::new(id, name, canonical, size, cost, doc));
+    let stencil = s.stencils_mut().add(OpenedStencil::new(id, name, canonical, size, cost, doc).titled(title));
     let file = json!({ "variant": variant, "bytes": size, "warnings": warnings, "warning_count": warning_count, "skipped_count": skipped_count });
     Ok(answer(&stencil, false, file))
 }
@@ -187,6 +194,8 @@ struct ReadStencil {
     warning_count: u64,
     skipped_count: u64,
     variant: Option<&'static str>,
+    /// The title the file states, which names the stencil (a VSDX stencil's core title; `None` where it states none or an empty one).
+    title: Option<String>,
 }
 
 /// A VSDX stencil (`.vssx` or `.vssm`): read by the VSDX reader under a brief reservation (a slice beside the read that runs, none waited for), and refused in words when it is a drawing
@@ -218,7 +227,9 @@ fn read_vsdx_stencil(s: &Session, bytes: &[u8], path: &Path, reservation: &Reser
         warning_count = warning_count.saturating_add(1);
     }
     let skipped_count: u64 = report.skipped_counts.values().sum();
-    Ok(ReadStencil { doc, cost, warnings, warning_count, skipped_count, variant: report.variant.map(|v| v.extension()) })
+    // The title a stencil's core properties give it is what a window calls it (F1); the file's name where there is none.
+    let title = Some(doc.title.trim()).filter(|t| !t.is_empty()).map(shown);
+    Ok(ReadStencil { doc, cost, warnings, warning_count, skipped_count, variant: report.variant.map(|v| v.extension()), title })
 }
 
 /// A `.diacraft` file: read by `nativefile` **under the same kind of reservation** as a VSDX stencil's (`reserve_read_brief`), and refused in words when it is a drawing or a template.
@@ -245,7 +256,7 @@ fn read_native_stencil(s: &Session, bytes: &[u8], path: &Path, reading: &Reserva
         warning_count = warning_count.saturating_add(1);
     }
     let skipped_count = u64::try_from(read.opened.kept_parts).unwrap_or(u64::MAX);
-    Ok(ReadStencil { doc: read.doc, cost, warnings, warning_count, skipped_count, variant: Some(nativefile::variant_word(kind)) })
+    Ok(ReadStencil { doc: read.doc, cost, warnings, warning_count, skipped_count, variant: Some(nativefile::variant_word(kind)), title: None })
 }
 
 /// Opens a built-in stencil that a template (or a person) left out → `{id, name, builtin: true, already_open, masters_total}`.
@@ -276,15 +287,16 @@ fn answer(stencil: &OpenedStencil, already_open: bool, file: Value) -> Value {
     v
 }
 
-/// Closes the opened stencil `id` → `{id, closed: true}`. A drawing that took masters from it keeps them. A built-in stencil stays (it has no close
-/// control in the window; a template decides which of them are open, and `stencil.open {id}` opens one that is not).
+/// Closes the open stencil `id` → `{id, closed: true}`: a stencil file or a built-in stencil. A drawing that took masters from it keeps
+/// them, a save of the drawing records the built-in stencils open then, and `stencil.open {id}` opens a built-in one again.
 fn close(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "stencil.close";
     let id = required_text(p, "id", ID)?;
-    if stencil::builtin_stencil(id).is_some() {
-        return Err(bad(ID, format!("`{id}` is a built-in stencil, which stays")));
-    }
-    if !s.stencils_mut().close(id) {
+    let closed = match stencil::builtin_stencil(id) {
+        Some(builtin) => s.stencils_mut().close_builtin(builtin.id),
+        None => s.stencils_mut().close(id),
+    };
+    if !closed {
         return Err(bad(ID, format!("no stencil `{}` is open (see stencil.list)", shown(id))));
     }
     Ok(json!({ "id": id, "closed": true }))

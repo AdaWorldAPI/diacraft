@@ -6,7 +6,7 @@
 //! **Every scan is charged first** (the [`Meter`]): a list matched against another costs `len * len` steps, taken before the first comparison, and a comparison past its budget answers "kept"
 //! (it found no difference) and leaves the walk to stop with [`super::meter::Stop`]. The usual case, the file's list the drawing's in the same order, is linear.
 
-use diacraft_doc::{Held, HeldGroup, Kept, Passthrough, RawAttrs, VsdxRest};
+use diacraft_doc::{Held, HeldGroup, Kept, Passthrough, RawAttrs, RawElement, RawNode, VsdxRest};
 
 use super::class::Class;
 use super::meter::Meter;
@@ -85,16 +85,25 @@ pub(crate) fn held_class(held: &Held) -> Class {
 /// The classes of the held values of `before` that are not in `after`: a value is in when `after` holds one of its group with the same attributes and the same kept children (the stamp is
 /// the reader's bookkeeping), each of `after`'s answering one of `before`'s only once. As a set of class bits.
 pub(crate) fn held_lost(before: &[Held], after: &[Held], meter: &Meter) -> u32 {
+    held_lost_with_outline(before, after, meter, || false)
+}
+
+/// A plain rectangle or ellipse can come back as a custom shape. Its reader records the new element name in this held value.
+/// Match just that record, including its optional empty paragraph, once the file's actual mirrored path has answered for the outline.
+pub(crate) fn held_lost_with_outline(before: &[Held], after: &[Held], meter: &Meter, outline_matches: impl FnOnce() -> bool) -> u32 {
     if before.is_empty() || !meter.charge(before.len().saturating_mul(after.len().max(1))) {
         return 0;
     }
     let mut used = vec![false; after.len()];
+    let outline_matches = std::cell::LazyCell::new(outline_matches);
     let mut lost = 0;
     for wanted in before {
-        let found = after
-            .iter()
-            .enumerate()
-            .find(|(at, have)| used.get(*at) == Some(&false) && have.group == wanted.group && have.attrs == wanted.attrs && have.kept == wanted.kept);
+        let found = after.iter().enumerate().find(|(at, have)| {
+            used.get(*at) == Some(&false)
+                && have.group == wanted.group
+                && have.attrs == wanted.attrs
+                && (have.kept == wanted.kept || (plain_to_custom(wanted, have) && *outline_matches))
+        });
         match found {
             Some((at, _)) => {
                 if let Some(slot) = used.get_mut(at) {
@@ -105,6 +114,20 @@ pub(crate) fn held_lost(before: &[Held], after: &[Held], meter: &Meter) -> u32 {
         }
     }
     lost
+}
+
+/// The reader's element record has no attributes of its own. Keep comparing arc angles, corner radii, other held values and unknown content literally.
+fn plain_to_custom(before: &Held, after: &Held) -> bool {
+    fn element(h: &Held) -> Option<&RawElement> {
+        let [placed] = h.kept.shared_list()?.as_slice() else { return None };
+        let RawNode::Element(el) = &placed.node else { return None };
+        (placed.after == 0 && el.attrs.is_empty()).then_some(el)
+    }
+    if before.group != HeldGroup::Geometry || !before.attrs.is_empty() || before.stamp.is_none() || after.stamp.is_some() {
+        return false;
+    }
+    let (Some(a), Some(b)) = (element(before), element(after)) else { return false };
+    matches!(a.name.as_ref(), "draw:rect" | "draw:ellipse") && b.name.as_ref() == "draw:custom-shape" && a.children == b.children
 }
 
 #[cfg(test)]

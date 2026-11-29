@@ -18,7 +18,7 @@ use egui::{Context, Id, Key, Modifiers, RichText, vec2};
 use serde_json::json;
 
 use crate::app::DiacraftApp;
-use crate::canvas::page_drawing::{PageSettings, page_settings};
+use crate::canvas::page_drawing::PageSettings;
 use crate::measure::{length_text, parse_length};
 use crate::theme::{self, Tokens, size};
 
@@ -82,7 +82,7 @@ impl DiacraftApp {
     /// The settings of the page the shapes selected are on (the page's own defaults when there is none).
     fn selection_page_settings(&self) -> PageSettings {
         let page = self.ui.edit.selection_page().or(self.ui.page);
-        self.session.document().zip(page).and_then(|(doc, page)| page_settings(doc, page)).unwrap_or_default()
+        page.and_then(|page| self.page_settings_now(page)).unwrap_or_default()
     }
 
     /// The distance the Offset dialog is showing (`None`: it is closed). For the window state, tests and agents.

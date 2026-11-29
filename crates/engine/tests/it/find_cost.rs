@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use diacraft_doc::{Document, RowKey, TextPart};
+use diacraft_doc::{Document, RawAttrs, RawElement, RawNode, RowKey, TextPart};
 use diacraft_engine::draw::find::{self, Pattern, Scope, Within};
 use diacraft_engine::{EngineError, Session};
 use diacraft_testkit::build::{DocBuilder, MasterBuilder, PageBuilder, ShapeBuilder};
@@ -253,6 +253,103 @@ fn find_cost_timed_against_a_yardstick() {
     eprintln!("a refusal at the budget ({} steps): {refusal:?}", find::MAX_FIND_STEPS);
     assert!(refused.is_err());
     assert!(refusal <= std::time::Duration::from_secs(5), "{refusal:?}");
+}
+
+// ------------------------------------------------------------------------------------------------------------------ text a master gives
+
+/// A master of one shape whose text is `markers` markers and one word, and `n` instances of it on one page that hold no text and so show the master's.
+fn instances_of(markers: usize, n: u32) -> Document {
+    let mut parts: Vec<TextPart> = (0..markers).map(|_| TextPart::Cp(0)).collect();
+    parts.push(TextPart::Chars(Arc::from("word")));
+    instances_showing(parts, n)
+}
+
+/// A master of one shape whose text is `parts`, and `n` instances of it on one page that hold no text.
+fn instances_showing(parts: Vec<TextPart>, n: u32) -> Document {
+    let mut page = PageBuilder::new();
+    for i in 0..n {
+        page = page.shape(ShapeBuilder::new(i + 1).master(1));
+    }
+    DocBuilder::new().master(1, MasterBuilder::new().shape(ShapeBuilder::new(1).text_parts(parts))).page(1, page).build()
+}
+
+/// A master that is a group of `members` labelled shapes, and `n` instances of it on one page, each with its members, none of which holds a text.
+fn group_instances(members: u32, n: u32) -> Document {
+    let mut top = ShapeBuilder::new(1).group();
+    for m in 0..members {
+        top = top.child(ShapeBuilder::new(m + 2).text("Member word"));
+    }
+    let mut page = PageBuilder::new();
+    for i in 0..n {
+        let first = i * (members + 1) + 1;
+        let mut group = ShapeBuilder::new(first).group().master(1);
+        for m in 0..members {
+            group = group.child(ShapeBuilder::new(first + m + 1).master_shape(m + 2));
+        }
+        page = page.shape(group);
+    }
+    DocBuilder::new().master(1, MasterBuilder::new().shape(top)).page(1, page).build()
+}
+
+/// **Charged.** A master's text is read once for each instance that shows it, so each instance is charged for every part of it, markers included: a master of a great many
+/// markers and a great many instances is a long search, which the budget must see.
+#[test]
+fn a_masters_text_is_charged_for_each_instance_that_shows_it() {
+    let doc = instances_of(100_000, 100);
+    let found = find::find(&doc, &Scope::All, &pattern("word", true), Within::TEXT, None, 1_000, false).unwrap();
+    assert_eq!(found.found.len(), 100);
+    assert!(found.steps >= 100 * 100_000, "{} steps for 100 instances of 100,000 markers", found.steps);
+    assert!(found.steps < 2 * 100 * 100_000, "{} steps", found.steps);
+}
+
+/// **One reader.** Finding the master's shape that a member stands for needs a map of the master, which a search builds once, whatever the number of members that ask; a
+/// replacement writes five thousand texts without building it for each.
+#[test]
+fn a_search_and_a_replace_over_the_instances_of_a_group_master_map_the_master_once() {
+    let mut doc = group_instances(100, 50);
+    diacraft_doc::work::reset();
+    let found = find::find(&doc, &Scope::All, &pattern("member", false), Within::TEXT, None, 10_000, false).unwrap();
+    assert_eq!(found.found.len(), 5_000);
+    let built = diacraft_doc::work::resolver_builds();
+    assert!(built < 20, "{built} maps built to search 5,000 members");
+    diacraft_doc::work::reset();
+    // Every character goes, so each member needs an empty text of its own over its master's.
+    let done = find::replace(&mut doc, &Scope::All, &pattern("Member word", true), "", Within::TEXT, None).unwrap();
+    assert_eq!((done.replaced, done.shapes), (5_000, 5_000));
+    let built = diacraft_doc::work::resolver_builds();
+    assert!(built < 1_000, "{built} maps built to replace in 5,000 members");
+    let again = find::find(&doc, &Scope::All, &pattern("member", false), Within::TEXT, None, 10, false).unwrap();
+    assert!(again.found.is_empty(), "no member shows its master's words any more");
+}
+
+/// **The parts a replacement copies from a master are charged as the text it writes.** An instance given a text of its own gets the master's markers again, some megabytes for
+/// each instance here: a Replace All over many is refused in words with nothing changed, and one over a few is done.
+#[test]
+fn a_replace_all_over_instances_is_charged_the_parts_each_one_copies() {
+    let mut doc = instances_of(100_000, 40);
+    let before = doc.clone();
+    let refused = find::replace(&mut doc, &Scope::All, &pattern("word", true), "w", Within::TEXT, None).unwrap_err();
+    assert!(refused.message.contains("more than 64 MiB"), "{}", refused.message);
+    assert_eq!(doc, before, "nothing was written");
+    let mut doc = instances_of(100_000, 8);
+    let done = find::replace(&mut doc, &Scope::All, &pattern("word", true), "w", Within::TEXT, None).unwrap();
+    assert_eq!((done.replaced, done.shapes), (8, 8));
+}
+
+/// **Markup a master's text keeps is charged the same way.** A copy of a part that holds markup the model kept makes every node of it again: here one part holds 100,000.
+#[test]
+fn a_replace_all_over_instances_is_charged_the_markup_each_one_copies() {
+    let nodes = vec![RawNode::Comment(Arc::from("")); 100_000];
+    let kept = RawNode::Element(RawElement { name: Arc::from("kept"), attrs: RawAttrs::new(), children: nodes });
+    let parts = vec![TextPart::Raw(kept), TextPart::Chars(Arc::from("word"))];
+    let mut doc = instances_showing(parts.clone(), 40);
+    let before = doc.clone();
+    let refused = find::replace(&mut doc, &Scope::All, &pattern("word", true), "w", Within::TEXT, None).unwrap_err();
+    assert!(refused.message.contains("more than 64 MiB"), "{}", refused.message);
+    assert_eq!(doc, before, "nothing was written");
+    let mut doc = instances_showing(parts, 8);
+    let done = find::replace(&mut doc, &Scope::All, &pattern("word", true), "w", Within::TEXT, None).unwrap();
+    assert_eq!((done.replaced, done.shapes), (8, 8));
 }
 
 // ------------------------------------------------------------------------------------------------------------------ the budget of the text a replacement writes

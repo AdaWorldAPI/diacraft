@@ -173,12 +173,12 @@ const CHOICES: [(&str, &str); 9] = [
     ("400", "400%"),
     ("200", "200%"),
     ("150", "150%"),
-    ("100", "100%"),
+    ("100", "100% (Actual size)"),
     ("75", "75%"),
     ("50", "50%"),
     ("page_width", "Page width"),
     ("whole_page", "Whole page"),
-    ("percent", "Percentage"),
+    ("percent", "Percentage:"),
 ];
 
 fn open_from_ribbon(w: &mut Window) {
@@ -193,14 +193,15 @@ fn ok(w: &mut Window) {
     w.rest();
 }
 
-/// View > Zoom > Zoom opens the dialog: nine choices in the documented order, Whole page chosen, a Percentage box, OK and Cancel; it changes nothing until OK.
+/// View > Zoom > Zoom opens the dialog: nine choices in the documented order, the choice of the zoom now chosen (100% (Actual size) at 100%),
+/// a Percentage box, OK and Cancel; it changes nothing until OK.
 #[test]
-fn the_zoom_control_opens_the_dialog_with_the_documented_choices_and_whole_page_chosen() {
+fn the_zoom_control_opens_the_dialog_with_the_documented_choices_and_the_zoom_now_chosen() {
     let mut w = edit_window([1280.0, 900.0]);
     let revision = w.state().session().revision();
     let before = zoom_percent(&w);
     open_from_ribbon(&mut w);
-    assert_eq!(dialog(&w), "whole_page", "Whole page is the first choice");
+    assert_eq!(dialog(&w), "100", "the zoom now is the first choice");
     // Every choice is drawn, in the documented order from top to bottom, each with its words.
     let mut tops = Vec::new();
     for (name, words) in CHOICES {
@@ -214,8 +215,8 @@ fn the_zoom_control_opens_the_dialog_with_the_documented_choices_and_whole_page_
     for name in ["zoom.ok", "zoom.cancel"] {
         assert!(w.state().element(name).unwrap().enabled, "{name}");
     }
-    assert_eq!(w.get_by_role_and_label(Role::RadioButton, "Whole page").accesskit_node().toggled(), Some(Toggled::True));
-    assert_eq!(w.get_by_role_and_label(Role::RadioButton, "Percentage").accesskit_node().toggled(), Some(Toggled::False));
+    assert_eq!(w.get_by_role_and_label(Role::RadioButton, "100% (Actual size)").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(w.get_by_role_and_label(Role::RadioButton, "Percentage:").accesskit_node().toggled(), Some(Toggled::False));
     // Nothing moved, and nothing was sent to the engine.
     assert_eq!(zoom_percent(&w), before);
     assert_eq!(w.state().session().revision(), revision);
@@ -225,7 +226,7 @@ fn the_zoom_control_opens_the_dialog_with_the_documented_choices_and_whole_page_
     assert!(dialog(&w).is_null());
     assert_eq!(zoom_percent(&w), before);
     run_command(&mut w, "window.zoomDialog", json!({}));
-    assert_eq!(dialog(&w), "whole_page");
+    assert_eq!(dialog(&w), "100");
     key(&mut w, Key::Escape, Modifiers::NONE);
     assert!(dialog(&w).is_null(), "Escape is Cancel");
     assert_eq!(zoom_percent(&w), before);
@@ -264,11 +265,12 @@ fn each_choice_of_the_zoom_dialog_sets_the_view_it_names() {
     let area = rect_of(&w, "canvas");
     let page = w.state().canvas_report().page.unwrap();
     assert!(area.contains_rect(page), "{page:?} is not inside {area:?}: Whole page fits the page");
-    // OK on the first choice, left alone, is Whole page too.
+    // OK on the first choice, left alone, keeps the zoom: the dialog opens on the zoom it has, 300% in the Percentage box.
     run_command(&mut w, "view.zoom", json!({"percent": 300}));
     open_from_ribbon(&mut w);
+    assert_eq!(dialog(&w), "percent", "300% is no listed choice");
     ok(&mut w);
-    assert!(area.contains_rect(w.state().canvas_report().page.unwrap()), "the initial choice is Whole page");
+    assert_eq!(zoom_percent(&w), 300.0, "the initial choice is the zoom now");
 }
 
 /// A typed percentage sets the zoom; a number out of the window's range or a word is refused in words and the dialog stays open; typing in the box chooses it.
@@ -295,7 +297,7 @@ fn the_percentage_box_takes_a_number_and_refuses_the_rest_in_words() {
     ok(&mut w);
     assert_eq!(zoom_percent(&w), 60.0);
     // Refusals: the dialog stays, the zoom stays, and the words say what range is allowed.
-    for bad in ["abc", "5", "999", "", "-20", "NaN"] {
+    for bad in ["abc", "0", "117.5", "", "-20", "NaN", "99999"] {
         open_from_ribbon(&mut w);
         let before = zoom_percent(&w);
         let field = rect_of(&w, "zoom.percent").center();
@@ -310,7 +312,7 @@ fn the_percentage_box_takes_a_number_and_refuses_the_rest_in_words() {
         ok(&mut w);
         assert!(!dialog(&w).is_null(), "{bad:?}: the dialog stays open");
         assert_eq!(zoom_percent(&w), before, "{bad:?}: the zoom is as it was");
-        w.get_by_label_contains("from 10 to 400");
+        w.get_by_label_contains("Type a whole number from 1 to");
         assert_eq!(w.state().session().revision(), revision);
         press(&mut w, "zoom.cancel");
         w.rest();
@@ -325,7 +327,7 @@ fn the_status_bars_zoom_percentage_opens_the_zoom_dialog() {
     assert!(pct.enabled, "it opens a dialog now");
     press(&mut w, "status.zoom_percent");
     w.rest();
-    assert_eq!(dialog(&w), "whole_page");
+    assert_eq!(dialog(&w), "100");
     press(&mut w, "zoom.choice.200");
     ok(&mut w);
     assert_eq!(zoom_percent(&w), 200.0);

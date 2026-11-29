@@ -583,7 +583,7 @@ pub(crate) fn followers_leaving(
         wanted = next;
     }
     // A shape on a locked layer is not moved by what it follows either: the move is refused in words that name the layer.
-    let moving = out.iter().filter(|(_, _, d)| d.0 != 0.0 || d.1 != 0.0).filter_map(|(id, at, _)| doc.shape(at).map(|s| (*id, &**s)));
+    let moving = out.iter().filter(|(_, _, d)| d.0 != 0.0 || d.1 != 0.0).filter_map(|(id, at, _)| doc.shape(at).map(|s| (*id, at.clone(), &**s)));
     super::layers::refuse_locked_followers(doc, page, moving, "moved")?;
     Ok(out)
 }

@@ -105,6 +105,11 @@ impl Forms {
     pub(crate) fn text_cell(&mut self, source: &str, shown: &str) -> Cell {
         Cell { formula: FormulaSlot::Local(self.formula(source)), value: Some(Value::from_text(shown)), ..Cell::default() }
     }
+
+    /// A formula cell whose evaluated value is a date the file states, `YYYY-MM-DDThh:mm:ss`, with the unit of a date.
+    pub(crate) fn date_cell(&mut self, source: &str, date: &str) -> Cell {
+        Cell { unit: Some(unit_arc("DATE")), ..self.text_cell(source, date) }
+    }
 }
 
 /// A number as a value's text: the shortest text that reads back as it. A number that is not finite is never written; the reader checks
@@ -133,8 +138,8 @@ pub(crate) fn number(n: f64) -> Value {
 
 /// A unit's text as a cell holds it, shared for the units the reader writes.
 fn unit_arc(word: &str) -> Arc<str> {
-    static SHARED: OnceLock<[Arc<str>; 6]> = OnceLock::new();
-    let shared = SHARED.get_or_init(|| ["CM", "MM", "IN", "PT", "P", "DEG"].map(Arc::from));
+    static SHARED: OnceLock<[Arc<str>; 7]> = OnceLock::new();
+    let shared = SHARED.get_or_init(|| ["CM", "MM", "IN", "PT", "P", "DEG", "DATE"].map(Arc::from));
     shared.iter().find(|u| u.as_ref() == word).cloned().unwrap_or_else(|| Arc::from(word))
 }
 

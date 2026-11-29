@@ -2,8 +2,8 @@
 //! the zoom percentage and the fit-to-window button.
 //!
 //! Width, Height and Angle of the one selected shape follow the page count, and show the size a handle's drag is making. The
-//! language and the other buttons do nothing yet, so they are drawn quiet. The slider, the two zoom buttons and the fit button work (`view.zoom`, `view.zoomIn`,
-//! `view.zoomOut`, `view.fitPage`), and the percentage opens the Zoom dialog (`window.zoomDialog`: Office-like apps do, and no page says so for the
+//! language and the other buttons do nothing yet, so they are drawn quiet. The slider, the two zoom buttons and the fit button work (`view.zoom`, from 10% to 400% as
+//! the reference application's do, and `view.fitPage`), and the percentage opens the Zoom dialog (`window.zoomDialog`: Office-like apps do, and no page says so for the
 //! reference application).
 //!
 //! **The Snap mark is DiaCraft's own** (the reference application's status bar has none, the list): the magnet and "Snap on" or "Snap
@@ -16,7 +16,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Frame, Galley, Margin, Rect, S
 use serde_json::json;
 
 use crate::app::DiacraftApp;
-use crate::canvas::view::{MAX_ZOOM, MIN_ZOOM};
+use crate::canvas::view;
 use crate::findings::{self, Finding};
 use crate::icons::{self, Base, Icon};
 use crate::theme::{self, Tokens, size};
@@ -259,13 +259,13 @@ impl DiacraftApp {
             return right - 6.0;
         }
         let plus = Rect::from_center_size(pos2(right - BUTTON / 2.0, bar.center().y), vec2(BUTTON, BUTTON));
-        self.status_command_button(ui, t, plus, Icon::of(Base::Plus), ("Zoom In", "view.zoomIn", "status.zoom_in"));
+        self.zoom_button(ui, t, plus, true);
         right = plus.left() - 2.0;
         let slider = Rect::from_min_size(pos2(right - SLIDER_W, bar.top()), vec2(SLIDER_W, bar.height()));
         self.zoom_slider(ui, t, slider);
         right = slider.left() - 2.0;
         let minus = Rect::from_center_size(pos2(right - BUTTON / 2.0, bar.center().y), vec2(BUTTON, BUTTON));
-        self.status_command_button(ui, t, minus, Icon::of(Base::Minus), ("Zoom Out", "view.zoomOut", "status.zoom_out"));
+        self.zoom_button(ui, t, minus, false);
         right = minus.left() - 10.0;
         if !buttons {
             return right - 6.0;
@@ -298,25 +298,44 @@ impl DiacraftApp {
         }
     }
 
-    /// The zoom slider: a track from 10% to 400% and a thumb; a press or a drag on it sets the zoom.
+    /// The zoom slider's plus (`up`) and minus buttons: each runs `view.zoom` to the next zoom of the sequences the reference application was seen to step
+    /// through, from 10% to 400% (`view::button_step`; the rule between those sequences is DiaCraft's provisional one), about the
+    /// middle of the drawing area. They are not the zoom keys, which step to presets over the whole range (`view.zoomIn`, `view.zoomOut`).
+    fn zoom_button(&mut self, ui: &mut Ui, t: &Tokens, r: Rect, up: bool) {
+        let (label, icon, name) = if up { ("Zoom In", Base::Plus, "status.zoom_in") } else { ("Zoom Out", Base::Minus, "status.zoom_out") };
+        let enabled = self.command_enabled("view.zoom").is_ok();
+        let resp = ui.interact(r, ui.scope_id().with(name), if enabled { Sense::click() } else { Sense::hover() });
+        widgets::name_button(&resp, enabled, label);
+        paint_button_bg(ui, r, &resp, enabled, false, t, 4);
+        icons::paint(ui.painter(), r.shrink(4.0), Icon::of(icon), t, enabled);
+        self.note(name, r, enabled);
+        if resp.on_hover_text(tip(label, enabled)).clicked() {
+            let target = view::button_step(self.zoom(), up, ui.ctx().pixels_per_point()) * 100.0;
+            if let Err(e) = self.execute("view.zoom", &json!({ "percent": target })) {
+                self.set_notice(&e.to_string());
+            }
+        }
+    }
+
+    /// The zoom slider: a track from 10% to 400% and a thumb; a press or a drag on it sets the zoom, about the middle of the drawing area. Its two halves meet at
+    /// 100% in the middle, and each place gives a whole percentage (observed; `view::slider_zoom`).
     fn zoom_slider(&mut self, ui: &mut Ui, t: &Tokens, r: Rect) {
         let enabled = self.command_enabled("view.zoom").is_ok();
         let resp = ui.interact(r, ui.scope_id().with("zoom_slider"), if enabled { Sense::click_and_drag() } else { Sense::hover() });
         let percent = self.zoom() * 100.0;
         resp.widget_info(|| egui::WidgetInfo::drag_value(enabled, percent));
         let track = Rect::from_min_max(pos2(r.left() + 7.0, r.center().y - 1.5), pos2(r.right() - 7.0, r.center().y + 1.5));
-        let (lo, hi) = (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0);
         if enabled
             && (resp.dragged() || resp.clicked())
             && let Some(p) = resp.interact_pointer_pos()
         {
             let f = f64::from(((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
-            let target = lo + f * (hi - lo);
+            let target = view::slider_zoom(f) * 100.0;
             let _ = self.execute("view.zoom", &json!({ "percent": target }));
         }
         let painter = ui.painter();
         painter.rect_filled(track, CornerRadius::same(2), t.input_border);
-        let f = ((self.zoom() * 100.0 - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+        let f = view::slider_place(self.zoom()) as f32;
         let x = track.left() + f * track.width();
         painter.rect_filled(
             Rect::from_min_max(track.min, pos2(x, track.max.y)),

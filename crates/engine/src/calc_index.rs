@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use diacraft_calc::{Budget, Changes, CommitReport, EvalOptions, ReaderIndex, changes_between_with, commit_changed_across};
-use diacraft_doc::Document;
+use diacraft_doc::{CellAddr, Document, SheetRef};
 
 /// The index a session keeps: shared with the thread that is editing for the time of an edit.
 #[derive(Debug, Default)]
@@ -159,24 +159,34 @@ fn commit_with_index(doc: &mut Document, budget: &Budget, options: EvalOptions, 
     report
 }
 
-/// Whether any sheet of `doc` names a master (`diacraft_calc::masters_are_named`), with the index of the session that is editing, if one is, and within the steps the call has left, if it shares a
-/// budget ([`SharedSteps`]), which it takes what the listing took off.
-pub(crate) fn masters_are_named(doc: &Document) -> bool {
+/// Asks `calc` a question of the listing of the sheets that read other sheets, with the index of the session that is editing, if one is, and within the steps the call has left, if it shares a
+/// budget ([`SharedSteps`]), which it takes what the question took off.
+pub(crate) fn ask<T>(question: impl FnOnce(&mut ReaderIndex, &Budget, EvalOptions) -> (T, u64)) -> T {
     let options = crate::measure::eval_options();
     let left = CALL_STEPS.with(Cell::get);
     let default = Budget::default();
     let budget = left.map_or(default, |left| Budget { steps: default.steps.min(left), ..default });
-    let (named, used) = match current() {
+    let (answer, used) = match current() {
         Some(kept) => {
             let mut index = kept.lock().unwrap_or_else(PoisonError::into_inner);
-            diacraft_calc::masters_are_named(&mut index, doc, &budget, options)
+            question(&mut index, &budget, options)
         }
-        None => diacraft_calc::masters_are_named(&mut ReaderIndex::new(), doc, &budget, options),
+        None => question(&mut ReaderIndex::new(), &budget, options),
     };
     if let Some(left) = left {
         CALL_STEPS.with(|cell| cell.set(Some(left.saturating_sub(used))));
     }
-    named
+    answer
+}
+
+/// Whether any sheet of `doc` names a master (`diacraft_calc::masters_are_named`), asked as [`ask`] asks.
+pub(crate) fn masters_are_named(doc: &Document) -> bool {
+    ask(|index, budget, options| diacraft_calc::masters_are_named(index, doc, budget, options))
+}
+
+/// Whether a sheet no page holds can read one of `cells`, written on such sheets (`diacraft_calc::read_off_the_pages`), asked as [`ask`] asks.
+pub(crate) fn read_off_the_pages(doc: &Document, cells: &[(SheetRef, CellAddr)]) -> bool {
+    ask(|index, budget, options| diacraft_calc::read_off_the_pages(index, doc, cells, budget, options))
 }
 
 /// `diacraft_calc::changes_between` for what an editing command changed: with the index of the session that is editing, if one is, which remembers the page it compared last.

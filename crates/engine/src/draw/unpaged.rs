@@ -8,10 +8,11 @@
 //! one that no page holds is left: nothing reads the master but the master.
 //!
 //! **What is done.** [`work_out`] compares those sheets with the document as the call found it, cell by cell, and hands the cells that differ (written, added, rewritten by a renumber,
-//! or taken away with their row or section) to `calc`'s own working out of what an edit changed ([`diacraft_calc::commit_changed`]): the cells are worked out, and so are the cells of
-//! their sheet that read them, and only those are written, as for a page. It is done **before** the pages are worked out, so that a shape that names `TheDoc!User.Rate`
-//! reads the value the formula gives. A sheet that holds no formula is left out (what was written to it is exact), and so is a call that changed none of these sheets: the comparison is
-//! by reference (`Arc::ptr_eq`) wherever the call did not write, so it costs what the call wrote.
+//! or taken away with their row or section) to `calc`'s own working out of what an edit changed ([`diacraft_calc::commit_changed`]): the cells are worked out, and so are the cells that
+//! read them, and only those are written, as for a page. It is done **before** the pages are worked out, so that a shape that names `TheDoc!User.Rate`
+//! reads the value the formula gives. A sheet that holds no formula has no cell of its own to work out (what was written to it is exact), and is handed on **only when a sheet no page
+//! holds can read what was written** (gap F40: [`diacraft_calc::read_off_the_pages`]: a style or a master that names it, or a style or a master's shape that takes a
+//! style's cell). A call that changed none of these sheets costs nothing: the comparison is by reference (`Arc::ptr_eq`) wherever the call did not write, so it costs what the call wrote.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -92,49 +93,55 @@ fn sheet_changed(old: &Sheet, new: &Sheet, sheet: &SheetRef, out: &mut Vec<(Shee
     }
 }
 
-/// Notes the cells that differ between two copies of a sheet, when the sheet holds a formula and is not the same allocation.
-fn note(old: &Arc<Sheet>, new: &Arc<Sheet>, sheet: &SheetRef, out: &mut Vec<(SheetRef, CellAddr)>) {
-    if !Arc::ptr_eq(old, new) && holds_formula(new) {
+/// Notes the cells that differ between two copies of a sheet that is not the same allocation, when whether the sheet holds a formula is `formulas`.
+fn note(old: &Arc<Sheet>, new: &Arc<Sheet>, sheet: &SheetRef, formulas: bool, out: &mut Vec<(SheetRef, CellAddr)>) {
+    if !Arc::ptr_eq(old, new) && holds_formula(new) == formulas {
         sheet_changed(old, new, sheet, out);
     }
 }
 
 /// The shapes of a master part, the old and the new list side by side by place: the cells that differ on those that are not the same allocation. A part whose shapes are not the same
 /// in number is left alone: no `sheet.*` command adds or takes out a shape.
-fn shapes_changed(owner: Owner, old: &ShapeList, new: &ShapeList, path: &mut Vec<u32>, out: &mut Vec<(SheetRef, CellAddr)>) {
+fn shapes_changed(owner: Owner, old: &ShapeList, new: &ShapeList, path: &mut Vec<u32>, formulas: bool, out: &mut Vec<(SheetRef, CellAddr)>) {
     if old.len() != new.len() || path.len() >= MAX_SHAPE_DEPTH {
         return;
     }
     for (at, (was, now)) in old.iter().zip(new.iter()).enumerate() {
         let Ok(place) = u32::try_from(at) else { return };
         path.push(place);
-        note(&was.sheet, &now.sheet, &SheetRef::Shape(ShapeRef { owner, path: path.clone() }), out);
+        note(&was.sheet, &now.sheet, &SheetRef::Shape(ShapeRef { owner, path: path.clone() }), formulas, out);
         if !now.children.is_empty() {
-            shapes_changed(owner, &was.children, &now.children, path, out);
+            shapes_changed(owner, &was.children, &now.children, path, formulas, out);
         }
         path.pop();
     }
 }
 
 /// The cells of a master that differ: its page sheet, and its shapes when no page holds an instance of it.
-fn master_changed(doc: &Document, old: &Master, new: &Master, out: &mut Vec<(SheetRef, CellAddr)>) {
-    note(&old.sheet, &new.sheet, &SheetRef::Master(new.id), out);
+fn master_changed(doc: &Document, old: &Master, new: &Master, formulas: bool, out: &mut Vec<(SheetRef, CellAddr)>) {
+    note(&old.sheet, &new.sheet, &SheetRef::Master(new.id), formulas, out);
     if old.shapes != new.shapes && pages_using_master(doc, new.id).is_empty() {
-        shapes_changed(Owner::Master(new.id), &old.shapes, &new.shapes, &mut Vec::new(), out);
+        shapes_changed(Owner::Master(new.id), &old.shapes, &new.shapes, &mut Vec::new(), formulas, out);
     }
 }
 
-/// The cells of the sheets no page works out that differ between `before` and `doc`, as sheet and address.
-pub(super) fn changes(before: &Document, doc: &Document) -> Vec<(SheetRef, CellAddr)> {
+/// The cells of the sheets no page works out that differ between `before` and `doc`, as sheet and address: those of the sheets that hold a formula, or with `formulas` false those of
+/// the sheets that hold none.
+fn differ(before: &Document, doc: &Document, formulas: bool) -> Vec<(SheetRef, CellAddr)> {
     let mut out = Vec::new();
-    note(&before.sheet, &doc.sheet, &SheetRef::Document, &mut out);
+    note(&before.sheet, &doc.sheet, &SheetRef::Document, formulas, &mut out);
     for (old, new) in before.styles.iter().zip(doc.styles.iter()).filter(|(old, new)| old.id == new.id) {
-        note(&old.sheet, &new.sheet, &SheetRef::Style(new.id), &mut out);
+        note(&old.sheet, &new.sheet, &SheetRef::Style(new.id), formulas, &mut out);
     }
     for (old, new) in before.masters.iter().zip(doc.masters.iter()).filter(|(old, new)| old.id == new.id) {
-        master_changed(doc, old, new, &mut out);
+        master_changed(doc, old, new, formulas, &mut out);
     }
     out
+}
+
+/// The cells of the sheets no page works out that differ and have a cell of their sheet to work out: [`differ`] for the sheets that hold a formula.
+pub(super) fn changes(before: &Document, doc: &Document) -> Vec<(SheetRef, CellAddr)> {
+    differ(before, doc, true)
 }
 
 /// Works out what a call left stale on the sheets no page works out ([`changes`]) and what reads it on those sheets, before the pages are worked out. A drawing with no page has none to
@@ -148,19 +155,27 @@ pub(super) fn work_out(doc: &mut Document, before: &Document) -> Result<(), Prob
 /// no page holds an instance of is read by the pages that name the master, which no pass over the pages that hold an instance reaches. (The document's sheet and the styles are not asked: a write
 /// to either works every page out whole, the cells that read it with them.) A drawing in which no sheet names a master costs the listing, which the next commit finds kept.
 pub(super) fn work_out_written(doc: &mut Document, before: &Document, written: &[(SheetRef, CellAddr)]) -> Result<(), Problem> {
-    let mut cells = changes(before, doc);
+    let mut noted = changes(before, doc);
+    // A sheet that holds no formula has nothing of its own to work out, and its cells are handed on when a sheet no page holds can read them: the pages are worked out next.
+    let plain = differ(before, doc, false);
+    if !plain.is_empty() && !doc.pages.is_empty() && crate::calc_index::read_off_the_pages(doc, &plain) {
+        noted.extend(plain);
+    }
     let on_a_master =
         |sheet: &SheetRef| matches!(sheet, SheetRef::Master(_)) || matches!(sheet, SheetRef::Shape(at) if matches!(at.owner, Owner::Master(_)));
     if written.iter().any(|(sheet, _)| on_a_master(sheet)) && crate::calc_index::masters_are_named(doc) {
-        let mut known: HashSet<(SheetRef, CellAddr)> = cells.iter().cloned().collect();
+        let mut known: HashSet<(SheetRef, CellAddr)> = noted.iter().cloned().collect();
         for (sheet, addr) in written.iter().filter(|(sheet, _)| on_a_master(sheet)) {
             if known.insert((sheet.clone(), addr.clone())) {
-                cells.push((sheet.clone(), addr.clone()));
+                noted.push((sheet.clone(), addr.clone()));
             }
         }
     }
-    let (Some(page), false) = (doc.pages.iter().next().map(|p| p.id), cells.is_empty()) else { return Ok(()) };
-    let changes = Changes { cells, ..Changes::default() };
+    let (Some(page), false) = (doc.pages.iter().next().map(|p| p.id), noted.is_empty()) else { return Ok(()) };
+    // The call works out next, whole, every page whose shapes take a cell written here: the pages that use a master written, and every page for the document's sheet or a style
+    // (`sheet.rs`, `sheet_rows.rs`).
+    let every_page = noted.iter().any(|(sheet, _)| matches!(sheet, SheetRef::Document | SheetRef::Style(_)));
+    let changes = Changes { cells: noted, heirs_worked: true, other_pages_worked: every_page, ..Changes::default() };
     // The cells of the pages that read these (`TheDoc!`, `Styles!`, `Masters[..]!`) are worked out in the same commit, on whatever page, and the connectors glued to their shapes are routed again as
     // after any command.
     super::settle::commit_reaching_all(doc, page, &changes).map_err(|problem| {

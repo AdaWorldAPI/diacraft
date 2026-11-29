@@ -2,11 +2,12 @@
 //!
 //! `snap` is left out, `false` or `null` for no snapping (every command's behaviour before), `true` to snap by the document's own settings
 //! (`snap.settings`), or `{zoom}`: the screen points to a paper inch, which a variable grid's pitch and how far a target pulls depend on (100% zoom,
-//! 96, when it is not given). **What a command does with it** (the same function the window's drags call, [`crate::snap::snap`]): `shape.drop` snaps the
+//! 96, when it is not given), and `scaling`: the screen's device pixels to a point (1 at 100% display scaling, 1.25 at 125%), which the grid's finest
+//! lines and the thinning of a fixed grid depend on (1 when it is not given). **What a command does with it** (the same function the window's drags call, [`crate::snap::snap`]): `shape.drop` snaps the
 //! dropped shape's box, `shape.move` the box of the shapes moved, `shape.resize` the edges that the resize moves, `connector.add` and
 //! `connector.reconnect` a free end given as `{x, y}`. The document's Snap switch off makes the parameter do nothing.
 //!
-//! **Each command takes the words it has** ([`Words`]): `zoom` and `view` (the window sends the view with every snapping command, one rule for all, and a size match is
+//! **Each command takes the words it has** ([`Words`]): `zoom`, `scaling` and `view` (the window sends the view with every snapping command, one rule for all, and a size match is
 //! the only thing that reads it) are every command's, and `lock` and `nudge` are `shape.move`'s, `keep` is `shape.resize`'s and `radius` is `shape.rotate`'s. A word of
 //! another command is refused in words, and not taken in silence (a `lock` on a drop moved the shape by what it was meant to leave alone).
 
@@ -33,6 +34,8 @@ pub(super) use crate::snap::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ask {
     pub zoom: f64,
+    /// The screen's device pixels to a point (`scaling`): the grid drawn at it is the one snapped to. `None` is 1.
+    pub scaling: Option<f64>,
     /// A move that keeps to this page axis (`lock`): the other axis does not move, and the free axis snaps.
     pub lock: Option<Axis>,
     /// The window's visible part of the page, `[x0, y0, x1, y1]` in paper inches (`view`): a size match looks only at the shapes that meet it.
@@ -55,12 +58,12 @@ pub(super) struct Ask {
 impl Ask {
     /// An ask of nothing but the zoom: every word left out.
     pub fn at_zoom(zoom: f64) -> Ask {
-        Ask { zoom, lock: None, view: None, keep: false, ratio: None, radius: None, nudge: None, pressed: None, frame: None }
+        Ask { zoom, scaling: None, lock: None, view: None, keep: false, ratio: None, radius: None, nudge: None, pressed: None, frame: None }
     }
 
     /// What the snap is told besides the query.
     pub fn extras(&self) -> Extras {
-        Extras { lock: self.lock, view: self.view, keep: self.keep, ratio: self.ratio, nudge: self.pressed, frame: self.frame }
+        Extras { lock: self.lock, view: self.view, keep: self.keep, ratio: self.ratio, nudge: self.pressed, frame: self.frame, scaling: self.scaling }
     }
 }
 
@@ -74,7 +77,7 @@ pub(super) struct Words {
 }
 
 impl Words {
-    /// `zoom` and `view` only: a drop, a place, the end of a connector.
+    /// `zoom`, `scaling` and `view` only: a drop, a place, the end of a connector.
     pub const PLACE: Words = Words { lock: false, keep: false, radius: false, nudge: false };
     /// `shape.move`: the move keeps to an axis, or is one press of an arrow key.
     pub const MOVE: Words = Words { lock: true, nudge: true, ..Words::PLACE };
@@ -85,7 +88,7 @@ impl Words {
 
     /// The words, in the order the docs give them.
     fn names(&self) -> Vec<&'static str> {
-        let mut names = vec!["zoom", "view"];
+        let mut names = vec!["zoom", "scaling", "view"];
         for (has, name) in [(self.lock, "lock"), (self.nudge, "nudge"), (self.keep, "keep"), (self.radius, "radius")] {
             if has {
                 names.push(name);
@@ -94,7 +97,7 @@ impl Words {
         names
     }
 
-    /// "zoom and view", "zoom, view, lock and nudge".
+    /// "zoom, scaling and view", "zoom, scaling, view, lock and nudge".
     fn listed(&self) -> String {
         let names = self.names();
         match names.split_last() {
@@ -106,7 +109,7 @@ impl Words {
 }
 
 /// Every word of `snap` there is.
-const ALL_WORDS: [&str; 6] = ["zoom", "lock", "view", "keep", "radius", "nudge"];
+const ALL_WORDS: [&str; 7] = ["zoom", "scaling", "lock", "view", "keep", "radius", "nudge"];
 
 /// The axis a `lock` names, `name` being the word as the caller wrote it.
 pub(super) fn lock_word(v: Option<&Value>, cmd: &str, name: &str) -> Result<Option<Axis>> {
@@ -146,6 +149,16 @@ pub(super) fn keep_word(v: Option<&Value>, cmd: &str, name: &str) -> Result<bool
 /// What a zoom must be beside a number above 0, for the words of a refusal: one at which the strongest pull is a distance on the page ([`crate::snap::takes_zoom`]).
 pub(super) const ZOOM_WORDS: &str = "at which the strongest pull (999 points) is a distance on the page (5.6E-306 points to an inch or more)";
 
+/// The display's `scaling` (device pixels to a screen point): a finite number above 0, or `None` (1, 100% display scaling) when it is left out.
+pub(super) fn scaling_word(v: Option<&Value>, cmd: &str, name: &str) -> Result<Option<f64>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => Ok(Some(n.as_f64().filter(|n| n.is_finite() && *n > 0.0).ok_or_else(|| {
+            bad(cmd, format!("`{name}` must be a number above 0: the screen's device pixels to a point (1 at 100% display scaling)"))
+        })?)),
+    }
+}
+
 /// The `tick` of a nudge, in inches: above 0, or `None` for the ruler's at the zoom.
 pub(super) fn tick_word(v: Option<&Value>, cmd: &str, name: &str) -> Result<Option<f64>> {
     match v {
@@ -177,6 +190,7 @@ pub(super) fn parse(p: &Value, cmd: &str, words: Words) -> Result<Option<Ask>> {
                     .filter(|z| crate::snap::takes_zoom(*z))
                     .ok_or_else(|| bad(cmd, format!("`snap.zoom` must be a number above 0, {ZOOM_WORDS}")))?,
             };
+            let scaling = scaling_word(map.get("scaling"), cmd, "snap.scaling")?;
             let view = view_word(map.get("view"), cmd, "snap.view")?;
             let keep = keep_word(map.get("keep"), cmd, "snap.keep")?;
             let radius = match map.get("radius") {
@@ -195,7 +209,7 @@ pub(super) fn parse(p: &Value, cmd: &str, words: Words) -> Result<Option<Ask>> {
                 }
                 Some(_) => return Err(bad(cmd, "`snap.nudge` must be an object {tick}")),
             };
-            Ok(Some(Ask { zoom, lock, view, keep, ratio: None, radius, nudge, pressed: None, frame: None }))
+            Ok(Some(Ask { zoom, scaling, lock, view, keep, ratio: None, radius, nudge, pressed: None, frame: None }))
         }
         Some(_) => Err(bad(cmd, "`snap` must be true, false, or an object {zoom}")),
     }
@@ -268,11 +282,11 @@ pub(super) fn run_turn(doc: &Document, read: Option<&SnapPage>, page: u32, id: u
 }
 
 /// The ruler's tick on `axis` at `zoom` on the page read `read`, in paper inches: how far an arrow key moves a shape when nothing is ahead. A page whose
-/// ruler has none gives the grid's pitch, and a page with neither (or none) an eighth of an inch.
-pub(super) fn ruler_tick(read: Option<&SnapPage>, axis: Axis, zoom: f64) -> f64 {
+/// ruler has none gives the pitch of the grid drawn at `zoom` on a display of `scaling`, and a page with neither (or none) an eighth of an inch.
+pub(super) fn ruler_tick(read: Option<&SnapPage>, axis: Axis, zoom: f64, scaling: Option<f64>) -> f64 {
     let Some(snap_page) = read else { return 0.125 };
     let k = snap_page.k;
-    snap_page.grid.ruler(axis, k, zoom).or_else(|| snap_page.grid.grid(axis, k, zoom)).map_or(0.125, |m| m.pitch)
+    snap_page.grid.ruler(axis, k, zoom).or_else(|| snap_page.grid.grid(axis, k, zoom, scaling.unwrap_or(1.0))).map_or(0.125, |m| m.pitch)
 }
 
 fn number(n: f64) -> Value {

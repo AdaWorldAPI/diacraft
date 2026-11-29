@@ -81,7 +81,7 @@ fn pick(name: Option<&Arc<str>>, name_u: Option<&Arc<str>>, universal: bool) -> 
 }
 
 /// A `.NNN` suffix cut from a name: `Pump.17` is `Pump`.
-fn cut_suffix(name: &str) -> &str {
+pub(crate) fn cut_suffix(name: &str) -> &str {
     match name.rsplit_once('.') {
         Some((head, tail)) if !head.is_empty() && !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
         _ => name,
@@ -150,7 +150,7 @@ fn pagecount(ev: &mut Evaluator<'_, '_>, _: &Site<'_>, _: Slots<'_>) -> Value {
 }
 
 /// The master of the nearest shape, the one asked or above it, that holds `Master`.
-fn master_of(ev: &Evaluator<'_, '_>, sheet: &SheetRef) -> Option<u32> {
+pub(crate) fn master_of(ev: &Evaluator<'_, '_>, sheet: &SheetRef) -> Option<u32> {
     let SheetRef::Shape(at) = sheet else { return None };
     if !matches!(at.owner, Owner::Page(_)) {
         return None;

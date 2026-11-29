@@ -284,6 +284,64 @@ fn a_fill_turned_to_none_takes_the_gradient_names_out_and_the_margins_replace_fo
 
 type Case = (&'static str, fn(&Saver));
 
+#[test]
+fn a_restyle_writes_the_cached_padding_of_an_inherited_margin() {
+    let styles = r#"<style:style style:name="gr1" style:family="graphic"><style:graphic-properties fo:padding="2.54cm"/></style:style>"#;
+    let mut source = open(&drawing(styles, &rect("a", "gr1", "1cm")));
+    let a = id_of(&source.doc, "a");
+    let sheet = Arc::make_mut(&mut shape_mut(&mut source.doc, 0, a).sheet);
+    for name in ["TopMargin", "LeftMargin"] {
+        sheet.cells.get_mut(name).unwrap().formula = diacraft_doc::FormulaSlot::Inherit;
+    }
+    let first = real(&source.doc, &source.bytes, &source.index).unwrap();
+    let mut inherited = open_bytes(first.bytes);
+    let sheet = Arc::make_mut(&mut shape_mut(&mut inherited.doc, 0, a).sheet);
+    let top = sheet.cells.get_mut("TopMargin").unwrap();
+    assert_eq!(top.formula, diacraft_doc::FormulaSlot::Inherit);
+    top.value = Some(Value::from_text("0.5"));
+    sheet.cells.remove("RightMargin");
+    let saved = real(&inherited.doc, &inherited.bytes, &inherited.index).unwrap();
+    let content = part(&saved.bytes, "content.xml");
+    let style = style_of(&content, "gr1").unwrap();
+    for padding in [r#"fo:padding-top="1.27cm""#, r#"fo:padding-left="2.54cm""#, r#"fo:padding-bottom="2.54cm""#] {
+        assert!(style.contains(padding), "{padding} missing from {style}");
+    }
+    assert!(!style.contains("fo:padding=") && !style.contains("fo:padding-right="), "{style}");
+    let back = open_bytes(saved.bytes);
+    let shape = back.doc.pages.get(0).unwrap().shapes.iter().find(|s| s.id == a).unwrap();
+    for (name, value) in [("TopMargin", 0.5), ("LeftMargin", 1.0)] {
+        let cell = shape.sheet.cell(name).unwrap();
+        assert_eq!(cell.formula, diacraft_doc::FormulaSlot::Inherit);
+        assert_eq!(cell.value.as_ref().and_then(Value::number), Some(value));
+    }
+    assert!(shape.sheet.cell("RightMargin").is_none());
+}
+
+#[test]
+fn an_inherited_margin_without_a_writable_cache_is_carried_beside_the_other_paddings() {
+    let styles = r#"<style:style style:name="gr1" style:family="graphic"><style:graphic-properties fo:padding="2.54cm"/></style:style>"#;
+    for (value, raw) in [(None, false), (Some("Themed"), false), (Some("2"), true)] {
+        let mut source = open(&drawing(styles, &rect("a", "gr1", "1cm")));
+        let a = id_of(&source.doc, "a");
+        let shape = shape_mut(&mut source.doc, 0, a);
+        set_text(shape, "TopMargin", "0.5");
+        let right = Arc::make_mut(&mut shape.sheet).cells.get_mut("RightMargin").unwrap();
+        right.formula = diacraft_doc::FormulaSlot::Inherit;
+        right.value = value.map(Value::from_text);
+        if raw {
+            right.raw.push("Custom", "keep");
+        }
+        let expected = right.clone();
+        let saved = real(&source.doc, &source.bytes, &source.index).unwrap();
+        let content = part(&saved.bytes, "content.xml");
+        let style = style_of(&content, "gr1").unwrap();
+        assert!(style.contains(r#"fo:padding-top="1.27cm""#) && !style.contains("fo:padding-right="), "{style}");
+        let back = open_bytes(saved.bytes);
+        let shape = back.doc.pages.get(0).unwrap().shapes.iter().find(|s| s.id == a).unwrap();
+        assert_eq!(shape.sheet.cell("RightMargin"), Some(&expected));
+    }
+}
+
 const CASES: [Case; 10] = [
     ("restyle_one_of_two_shapes_sharing_gr1_clones_the_style", restyle_case),
     ("a_style_one_shape_names_is_edited_in_place", a_style_one_shape_names_is_edited_in_place),

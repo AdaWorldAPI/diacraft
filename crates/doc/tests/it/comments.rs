@@ -166,6 +166,19 @@ fn removing_a_comment_takes_its_replies_with_it() {
 }
 
 #[test]
+fn a_comment_that_is_added_has_its_date_as_its_edit_date_and_the_plain_kind() {
+    // Rule 5: `EditDate` equal to `Date` while the comment is not edited, and `AutoCommentType` 0.
+    let mut c = with_author();
+    let first = c.add(new(1, Some(3), None, "one")).unwrap();
+    let reply = c.add(new(1, Some(3), Some(first), "two")).unwrap();
+    for id in [first, reply] {
+        let got = c.get(id).unwrap();
+        assert_eq!(got.edit_date.as_deref(), Some("2031-03-07T20:05:09Z"));
+        assert_eq!(got.raw.iter().collect::<Vec<_>>(), vec![("AutoCommentType", "0")]);
+    }
+}
+
+#[test]
 fn editing_changes_the_text_and_the_edit_date_and_nothing_else() {
     let mut c = with_author();
     let id = c.add(new(1, Some(3), None, "before")).unwrap();

@@ -5,7 +5,7 @@ use super::{MasterSpec, More, Outline, pt};
 pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         id: "decorative.star-5",
-        name: "5-Point Star",
+        name: super::names::master("decorative.star-5"),
         width: 1.0,
         height: 1.0,
         identity: (4, 1),
@@ -31,7 +31,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.star-6",
-        name: "6-Point Star",
+        name: super::names::master("decorative.star-6"),
         width: 1.0,
         height: 1.0,
         identity: (4, 2),
@@ -54,7 +54,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.star-8",
-        name: "8-Point Star",
+        name: super::names::master("decorative.star-8"),
         width: 1.0,
         height: 1.0,
         identity: (4, 3),
@@ -81,7 +81,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.burst",
-        name: "Burst",
+        name: super::names::master("decorative.burst"),
         width: 1.1,
         height: 1.1,
         identity: (4, 4),
@@ -116,7 +116,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.heart",
-        name: "Heart",
+        name: super::names::master("decorative.heart"),
         width: 1.0,
         height: 0.95,
         identity: (4, 5),
@@ -175,7 +175,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.lightning-bolt",
-        name: "Lightning Bolt",
+        name: super::names::master("decorative.lightning-bolt"),
         width: 0.7,
         height: 1.2,
         identity: (4, 6),
@@ -185,7 +185,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.cross",
-        name: "Cross",
+        name: super::names::master("decorative.cross"),
         width: 1.0,
         height: 1.0,
         identity: (4, 7),
@@ -208,7 +208,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "decorative.ribbon",
-        name: "Ribbon",
+        name: super::names::master("decorative.ribbon"),
         width: 1.6,
         height: 0.7,
         identity: (4, 8),

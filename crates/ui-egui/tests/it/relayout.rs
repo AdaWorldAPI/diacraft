@@ -235,7 +235,7 @@ fn the_page_breaks_box_draws_dashed_lines_where_the_page_passes_the_paper_and_is
 fn the_pictures_and_the_lines_are_drawn_in_both_themes() {
     // Colours come from the tokens: the break line and the tile ink differ from the paper and from each other in the light theme and the dark one.
     for t in [diacraft_ui_egui::theme::Tokens::light(), diacraft_ui_egui::theme::Tokens::dark()] {
-        assert_ne!(t.page_break, t.grid_line);
+        assert!((0..4).all(|level| t.page_break != t.grid_tone(level)));
         assert_ne!(t.page_break, t.canvas_fill);
         assert_ne!(t.icon_ink, t.input_fill);
     }

@@ -5,6 +5,7 @@
 //! Lengths are paper inches on the page, as the other editing commands have them, and angles are degrees counterclockwise; the cells hold the page's
 //! drawing units and radians, and the command turns them at its edge.
 
+use diacraft_doc::Document;
 use serde_json::{Value, json};
 
 use super::arrange::degrees;
@@ -115,6 +116,27 @@ fn add_box(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     s.note_id(page, info.id);
     Ok(json!({ "page": page, "id": info.id, "width": info.width / k, "height": info.height / k }))
+}
+
+impl Session {
+    /// A copy of the drawing holding the box `text.box` would make for the same words, and the box's `ID`: what the window's editor of a box not yet made draws while the words
+    /// are typed. The place and the size are in paper inches, a size not given being `text.box`'s own. **Nothing in the session changes.** `None` when there is no drawing, or the
+    /// box cannot be made.
+    pub fn preview_text_box(
+        &self,
+        page: u32,
+        (x, y): (f64, f64),
+        (width, height): (Option<f64>, Option<f64>),
+        text: &str,
+    ) -> Option<(Document, u32)> {
+        let mut doc = self.document()?.clone();
+        let k = units_per_inch(&doc, page);
+        let size = (width.unwrap_or(TEXT_BOX_WIDTH) * k, height.unwrap_or(TEXT_BOX_HEIGHT) * k);
+        let info = draw::add_text_box_above(&mut doc, page, (x * k, y * k), size, text, self.id_floor(page)).ok()?;
+        crate::theme::follow_page_theme(&mut doc, page, info.id).ok()?;
+        crate::draw::layers::join_active(&mut doc, page, info.id).ok()?;
+        Some((doc, info.id))
+    }
 }
 
 /// Where the text block of a shape is → `{page, id, corners, pin, width, height, angle, direction}`: the corners and the pin on the page in inches

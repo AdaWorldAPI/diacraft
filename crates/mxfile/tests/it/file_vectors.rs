@@ -10,7 +10,7 @@ use diacraft_mxfile::cells::{Cell, Graph, Link, Role};
 use diacraft_mxfile::decode::{self, Fail, Step};
 use diacraft_mxfile::file::{self, Mxfile, PageSource};
 use diacraft_mxfile::geom::{self, Geometry, Pt, Rect};
-use diacraft_mxfile::{DrawioError, ErrorKind, Form, Limits, Reading, Report, read};
+use diacraft_mxfile::{DrawioError, ErrorKind, Form, Limits, ReadWork, Reading, Report, read};
 use diacraft_testkit::mxfile as enc;
 
 use crate::{limits, name0};
@@ -497,7 +497,7 @@ fn raw_page(cells: &str) -> String {
 fn read_all(file: &str, limits: &Limits) -> Result<(Vec<PageSource>, Mxfile, Report), DrawioError> {
     let mut reading = Reading::new(limits);
     let mut pages = Vec::new();
-    let mx = file::read_sources(file.as_bytes(), &mut reading, |_, page| {
+    let mx = file::read_sources(file.as_bytes(), &mut reading, |_, _, page| {
         pages.push(page);
         Ok(())
     })?;
@@ -1276,9 +1276,13 @@ fn a_read_of_the_cells_is_the_same_twice_and_each_cell_is_walked_by_a_few_passes
     let n = a[0].graph.len() as u64;
     assert!(ra.work.cells >= n && ra.work.cells <= 6 * n, "{} cell steps for {n} cells", ra.work.cells);
     assert!(ra.work.tree_nodes > 0);
-    // `read` reaches the cells: its work is the same as the walk's, and the model has its pages.
+    // `read` reaches the cells: its work is the same as the walk's and the model's besides (the styles it resolves, the labels it reads, the cells it walks and writes, the page names it tries), and
+    // the model has its pages.
     let full = read(file.as_bytes(), limits()).unwrap();
-    assert_eq!(full.report.work, ra.work);
+    let model = ReadWork { style_bytes: 0, style_pieces: 0, label_steps: 0, model_cells: 0, model_items: 0, name_tries: 0, ..full.report.work };
+    assert_eq!(model, ra.work);
+    assert!(full.report.work.model_cells > 0 && full.report.work.model_items > 0 && full.report.work.style_pieces > 0);
+    assert!(full.report.work.label_steps >= 198 * 2, "a label of each cell is read: {} steps", full.report.work.label_steps);
     assert_eq!(full.report.pages, 1);
 }
 

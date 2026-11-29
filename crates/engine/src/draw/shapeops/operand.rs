@@ -24,7 +24,7 @@ use diacraft_geom::{Bound, GeomRow, SectionFlags, rules};
 use kurbo::{Affine, BezPath, PathEl, Point, Size, Vec2};
 
 use super::{Budget, MAX_SECTIONS_PER_SHAPE, MERGE, Op, ops};
-use crate::draw::layers::shape_layers;
+use crate::draw::layers::{MemberBudget, shape_layers_worked};
 use crate::draw::scan::{self, Scan};
 use crate::draw::{Pose, Problem, Reader};
 
@@ -168,16 +168,27 @@ fn is_container_or_list(reader: &Reader<'_>, sheet: &SheetRef) -> bool {
 }
 
 /// Whether a layer the shape is on is locked: some layer its **own** `LayerMember` names (a list an instance would take from its master is not read), of the page's
-/// table, has `Lock` set. The list is read as every reader of one is, bounded (`layers::shape_layers`).
-fn on_locked_layer(shape: &Shape, locked: &HashSet<u32>) -> bool {
-    !locked.is_empty() && shape_layers(shape).iter().any(|ix| locked.contains(ix))
+/// table, has `Lock` set. The operands share one budget for their lists, including the texts from formulas with no saved value.
+fn on_locked_layer(reader: &Reader<'_>, sheet: &SheetRef, shape: &Shape, locked: &HashSet<u32>, budget: &mut MemberBudget) -> Result<bool, Problem> {
+    if locked.is_empty() {
+        return Ok(false);
+    }
+    let list = shape_layers_worked(reader.worked(), || sheet.clone(), shape, budget)?;
+    Ok(list.iter().any(|ix| locked.contains(ix)))
 }
 
 /// Why the shape may not take part, if it may not.
-fn refusal(reader: &Reader<'_>, doc: &Document, id: u32, at: &ShapeRef, glued: &HashSet<u32>, locked: &HashSet<u32>) -> Option<String> {
-    let shape = doc.shape(at)?;
+fn refusal(
+    reader: &Reader<'_>,
+    id: u32,
+    at: &ShapeRef,
+    glued: &HashSet<u32>,
+    locked: &HashSet<u32>,
+    budget: &mut MemberBudget,
+) -> Result<Option<String>, Problem> {
+    let Some(shape) = reader.doc().shape(at) else { return Ok(None) };
     let sheet = SheetRef::Shape(at.clone());
-    let what = |why: &str| Some(format!("shape {id} {why}"));
+    let what = |why: &str| Ok(Some(format!("shape {id} {why}")));
     if shape.kind == ShapeType::Group || !shape.children.is_empty() {
         return what("is a group: select inside it, and its members are worked on");
     }
@@ -192,15 +203,19 @@ fn refusal(reader: &Reader<'_>, doc: &Document, id: u32, at: &ShapeRef, glued: &
     if (reader.is_one_d(&sheet) && glued.contains(&id)) || reader.is_routed(&sheet) {
         return what("is a connector");
     }
-    if on_locked_layer(shape, locked) {
+    if on_locked_layer(reader, &sheet, shape, locked, budget)? {
         return what("is on a locked layer");
     }
-    None
+    Ok(None)
 }
 
 /// Finds the shapes named, checks them against what the command needs, and says why not in words: the document is not changed and nothing
 /// is built. The first of `ids` is the first shape.
 pub(super) fn validate(doc: &Document, page: u32, op: Op, ids: &[u32]) -> Result<Picked, Problem> {
+    validate_with_budget(doc, page, op, ids, MemberBudget::default())
+}
+
+fn validate_with_budget(doc: &Document, page: u32, op: Op, ids: &[u32], mut budget: MemberBudget) -> Result<Picked, Problem> {
     let ids = scan::distinct(ids);
     if ids.len() > MAX_OPERANDS {
         return Err(Problem::bad(format!("{} takes at most {MAX_OPERANDS} shapes", op.name())));
@@ -219,7 +234,7 @@ pub(super) fn validate(doc: &Document, page: u32, op: Op, ids: &[u32]) -> Result
     let reader = Reader::new(doc);
     let (glued, locked) = (glued_connectors(doc, page), locked_layers(&reader, page)?);
     for (id, at) in &shapes {
-        if let Some(why) = refusal(&reader, doc, *id, at, &glued, &locked) {
+        if let Some(why) = refusal(&reader, *id, at, &glued, &locked, &mut budget)? {
             return Err(Problem::bad(format!("{} cannot work on it: {why}", op.name())));
         }
     }
@@ -452,6 +467,29 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn requested_layer_lists_share_the_byte_budget_in_shape_operations() {
+        use crate::draw::layers::MAX_PAGE_MEMBER_BYTES;
+        use diacraft_testkit::build::{DocBuilder, PageBuilder, ShapeBuilder};
+
+        let drawing = |layer, lock| {
+            let page = PageBuilder::new()
+                .row_cell("Layer", None, RowKey::Ix(layer), "Lock", lock)
+                .shape(ShapeBuilder::new(1).cell("LayerMember", "1"))
+                .shape(ShapeBuilder::new(2).cell("LayerMember", "1"));
+            DocBuilder::new().page(1, page).build()
+        };
+        let remaining = |bytes| MemberBudget { read: MAX_PAGE_MEMBER_BYTES - bytes, ..MemberBudget::default() };
+        let check = |doc: &Document, bytes| validate_with_budget(doc, 1, Op::Union, &[1, 2], remaining(bytes));
+        check(&drawing(0, "0"), 0).expect("no lock on the page, so no lists are read");
+        let locked = check(&drawing(1, "1"), 2).unwrap_err();
+        assert!(locked.bad_params && locked.message.contains("shape 1 is on a locked layer"), "{}", locked.message);
+        let doc = drawing(0, "1");
+        check(&doc, 2).expect("two bytes fit and neither operand lists the locked layer");
+        let refused = check(&doc, 1).unwrap_err();
+        assert!(!refused.bad_params && refused.message.contains("bytes of layer lists"), "{}", refused.message);
+    }
 
     #[test]
     fn a_turned_and_flipped_pose_carries_a_point_as_the_poses_own_steps_do() {

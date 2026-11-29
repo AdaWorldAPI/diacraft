@@ -480,3 +480,103 @@ fn an_underlined_style_that_says_no_type_comes_back() {
         );
     }
 }
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------: a text's formatting in a graphic style
+
+/// A graphic style that states text and paragraph properties and no graphic ones: the formatting of a text no run or paragraph style states.
+const TEXT_ONLY: &str = r##"<style:style style:name="grT" style:family="graphic"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="14pt" fo:font-weight="bold" fo:color="#336699"/></style:style>"##;
+
+/// A rectangle of the style `grT` holding `body`.
+fn text_rect(body: &str) -> String {
+    format!(r#"<draw:rect draw:style-name="grT" svg:x="2cm" svg:y="3cm" svg:width="4cm" svg:height="2cm">{body}</draw:rect>"#)
+}
+
+/// The one difference a rectangle with no characters has after the visit: a `style:graphic-properties` element that holds DiaCraft's data (the rows the shape has beside the standard ones).
+const CARRIED: [&str; 1] = ["content.xml /document-content[0]/automatic-styles[0]/style#0/graphic-properties[0] Element"];
+
+#[test]
+fn foreign_style_property_elements_keep_their_attributes_and_children() {
+    let foreign = concat!(
+        r#"<x:text-properties fo:font-size="12pt" x:tag="text"/>"#,
+        r#"<x:paragraph-properties fo:text-align="center" x:tag="paragraph"/>"#,
+        r#"<x:graphic-properties draw:fill="solid" x:tag="graphic"><x:detail/></x:graphic-properties>"#,
+    );
+    let style = format!(r#"<style:style style:name="grT" style:family="graphic">{foreign}</style:style>"#);
+    let mut drawing = Drawing::a4().auto(&style).page(&text_rect(""));
+    drawing.ns.push_str(r#" xmlns:x="urn:foreign""#);
+    let (written, _) = visit(&source_of(&drawing)).unwrap();
+    let content = part(&written, "content.xml");
+    let root = diacraft_container::xml::parse(content.as_bytes()).unwrap();
+    let style = root.child("automatic-styles").unwrap().child("style").unwrap();
+    for (tag, kind, attr, value) in [
+        ("x:text-properties", "text", "fo:font-size", "12pt"),
+        ("x:paragraph-properties", "paragraph", "fo:text-align", "center"),
+        ("x:graphic-properties", "graphic", "draw:fill", "solid"),
+    ] {
+        let holder = style.elements().find(|child| child.name == tag).unwrap_or_else(|| panic!("missing {tag}: {content}"));
+        assert_eq!(holder.attr(attr), Some(value), "{tag}");
+        assert_eq!(holder.attr("x:tag"), Some(kind));
+        if kind == "graphic" {
+            assert!(holder.elements().any(|child| child.name == "x:detail"));
+        }
+    }
+    assert!(content.contains(r#"xmlns:x="urn:foreign""#), "{content}");
+}
+
+#[test]
+fn a_style_namespace_alias_writes_the_edited_size_and_preserves_its_foreign_peer() {
+    let style = concat!(
+        r#"<style:style style:name="grT" style:family="graphic"><s:text-properties fo:font-size="12pt"/>"#,
+        r#"<text-properties xmlns="urn:foreign" fo:font-size="9pt"/></style:style>"#,
+    );
+    let mut drawing = Drawing::a4().auto(style).page(&text_rect(""));
+    drawing.ns.push_str(r#" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0""#);
+    let (doc, _) = drawing.read();
+    let mut doc = through_codec(&doc);
+    let page = Arc::make_mut(doc.pages.get_mut(0).unwrap());
+    let shape = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+    let size = CellAddr::in_row("Character", None, RowKey::Ix(0), "Size");
+    Arc::make_mut(&mut shape.sheet).set_cell(&size, Cell::constant(Value::from_text("0.25"))).unwrap();
+    let written = write_with(&doc, None, &WriteOptions::default()).unwrap();
+    let content = part(&written.bytes, "content.xml");
+    let alias = content.split_once("<s:text-properties ").unwrap().1.split_once('>').unwrap().0;
+    assert!(alias.contains(r#"fo:font-size="18pt""#), "{alias}");
+    assert!(content.contains(r#"<text-properties xmlns="urn:foreign" fo:font-size="9pt"/>"#), "{content}");
+}
+
+/// **A graphic style that states only the text's formatting comes back in the style the shape names**: the standard properties are written under the name the file gave it, whether the rectangle has
+/// words and no run, an empty paragraph or no paragraph at all, and a second visit is the same bytes.
+#[test]
+fn a_graphic_style_that_states_only_text_formatting_comes_back() {
+    for (what, body, carried) in
+        [("words", "<text:p>Berth</text:p>", &[] as &[&str]), ("an empty paragraph", "<text:p/>", &CARRIED), ("no paragraph", "", &CARRIED)]
+    {
+        let source = source_of(&Drawing::a4().auto(TEXT_ONLY).page(&text_rect(body)));
+        let (written, found) = visit(&source).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let content = part(&written, "content.xml");
+        assert_eq!(found, carried, "{what}: {content}");
+        for stated in [
+            r#"<style:paragraph-properties fo:text-align="center"/>"#,
+            r##"<style:text-properties fo:font-size="14pt" fo:font-weight="bold" fo:color="#336699"/>"##,
+        ] {
+            assert!(content.contains(stated), "{what}: {stated} is not written: {content}");
+        }
+        assert!(content.contains(r#"draw:style-name="grT""#), "{what}: the rectangle names its style: {content}");
+        let (again, _) = visit(&written).unwrap_or_else(|e| panic!("{what}: second visit: {e}"));
+        assert_eq!(again, written, "{what}: a second visit is the same bytes");
+    }
+}
+
+/// **A size of 0 an earlier version of ODF took is not said back in the graphic style** (ODF 1.4 refuses it): the file written holds no such value, for a shape with words and for one
+/// with an empty paragraph, and a read of it gives the size the drawing had, carried in DiaCraft's data.
+#[test]
+fn a_graphic_style_s_size_of_0_is_not_written_into_odf_1_4() {
+    for body in ["<text:p>Berth</text:p>", "<text:p/>"] {
+        let mut drawing = Drawing::a4().auto(r#"<style:style style:name="grT" style:family="graphic"><style:text-properties fo:font-size="0pt" fo:font-weight="bold"/></style:style>"#).page(&text_rect(body));
+        drawing.version = "1.0".to_owned();
+        let (written, _) = visit(&drawing.bytes()).unwrap_or_else(|e| panic!("{body}: {e}"));
+        let content = part(&written, "content.xml");
+        assert!(!content.contains(r#"fo:font-size="0pt""#), "{body}: {content}");
+        assert!(content.contains(r#"fo:font-weight="bold""#), "{body}: the weight beside it is written: {content}");
+    }
+}

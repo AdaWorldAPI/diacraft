@@ -165,14 +165,20 @@ fn the_installers_source_installs_for_the_person_and_never_sets_the_program_a_fi
     assert!(source.contains(r#"<MajorUpgrade DowngradeErrorMessage="#), "a later version replaces this one");
     assert!(source.contains(r#"<Shortcut "#) && source.contains(r#"Directory="ProgramMenuFolder""#), "the Start menu");
     assert!(source.contains(r#"<Environment "#) && source.contains(r#"System="no""#) && source.contains(r#"Name="PATH""#), "the person's own PATH");
-    for ext in [".diacraft", ".vsdx", ".odg"] {
+    for ext in [".diacraft", ".vsdx", ".vssx", ".vstx", ".odg"] {
         assert!(source.contains(&format!(r#"Key="Software\Classes\{ext}\OpenWithProgids""#)), "{ext} lists DiaCraft in Open with");
     }
     // A (Default) value on a type's own key is the program a double-click opens. Every registration of a type's key is a value of OpenWithProgids, with a name.
     for line in source.lines().filter(|l| l.contains("<RegistryValue")) {
-        for ext in [".diacraft", ".vsdx", ".odg"] {
+        for ext in [".diacraft", ".vsdx", ".vssx", ".vstx", ".odg"] {
             assert!(!line.contains(&format!(r#"Key="Software\Classes\{ext}""#)), "{ext} must not be given a default program: {line}");
         }
+    }
+    for ext in ["diacraft", "vsdx", "vssx", "vstx", "odg"] {
+        let association = format!(r#"Key="Software\Classes\DiaCraft.{ext}\DefaultIcon" Type="string" Value="&quot;[#DocIcon_{ext}]&quot;,0""#);
+        let packed = format!(r#"Id="DocIcon_{ext}" Source="$(RepoRoot)\packaging\windows\icons\{ext}.ico""#);
+        assert!(source.contains(&association) && source.contains(&packed));
+        assert!(xtask::root().join(format!("packaging/windows/icons/{ext}.ico")).is_file());
     }
     // Every file of the installer is in the repository, or made from it.
     for file in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md", "THIRD-PARTY-LICENSES.txt"] {

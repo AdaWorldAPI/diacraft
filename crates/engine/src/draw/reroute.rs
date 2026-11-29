@@ -408,7 +408,7 @@ pub(crate) fn connectors_to_route(
         // its own): its glued ends follow the shapes they are glued to by their formulas, as a fixed route's do, and nothing asks it to be routed, not even a command about it
         // (the registry refuses a command that names it, `cmd/locked.rs`).
         if let Some(shape) = doc.shape(&at)
-            && locks.of(doc, page, shape)?.is_some()
+            && locks.of(reader.worked(), page, shape, || SheetRef::Shape(at.clone()))?.is_some()
         {
             continue;
         }

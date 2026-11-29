@@ -38,7 +38,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
              its Width and Height being the master's times the ratio and its DropOnPageScale the ratio (a one-dimensional master has its length so scaled), and the result adds drop_on_page_scale, \
              while a ratio that cannot be used drops the master unscaled and the result's notes say why; \
              x: number, where the shape's centre goes, in inches from the page's left edge; y: number, in inches from the page's bottom edge; \
-             snap: true or {zoom, view}, optional, snap the dropped shape by the document's Snap & Glue settings (snap.settings), zoom being the screen points to an inch, default 96, \
+             snap: true or {zoom, scaling, view}, optional, snap the dropped shape by the document's Snap & Glue settings (snap.settings), zoom being the screen points to an inch, default 96, \
+             scaling the screen's device pixels to a point, default 1 (1.25 at 125% display scaling), which the grid's lines depend on, \
              and view [x0, y0, x1, y1] the visible part of the page in inches, which a drop has no use for and the window sends with every snapping command, \
              and a shape pulled to a guide with glue to guides on is glued to it and follows it (the result's snap.held). \
              A position of the orgchart stencil dropped with its centre inside another position becomes that position's report: a connector is made, the chart is laid out again in the same step, and the result adds reports_to and connector. \
@@ -54,7 +55,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             None,
             "ids: array of whole numbers, the shapes to move; dx: number, inches to the right; dy: number, inches up; \
              page: whole number, optional, the id of the page (default: the first page holding all the shapes); \
-             snap: true or {zoom, view, lock, nudge}, optional, snap the box of the shapes by the document's Snap & Glue settings (at most 512 shapes, see shape.drop, and one shape turned by other than whole quarter turns also lines up its own sides with the like sides of shapes turned alike and with slanted guides parallel to them), and lock: \"x\" or \"y\" keeps \
+             snap: true or {zoom, scaling, view, lock, nudge}, optional, snap the box of the shapes by the document's Snap & Glue settings (at most 512 shapes, see shape.drop, and one shape turned by other than whole quarter turns also lines up its own sides with the like sides of shapes turned alike and with slanted guides parallel to them), and lock: \"x\" or \"y\" keeps \
              the move to that page axis, so the other axis moves not at all and the free axis snaps, and nudge: {tick} makes the move one press of an arrow key, dx and dy giving the direction \
              (one of them is 0 and the other's sign is the way), so the shapes go to the next place they can snap to that way however far, or by tick inches (the ruler's tick at the zoom when it is left out) \
              when nothing is ahead, and view [x0, y0, x1, y1] is the visible part of the page in inches, which a move has no use for",
@@ -77,7 +78,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
              y: number, with id: inches from the page's bottom edge to that same corner; \
              width: number, more than 0, the box's size along the shape's own x axis (with ids, the width of the new joint box); height: number, more than 0, along its own y axis (with ids, its height); \
              page: whole number, optional, the id of the page (default: the first page with the shape); \
-             snap: true or {zoom, view, keep}, optional, snap the edges the resize moves by the document's Snap & Glue settings (with ids, the edges of the joint box, which is square to the page, at most 512 shapes), where view [x0, y0, x1, y1] is the visible part of the page in inches and a width or height stops at that of a shape in it (all shapes when it is left out), and keep \"proportions\" keeps the shape's own proportions: from a corner the opposite corner stays, from a side the opposite side stays and the other axis grows about its middle (a shape that is turned or flipped is snapped along its own axes, its sides meeting the like sides of shapes turned alike and its corners and side middles meeting lines of the page, and one whose corners on the page are no rectangle is not snapped), \
+             snap: true or {zoom, scaling, view, keep}, optional, snap the edges the resize moves by the document's Snap & Glue settings (with ids, the edges of the joint box, which is square to the page, at most 512 shapes), where view [x0, y0, x1, y1] is the visible part of the page in inches and a width or height stops at that of a shape in it (all shapes when it is left out), and keep \"proportions\" keeps the shape's own proportions: from a corner the opposite corner stays, from a side the opposite side stays and the other axis grows about its middle (a shape that is turned or flipped is snapped along its own axes, its sides meeting the like sides of shapes turned alike and its corners and side middles meeting lines of the page, and one whose corners on the page are no rectangle is not snapped), \
              and a shape too thin or too flat for its proportions to fit the page is refused with keep",
             has_document,
             resize
@@ -197,7 +198,7 @@ fn drop_command(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     let (notes, linked) = notes;
     // Every `ID` the drop gave, the members of a group master's instance included, is above the next shape's.
-    let highest = s.document().and_then(|doc| draw::page_stats(doc, page)).map_or(info.id, |(highest, _)| highest.max(info.id));
+    let highest = s.page_stats(page).map_or(info.id, |(highest, _)| highest.max(info.id));
     s.note_id(page, highest);
     if let Some(done) = &linked {
         s.note_id(page, done.linked.connector);
@@ -346,7 +347,7 @@ fn move_command(s: &mut Session, p: &Value) -> Result<Value> {
                 _ => return Err(bad(ID, "`snap.nudge` takes one direction: one of `dx` and `dy` is 0, and the other's sign is the way")),
             };
             let zoom = ask.map_or(crate::snap::DEFAULT_ZOOM, |a| a.zoom);
-            let tick = tick.unwrap_or_else(|| snap_params::ruler_tick(read.as_deref(), axis, zoom));
+            let tick = tick.unwrap_or_else(|| snap_params::ruler_tick(read.as_deref(), axis, zoom, ask.and_then(|a| a.scaling)));
             Some(crate::snap::Nudge { axis, forward, tick })
         }
         _ => None,

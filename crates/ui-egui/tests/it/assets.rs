@@ -405,3 +405,81 @@ fn the_list_is_made_once_and_kept_for_the_next_time_the_window_opens() {
     assert_eq!(w.state().window_state()["licenses"]["rows"].as_u64(), Some(rows));
     assert_eq!(host.taken(Asset::Licenses), 1);
 }
+
+#[test]
+fn empty_shape_search_fetches_its_illustration_and_paints_it_only_in_the_empty_gallery() {
+    let host = Arc::new(Fake::default());
+    let mut w = no_splash_window(&host);
+    w.rest();
+    assert_eq!(host.wanted(Asset::EmptySearch), 0);
+    run_command(&mut w, "shapes.search", json!({"text":"no-matching-stencil-master-487"}));
+    w.rest();
+    assert!(host.wanted(Asset::EmptySearch) > 0);
+    assert_eq!(host.wanted(Asset::EmptyQuickShapes), 0);
+    host.answer(Asset::EmptySearch, file("assets/illustrations/empty-search.png"));
+    w.step();
+    w.rest();
+    assert_eq!(host.taken(Asset::EmptySearch), 1);
+    assert!(painted(&w, Asset::EmptySearch));
+    run_command(&mut w, "shapes.search", json!({"text":"rectangle"}));
+    w.rest();
+    assert!(!painted(&w, Asset::EmptySearch));
+}
+
+/// An uploaded illustration may stay in the cache after its pane closes. Check the actual visible mesh.
+fn painted(w: &Window, asset: Asset) -> bool {
+    let name = format!("diacraft-{}", asset.key());
+    let manager = w.ctx.tex_manager();
+    let textures = manager.read();
+    w.output().shapes.iter().any(|clipped| {
+        let egui::Shape::Mesh(mesh) = &clipped.shape else { return false };
+        textures.meta(mesh.texture_id).is_some_and(|meta| meta.name == name && meta.size == [192, 144])
+            && mesh.calc_bounds().intersects(clipped.clip_rect)
+    })
+}
+
+#[test]
+fn close_last_real_stencil_shows_no_stencils_and_reopen_restores_the_gallery() {
+    let host = Arc::new(Fake::default());
+    host.answer(Asset::NoStencils, file("assets/illustrations/no-stencils.png"));
+    host.answer(Asset::EmptyQuickShapes, file("assets/illustrations/empty-quick-shapes.png"));
+    let mut w = no_splash_window(&host);
+    w.rest();
+    for spot in [Asset::EmptyStart, Asset::EmptySearch, Asset::EmptyQuickShapes, Asset::NoStencils, Asset::ImportedFile] {
+        assert_eq!(host.wanted(spot), 0, "{spot:?} is fetched only when needed");
+    }
+
+    let list = w.state_mut().execute("stencil.list", &json!({})).unwrap();
+    let stencils = list["stencils"].as_array().unwrap();
+    assert!(stencils.len() > 1);
+    for stencil in stencils.iter().filter(|stencil| stencil["id"] != "basic") {
+        run_command(&mut w, "shapes.closeStencil", json!({"id":stencil["id"]}));
+    }
+    // A populated virtual gallery stays usable. With its sole real stencil still open, an emptied group has its own illustration.
+    run_command(&mut w, "stencil.add_quick", json!({"stencil":"basic","master":"hexagon","at":0}));
+    run_command(&mut w, "window.stencil", json!({"stencil":"quick"}));
+    assert!(w.state().element("shapes.tile.Hexagon").is_some(), "a custom Quick Shape remains visible");
+    assert_eq!(host.wanted(Asset::EmptyQuickShapes), 0);
+    let quick = w.state_mut().execute("stencil.quick", &json!({"stencil":"basic"})).unwrap();
+    for master in quick["stencils"][0]["masters"].as_array().unwrap() {
+        run_command(&mut w, "stencil.remove_quick", json!({"stencil":"basic","master":master["id"]}));
+    }
+    assert!(painted(&w, Asset::EmptyQuickShapes));
+    assert_eq!(host.wanted(Asset::NoStencils), 0);
+
+    run_command(&mut w, "shapes.closeStencil", json!({"id":"basic"}));
+    assert!(painted(&w, Asset::NoStencils), "closing the last real stencil paints the no-stencils illustration");
+    assert!(!painted(&w, Asset::EmptyQuickShapes));
+    assert!(w.state().element("shapes.more").is_some_and(|e| e.enabled));
+    assert!(w.state().element("shapes.search").is_some_and(|e| e.enabled));
+    run_command(&mut w, "shapes.search", json!({"text":"rectangle"}));
+    assert!(!painted(&w, Asset::NoStencils), "the search results still have their gallery");
+    run_command(&mut w, "shapes.search", json!({"text":""}));
+    assert!(painted(&w, Asset::NoStencils));
+
+    run_command(&mut w, "stencil.open", json!({"id":"basic"}));
+    run_command(&mut w, "window.stencil", json!({"stencil":"basic"}));
+    assert!(!painted(&w, Asset::NoStencils));
+    assert!(w.state().element("shapes.quickDivider").is_some());
+    assert_eq!(host.taken(Asset::NoStencils), 1);
+}

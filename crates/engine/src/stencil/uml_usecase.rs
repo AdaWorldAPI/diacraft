@@ -75,7 +75,7 @@ const fn line(id: &'static str, name: &'static str, ordinal: u16, look: Connecto
 pub(super) static MASTERS: [MasterSpec; 9] = [
     MasterSpec {
         id: "uml-usecase.actor",
-        name: "Actor",
+        name: super::names::master("uml-usecase.actor"),
         width: 0.5,
         height: 1.0,
         identity: (SERIES, 1),
@@ -85,7 +85,7 @@ pub(super) static MASTERS: [MasterSpec; 9] = [
     },
     MasterSpec {
         id: "uml-usecase.use-case",
-        name: "Use Case",
+        name: super::names::master("uml-usecase.use-case"),
         width: 1.6,
         height: 0.8,
         identity: (SERIES, 2),
@@ -95,7 +95,7 @@ pub(super) static MASTERS: [MasterSpec; 9] = [
     },
     MasterSpec {
         id: "uml-usecase.subject",
-        name: "Subject",
+        name: super::names::master("uml-usecase.subject"),
         width: 3.0,
         height: 4.0,
         identity: (SERIES, 3),
@@ -105,7 +105,7 @@ pub(super) static MASTERS: [MasterSpec; 9] = [
     },
     MasterSpec {
         id: "uml-usecase.note",
-        name: "Note",
+        name: super::names::master("uml-usecase.note"),
         width: 1.4,
         height: 0.8,
         identity: (SERIES, 4),
@@ -113,11 +113,17 @@ pub(super) static MASTERS: [MasterSpec; 9] = [
         points: &kit::SIDES,
         more: &NOTE_MORE,
     },
-    line("uml-usecase.association", "Association", 5, straight(LineEnd::None, LineEnd::None, 1), &More::NONE),
-    line("uml-usecase.include", "Include", 6, straight(LineEnd::None, LineEnd::Number(3), 2), &INCLUDE_MORE),
-    line("uml-usecase.extend", "Extend", 7, straight(LineEnd::None, LineEnd::Number(3), 2), &EXTEND_MORE),
-    line("uml-usecase.generalization", "Generalization", 8, straight(LineEnd::None, LineEnd::Number(16), 1), &More::NONE),
-    line("uml-usecase.note-link", "Note Link", 9, straight(LineEnd::None, LineEnd::None, 2), &More::NONE),
+    line("uml-usecase.association", super::names::master("uml-usecase.association"), 5, straight(LineEnd::None, LineEnd::None, 1), &More::NONE),
+    line("uml-usecase.include", super::names::master("uml-usecase.include"), 6, straight(LineEnd::None, LineEnd::Number(3), 2), &INCLUDE_MORE),
+    line("uml-usecase.extend", super::names::master("uml-usecase.extend"), 7, straight(LineEnd::None, LineEnd::Number(3), 2), &EXTEND_MORE),
+    line(
+        "uml-usecase.generalization",
+        super::names::master("uml-usecase.generalization"),
+        8,
+        straight(LineEnd::None, LineEnd::Number(16), 1),
+        &More::NONE,
+    ),
+    line("uml-usecase.note-link", super::names::master("uml-usecase.note-link"), 9, straight(LineEnd::None, LineEnd::None, 2), &More::NONE),
 ];
 
 /// The search words of the master with this id, space separated, or `""`. The names a drawing of the reference app carries for these figures (the inventory's C69 and C75:

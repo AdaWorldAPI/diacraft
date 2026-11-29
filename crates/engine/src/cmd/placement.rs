@@ -28,7 +28,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
              x: number, optional, inches from the page's left edge to the pin; \
              y: number, optional, inches from the page's bottom edge to the pin (give x, y or both, and an axis left out does not move); \
              page: whole number, optional, the id of the page (default: the first page holding all the shapes); \
-             snap: true or {zoom, view}, optional, snap the box of the shapes where they land by the document's Snap & Glue settings (at most 512 shapes, see shape.drop), \
+             snap: true or {zoom, scaling, view}, optional, snap the box of the shapes where they land by the document's Snap & Glue settings (at most 512 shapes, see shape.drop), \
              and the pull is added to the place of every shape",
             has_document,
             place

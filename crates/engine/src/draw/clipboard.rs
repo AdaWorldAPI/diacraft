@@ -235,12 +235,11 @@ pub fn cut_shapes(doc: &mut Document, page: u32, ids: &[u32]) -> Result<Clipboar
     let copied = copy_inner(doc, page, ids)?;
     // What a container holds goes with it, and so does a callout tied to a shape cut: one on a locked layer is not cut.
     let named: HashSet<u32> = ids.iter().copied().collect();
-    let going = copied
-        .paths
-        .iter()
-        .filter_map(|path| doc.shape(&ShapeRef { owner: Owner::Page(page), path: path.clone() }))
-        .filter(|s| !named.contains(&s.id))
-        .map(|s| (s.id, &**s));
+    let going = copied.paths.iter().filter_map(|path| {
+        let at = ShapeRef { owner: Owner::Page(page), path: path.clone() };
+        let shape = doc.shape(&at).filter(|s| !named.contains(&s.id))?;
+        Some((shape.id, at, &**shape))
+    });
     super::layers::refuse_locked_followers(doc, page, going, "cut")?;
     // A group that holds a shape on a locked layer is not cut.
     let taken: Vec<u32> =

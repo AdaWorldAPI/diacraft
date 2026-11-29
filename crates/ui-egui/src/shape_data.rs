@@ -225,6 +225,8 @@ struct AskRow {
 pub struct AskDialog {
     page: u32,
     id: u32,
+    /// Remaining shapes in this insertion, discarded with the card if the drawing changes.
+    remaining: std::vec::IntoIter<u32>,
     shape: String,
     rows: Vec<AskRow>,
     error: Option<String>,
@@ -526,11 +528,24 @@ impl DiacraftApp {
         if rows.is_empty() {
             return;
         }
-        self.ui.shape_data.ask = Some(AskDialog { page, id, shape: text(&answer, "name"), rows, error: None });
+        self.ui.shape_data.ask = Some(AskDialog { page, id, remaining: Default::default(), shape: text(&answer, "name"), rows, error: None });
+    }
+
+    /// Show the first question in the batch, keeping only the IDs still to check.
+    pub(crate) fn ask_for_inserted_data(&mut self, page: u32, mut ids: std::vec::IntoIter<u32>) {
+        for id in ids.by_ref() {
+            self.ask_for_data(page, id);
+            if let Some(card) = &mut self.ui.shape_data.ask {
+                card.remaining = ids;
+                break;
+            }
+        }
     }
 
     pub(crate) fn close_ask_data(&mut self) {
-        self.ui.shape_data.ask = None;
+        if let Some(card) = self.ui.shape_data.ask.take() {
+            self.ask_for_inserted_data(card.page, card.remaining);
+        }
     }
 
     /// OK: one `shapedata.set` of the values changed; a refusal is said in the card, which stays.

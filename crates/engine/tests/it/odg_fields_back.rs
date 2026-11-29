@@ -51,8 +51,7 @@ fn save_as(s: &mut Session, dir: &Dir, name: &str) -> Vec<u8> {
     dir.read(name)
 }
 
-/// What a save says of itself: the check of the file made compared the file with the drawing and found no class of data that differs. (Not asked of a save from a VSDX file's rows, whose
-/// text DiaCraft's data carries: the check names the held markup of its text, which the file read back does not hold, as it did when those fields were written as text.)
+/// The save compared the file it wrote with the drawing and found no differences.
 #[track_caller]
 fn assert_checked_clean(saved: &serde_json::Value) {
     assert_eq!((saved["checked"]["done"].as_bool(), saved["checked"]["classes"].clone()), (Some(true), json!([])), "{saved}");
@@ -152,6 +151,26 @@ fn the_time_is_the_element_of_a_time_and_the_date_the_element_of_a_date_after_a_
     // The element of each, as a producer's file says it: no element of the other.
     assert!(xml.contains(">11/27/2026 3:28 PM</text:date>"), "{xml}");
     assert!(xml.contains(">3:28 PM</text:time>"), "{xml}");
+}
+
+#[test]
+fn a_clock_field_with_a_calendar_date_keeps_its_time_element_and_value_on_two_odg_saves() {
+    let dir = Dir::new();
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let id = drop_shape(&mut s, "rectangle", 1.0, 3.0);
+    s.pin_clock(Some(1_767_225_600)); // 2026-01-01 at midnight UTC.
+    let made = run(&mut s, "text.insert_field", json!({"id": id, "category": "date_time", "field": "current", "format": "HH:mm:ss"}));
+    assert_eq!(made["shown"], "00:00:00");
+    let rows = rows_of(doc(&s));
+    save_as(&mut s, &dir, "clock.diacraft");
+    let mut source = open_file(&dir, "clock.diacraft");
+    for name in ["clock.odg", "again.odg"] {
+        let xml = part_of(&save_as(&mut source, &dir, name), "content.xml");
+        assert!(xml.contains(r#"<text:time text:time-value="2026-01-01T00:00:00">00:00:00</text:time>"#), "{name}: {xml}");
+        source = open_file(&dir, name);
+        assert_eq!(rows_of(doc(&source)), rows, "{name}: the field's value, type and format");
+    }
 }
 
 #[test]

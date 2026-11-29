@@ -682,6 +682,460 @@ fn random_edits_of_a_shape_read_from_an_odg_survive_the_model_writers_save_as_or
     assert!(kept.get() > refused.get() * 3, "{} kept and {} refused", kept.get(), refused.get());
 }
 
+// ---- the outline of a flipped polygon, read from the standard markup alone -------------------------------------------------------------
+
+/// A triangle `draw:polygon`: the vertices (0, 0), (4000, 0) and (1000, 3000) in the view box `0 0 4000 3000`, on a frame 4 cm by 3 cm whose top left is at (3 cm, 2 cm).
+const TRIANGLE: &str = "<draw:polygon draw:style-name=\"gr1\" draw:text-style-name=\"P1\" draw:layer=\"layout\" draw:name=\"S\" xml:id=\"s\" draw:id=\"s\" svg:width=\"4cm\" svg:height=\"3cm\" svg:x=\"3cm\" svg:y=\"2cm\" svg:viewBox=\"0 0 4000 3000\" draw:points=\"0,0 4000,0 1000,3000\"><text:p/></draw:polygon>";
+
+/// The triangle's corners on the page, in centimetres from its top left, sorted: as the file has it, and mirrored on each axis within its frame.
+const AS_DRAWN: [(f64, f64); 3] = [(3.0, 2.0), (4.0, 5.0), (7.0, 2.0)];
+const MIRRORED_ACROSS: [(f64, f64); 3] = [(3.0, 2.0), (6.0, 5.0), (7.0, 2.0)];
+const MIRRORED_DOWN: [(f64, f64); 3] = [(3.0, 5.0), (4.0, 2.0), (7.0, 5.0)];
+
+/// The value of the attribute `name` in the start tag `tag`.
+fn value_of<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let rest = &tag[tag.find(&format!(" {name}=\""))? + name.len() + 3..];
+    rest.find('"').map(|end| &rest[..end])
+}
+
+/// A length of the markup in centimetres.
+fn centimetres(text: &str) -> f64 {
+    for (suffix, each) in [("cm", 1.0), ("mm", 0.1), ("in", 2.54), ("pt", 2.54 / 72.0)] {
+        if let Some(number) = text.strip_suffix(suffix) {
+            return number.parse::<f64>().expect("a number") * each;
+        }
+    }
+    panic!("a length in a unit this test does not read: {text}")
+}
+
+/// What a program that reads none of DiaCraft's data draws of the shape named `S` in the package `bytes`: the name of its element and the corners of its outline on the page, in centimetres
+/// from the page's top left, sorted. The outline is `draw:points`, or the `draw:enhanced-path` (of moves and lines) of its enhanced geometry; the view box puts it on the frame and the
+/// geometry's mirrors turn it over within the frame. A path command that is no move or line, and a `draw:transform` (the triangle is not turned), fail.
+fn drawn(bytes: &[u8]) -> (String, Vec<(f64, f64)>) {
+    let content = content_of(&without_extension_attributes(bytes));
+    let named = content.find("draw:name=\"S\"").expect("the shape");
+    let start = content[..named].rfind('<').expect("its start tag");
+    let element = content[start + 1..].split_whitespace().next().expect("its name").to_owned();
+    let whole = &content[start..start + content[start..].find(&format!("</{element}>")).expect("its end tag")];
+    let tag = &whole[..whole.find('>').expect("the end of the start tag")];
+    assert_eq!(value_of(tag, "draw:transform"), None, "{tag}");
+    let length = |name: &str| centimetres(value_of(tag, name).unwrap_or_else(|| panic!("no {name}: {tag}")));
+    let (x, y, width, height) = (length("svg:x"), length("svg:y"), length("svg:width"), length("svg:height"));
+    let (geometry, data) = if element == "draw:custom-shape" {
+        let geometry = &whole[whole.find("<draw:enhanced-geometry").expect("a geometry element")..];
+        (&geometry[..geometry.find('>').expect("its end")], "draw:enhanced-path")
+    } else {
+        (tag, "draw:points")
+    };
+    let view: Vec<f64> = value_of(geometry, "svg:viewBox").expect("a view box").split_whitespace().map(|n| n.parse().expect("a number")).collect();
+    let [left, top, view_width, view_height] = view[..] else { panic!("a view box of {view:?}") };
+    let data = value_of(geometry, data).unwrap_or_else(|| panic!("no {data}: {geometry}"));
+    let mut numbers: Vec<f64> = Vec::new();
+    for word in data.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()) {
+        match word {
+            "M" | "L" | "Z" | "N" => {}
+            _ => numbers.push(word.parse().unwrap_or_else(|_| panic!("a path command that is no move or line: {data}"))),
+        }
+    }
+    let (pairs, odd) = numbers.as_chunks::<2>();
+    assert!(odd.is_empty(), "a coordinate with no partner: {data}");
+    let mut points: Vec<(f64, f64)> = pairs.iter().map(|&[px, py]| (px, py)).collect();
+    if points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    let mirrored = |name: &str| value_of(geometry, name) == Some("true");
+    let (across, down) = (mirrored("draw:mirror-horizontal"), mirrored("draw:mirror-vertical"));
+    let mut corners: Vec<(f64, f64)> = points
+        .into_iter()
+        .map(|(px, py)| {
+            let (u, v) = ((px - left) / view_width, (py - top) / view_height);
+            (x + if across { 1.0 - u } else { u } * width, y + if down { 1.0 - v } else { v } * height)
+        })
+        .collect();
+    corners.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
+    (element, corners)
+}
+
+/// Whether the corners drawn are `want`, within 0.01 mm.
+fn assert_corners(bytes: &[u8], want: &[(f64, f64)], case: &str) {
+    let (element, corners) = drawn(bytes);
+    let near = |a: &(f64, f64), b: &(f64, f64)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+    assert!(
+        corners.len() == want.len() && corners.iter().zip(want).all(|(a, b)| near(a, b)),
+        "{case}: a {element} draws {corners:?}, the shape is {want:?}"
+    );
+}
+
+/// **A flipped polygon is drawn mirrored by the markup alone**. A triangle read from an `.odg`, saved as a `.diacraft` file, opened, flipped by `shape.flip` and saved as an
+/// `.odg` was written as a custom shape whose path was the rectangle of the frame: its own rows are shares (`RelMoveTo`, `RelLineTo`), which the writer of a new outline did not read, so a
+/// program that reads none of DiaCraft's data drew a filled rectangle. The corners are the mirrored triangle's, on the same frame, in the first `.odg` and in the one a second visit writes;
+/// unflipped, the polygon is written as it was.
+#[test]
+fn a_flipped_polygon_of_an_odg_is_drawn_mirrored_by_the_standard_markup_of_the_odg_a_save_as_writes() {
+    for (what, want) in [("none", AS_DRAWN), ("h", MIRRORED_ACROSS), ("v", MIRRORED_DOWN)] {
+        let dir = Dir::new();
+        let mut s = open_by("model", &dir, TRIANGLE);
+        let id = the_shape(&s);
+        if what != "none" {
+            edit(&mut s, id, what);
+        }
+        let pose = pose_of(&s);
+        let Saved::File(mut again, bytes) = save_and_reopen(&mut s, &dir, "out.odg") else { panic!("{what}: refused") };
+        assert_corners(&bytes, &want, what);
+        if what == "none" {
+            let (element, _) = drawn(&bytes);
+            assert_eq!(element, "draw:polygon");
+            assert!(content_of(&bytes).contains("svg:viewBox=\"0 0 4000 3000\" draw:points=\"0,0 4000,0 1000,3000\""));
+        }
+        // A second visit: through a `.diacraft` file and an `.odg` again, with no edit.
+        run(&mut again, "file.save_as", json!({ "path": dir.path("second.diacraft") }));
+        let mut second = opened(&dir.path("second.diacraft"));
+        same_pose(&pose, &pose_of(&second)).unwrap_or_else(|why| panic!("{what}, second visit: {why}"));
+        let Saved::File(last, bytes) = save_and_reopen(&mut second, &dir, "second.odg") else { panic!("{what}, second visit: refused") };
+        assert_corners(&bytes, &want, &format!("{what}, second visit"));
+        same_pose(&pose, &pose_of(&last)).unwrap_or_else(|why| panic!("{what}, second visit: {why}"));
+    }
+}
+
+// ---- the size of a flipped plain element, read from the standard markup alone ----------------------------------------------------------
+
+/// An automatic graphic style that says nothing about the frame growing with its text, as a program that writes `draw:rect` and `draw:ellipse` may leave it.
+const GR9: &str = "<style:style style:name=\"gr9\" style:family=\"graphic\"><style:graphic-properties draw:fill=\"solid\" draw:fill-color=\"#3465a4\" draw:stroke=\"solid\" svg:stroke-width=\"0.05cm\" svg:stroke-color=\"#000000\"/></style:style>";
+
+/// How close two lengths read from markup are, in points.
+const POINTS: f64 = 0.01;
+
+/// A plain element named `name` on the style `gr9`, `width` by `height` (each a length as written) with its top left at (3 cm, 2 cm), holding the paragraph `para`.
+fn plain_on_gr9(tag: &str, name: &str, (width, height): (&str, &str), more: &str, para: &str) -> String {
+    format!(
+        "<draw:{tag} draw:style-name=\"gr9\" draw:text-style-name=\"P1\" draw:layer=\"layout\" draw:name=\"{name}\" xml:id=\"{name}\" draw:id=\"{name}\" svg:width=\"{width}\" svg:height=\"{height}\" svg:x=\"3cm\" svg:y=\"2cm\"{more}>{para}</draw:{tag}>"
+    )
+}
+
+/// The drawing of `shapes` on one page, with the style `gr9` among the automatic styles.
+fn drawing_on_gr9(shapes: &str) -> Drawing {
+    let mut drawing = Drawing::new().page(shapes);
+    drawing.auto.push_str(GR9);
+    drawing
+}
+
+/// The session that has opened `drawing` by a route the model writer writes: `model` (through a `.diacraft` file) or `flat`.
+fn open_whole(route: &str, dir: &Dir, drawing: &Drawing) -> Session {
+    if route == "flat" {
+        return open_bytes_in(dir, "a.fodg", &drawing.flat_bytes());
+    }
+    let mut s = open_drawing(dir, drawing);
+    run(&mut s, "file.save_as", json!({ "path": dir.path("through.diacraft") }));
+    opened(&dir.path("through.diacraft"))
+}
+
+/// What a program that reads none of DiaCraft's data takes from the standard markup of one shape.
+#[derive(Debug)]
+struct Standard {
+    /// The name of the element.
+    element: String,
+    /// The centre of the frame, in points from the page's top left, after its `draw:transform`.
+    centre: (f64, f64),
+    /// `svg:width` and `svg:height`, in points.
+    size: (f64, f64),
+    /// The width and the height of the outline within the frame, in points: the frame's for a plain element, and for a custom shape what its path covers of its view box.
+    outline: (f64, f64),
+    /// The mirrors of a custom shape's geometry, across and down.
+    mirrors: (bool, bool),
+    /// What the shape's own automatic style says of `draw:auto-grow-height`.
+    grows: Option<String>,
+}
+
+/// The part of the view box `view` an enhanced path of moves, lines and whole ellipses (`U`) covers: the share of its width and of its height.
+fn covered(path: &str, view: [f64; 4]) -> (f64, f64) {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    let mut words = path.split_whitespace().peekable();
+    let mut command = "";
+    while let Some(&word) = words.peek() {
+        if word.parse::<f64>().is_err() {
+            command = word;
+            words.next();
+            assert!(matches!(command, "M" | "L" | "U" | "Z" | "N" | "F" | "S"), "a path command this test does not read: {path}");
+            continue;
+        }
+        let mut next = || words.next().and_then(|w| w.parse::<f64>().ok()).unwrap_or_else(|| panic!("a path that ends short: {path}"));
+        if command == "U" {
+            let (cx, cy, rx, ry, from, to) = (next(), next(), next(), next(), next(), next());
+            assert!((to - from).abs() >= 360.0, "a part of an ellipse: {path}");
+            points.extend([(cx - rx, cy - ry), (cx + rx, cy + ry)]);
+        } else {
+            points.push((next(), next()));
+        }
+    }
+    let span = |pick: fn(&(f64, f64)) -> f64| {
+        let all = points.iter().map(pick);
+        all.clone().fold(f64::MIN, f64::max) - all.fold(f64::MAX, f64::min)
+    };
+    (span(|p| p.0) / view[2], span(|p| p.1) / view[3])
+}
+
+/// The standard markup of the shape named `name` in the package `bytes`, with DiaCraft's attributes taken out first.
+fn standard(bytes: &[u8], name: &str) -> Standard {
+    let content = content_of(&without_extension_attributes(bytes));
+    let named = content.find(&format!("draw:name=\"{name}\"")).unwrap_or_else(|| panic!("no shape {name}: {content}"));
+    let start = content[..named].rfind('<').expect("its start tag");
+    let element = content[start + 1..].split_whitespace().next().expect("its name").to_owned();
+    let whole = &content[start..start + content[start..].find(&format!("</{element}>")).expect("its end tag")];
+    let tag = &whole[..whole.find('>').expect("the end of the start tag")];
+    let points = |text: &str| centimetres(text) / 2.54 * 72.0;
+    let length = |name: &str| value_of(tag, name).map(points);
+    let size = (length("svg:width").expect("a width"), length("svg:height").expect("a height"));
+    // The frame's centre: `svg:x` and `svg:y` and half the size, or the transform LibreOffice writes for a turned shape, `rotate (a) translate (x y)`, applied to half the size.
+    let centre = match value_of(tag, "draw:transform") {
+        None => (length("svg:x").expect("an x") + size.0 / 2.0, length("svg:y").expect("a y") + size.1 / 2.0),
+        Some(text) => {
+            let rest = text.strip_prefix("rotate (").unwrap_or_else(|| panic!("a transform this test does not read: {text}"));
+            let (angle, rest) = rest.split_once(") translate (").unwrap_or_else(|| panic!("a transform this test does not read: {text}"));
+            let (x, y) = rest.trim_end_matches(')').split_once(' ').expect("two lengths");
+            let (sin, cos) = angle.parse::<f64>().expect("an angle").sin_cos();
+            let half = (size.0 / 2.0, size.1 / 2.0);
+            (half.0 * cos + half.1 * sin + points(x), half.1 * cos - half.0 * sin + points(y))
+        }
+    };
+    let (outline, mirrors) = if element == "draw:custom-shape" {
+        let geometry = &whole[whole.find("<draw:enhanced-geometry").expect("a geometry element")..];
+        let geometry = &geometry[..geometry.find('>').expect("its end")];
+        let view: Vec<f64> =
+            value_of(geometry, "svg:viewBox").expect("a view box").split_whitespace().map(|n| n.parse().expect("a number")).collect();
+        let view: [f64; 4] = view.try_into().expect("four numbers");
+        let share = covered(value_of(geometry, "draw:enhanced-path").expect("a path"), view);
+        let mirrored = |name: &str| value_of(geometry, name) == Some("true");
+        ((share.0 * size.0, share.1 * size.1), (mirrored("draw:mirror-horizontal"), mirrored("draw:mirror-vertical")))
+    } else {
+        (size, (false, false))
+    };
+    let style = value_of(tag, "draw:style-name").expect("a style name");
+    let style = &content[content.find(&format!("<style:style style:name=\"{style}\" style:family=\"graphic\"")).expect("its style")..];
+    let style = &style[..style.find("</style:style>").unwrap_or(style.len())];
+    let grows = value_of(style, "draw:auto-grow-height").map(str::to_owned);
+    Standard { element, centre, size, outline, mirrors, grows }
+}
+
+/// Holds the shape `name` of the file `bytes` to the frame of the source: `size` in points about `centre`, in the standard markup alone. **A custom shape that holds text (`holds_text`)
+/// whose style says nothing of `draw:auto-grow-height`, or says it grows, is a miss**: LibreOffice fits such a shape's frame to its text, whatever its `svg:height`
+/// says.
+fn holds_the_frame(
+    bytes: &[u8],
+    name: &str,
+    (centre, size): ((f64, f64), (f64, f64)),
+    holds_text: bool,
+    case: &str,
+    misses: &mut Vec<String>,
+) -> Standard {
+    let got = standard(bytes, name);
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < POINTS && (a.1 - b.1).abs() < POINTS;
+    if !(near(got.size, size) && near(got.outline, size) && near(got.centre, centre)) {
+        misses.push(format!("{case}: the markup gives {got:?}, the source has {size:?} pt about {centre:?}"));
+    }
+    if holds_text && got.element == "draw:custom-shape" && got.grows.as_deref() != Some("false") {
+        misses.push(format!(
+            "{case}: a custom shape whose style has draw:auto-grow-height {:?}, so its frame is fitted to its text and is not {size:?} pt",
+            got.grows
+        ));
+    }
+    got
+}
+
+/// Points of centimetres.
+fn pt(cm: f64) -> f64 {
+    cm / 2.54 * 72.0
+}
+
+/// **A flipped rectangle and a flipped ellipse keep their size in the standard markup**. A `draw:rect` and a `draw:ellipse` of an `.odg`, 56.69 pt tall, flipped by
+/// `shape.flip` and saved as an `.odg` through the model writer, are written as custom shapes. Their style was the file's, which says nothing of `draw:auto-grow-height`, so LibreOffice
+/// fitted the new custom shape to its text: 27.3 pt tall. The frame, the outline in its view box and the style hold the source's size on each axis, flipped across, down and both,
+/// turned or not, from a length in points and in centimetres, and in the file a second visit writes. Unflipped, each is the element it was, on its style as it was. A shape with only an
+/// empty paragraph keeps its frame and outline and gets no attribute: R48 asks it of a shape that holds text.
+#[test]
+fn a_flipped_rectangle_and_ellipse_of_an_odg_keep_their_size_in_the_standard_markup_of_the_odg_a_save_as_writes() {
+    let mut misses: Vec<String> = Vec::new();
+    // The sizes as written, and in points: the reported height, written in points, and 2 cm.
+    let sizes = [(("170.08pt", "56.69pt"), (170.08, 56.69)), (("6cm", "2cm"), (pt(6.0), pt(2.0)))];
+    for route in ["model", "flat"] {
+        for tag in ["rect", "ellipse"] {
+            for (written, size) in sizes {
+                for what in ["none", "h", "v", "hv", "h+turn"] {
+                    for para in ["<text:p>t</text:p>", "<text:p/>"] {
+                        flip_and_measure(route, tag, (written, size), what, para, &mut misses);
+                    }
+                }
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{} sizes lost:\n{}", misses.len(), misses.join("\n"));
+}
+
+/// One case of the sizes: the `draw:{tag}` of `written` size (`size` in points) holding `para`, opened by `route`, edited by `what`, saved as an `.odg` twice and measured each time.
+fn flip_and_measure(route: &str, tag: &str, (written, size): ((&str, &str), (f64, f64)), what: &str, para: &str, misses: &mut Vec<String>) {
+    let case = format!("{route} {tag} {written:?} {what} {para}");
+    let dir = Dir::new();
+    let mut s = open_whole(route, &dir, &drawing_on_gr9(&plain_on_gr9(tag, "S", written, "", para)));
+    let id = the_shape(&s);
+    if what != "none" {
+        edit(&mut s, id, what);
+    }
+    let pose = pose_of(&s);
+    // A flip is about the shape's own pin, its centre: the frame stays where it was, and so does a turn about it.
+    let source = ((pt(3.0) + size.0 / 2.0, pt(2.0) + size.1 / 2.0), size);
+    for (visit, file) in ["out.odg", "second.odg"].into_iter().enumerate() {
+        if visit == 1 {
+            // A second visit: through a `.diacraft` file and an `.odg` again, with no edit.
+            run(&mut s, "file.save_as", json!({ "path": dir.path("second.diacraft") }));
+            s = opened(&dir.path("second.diacraft"));
+        }
+        let case = format!("{case}, visit {visit}");
+        let Saved::File(again, bytes) = save_and_reopen(&mut s, &dir, file) else { panic!("{case}: refused") };
+        same_pose(&pose, &pose_of(&again)).unwrap_or_else(|why| panic!("{case}: {why}"));
+        let holds_text = para.contains(">t<");
+        let got = holds_the_frame(&bytes, "S", source, holds_text, &case, misses);
+        let flipped = what != "none";
+        let element = if flipped { "draw:custom-shape".to_owned() } else { format!("draw:{tag}") };
+        assert_eq!((got.element, got.mirrors), (element, (what.contains('h'), what.contains('v'))), "{case}");
+        // The controls: unflipped, and flipped with only an empty paragraph, the style still says nothing of growing.
+        if !flipped || !holds_text {
+            assert_eq!(got.grows, None, "{case}");
+        }
+        s = *again;
+    }
+}
+
+/// **Every plain element written as a custom shape keeps its frame**: the other elements a flip turns into a custom shape (a circle by its centre, the triangle of
+/// as a polygon with a text, a polyline, a path of lines, a regular polygon, a text box), and a rectangle whose outline was edited, each on a style that says nothing of
+/// the frame growing, have `draw:auto-grow-height="false"` in the style they name.
+#[test]
+fn every_plain_element_of_an_odg_that_is_written_as_a_custom_shape_holds_its_frame() {
+    let size = ("6cm", "2cm");
+    let para = "<text:p>t</text:p>";
+    let points = " svg:viewBox=\"0 0 6000 2000\" draw:points=\"0,0 6000,0 1500,2000\"";
+    let cases = [
+        (
+            "circle",
+            "<draw:circle draw:style-name=\"gr9\" draw:text-style-name=\"P1\" draw:layer=\"layout\" draw:name=\"S\" xml:id=\"S\" draw:id=\"S\" svg:cx=\"6cm\" svg:cy=\"4.5cm\" svg:r=\"2cm\"><text:p>t</text:p></draw:circle>".to_owned(),
+        ),
+        ("triangle", plain_on_gr9("polygon", "S", size, points, para)),
+        ("polyline", plain_on_gr9("polyline", "S", size, points, para)),
+        ("path", plain_on_gr9("path", "S", size, " svg:viewBox=\"0 0 6000 2000\" svg:d=\"M 0 0 L 6000 0 L 1500 2000 Z\"", para)),
+        ("regular polygon", plain_on_gr9("regular-polygon", "S", size, " draw:corners=\"4\" draw:concave=\"false\"", para)),
+        ("text box", plain_on_gr9("frame", "S", size, "", "<draw:text-box><text:p>t</text:p></draw:text-box>")),
+        ("rectangle with an edited outline", plain_on_gr9("rect", "S", size, "", para)),
+    ];
+    let mut misses: Vec<String> = Vec::new();
+    for route in ["model", "flat"] {
+        for (kind, element) in &cases {
+            let case = format!("{route} {kind}");
+            let dir = Dir::new();
+            let mut s = open_whole(route, &dir, &drawing_on_gr9(element));
+            let id = the_shape(&s);
+            if *kind == "rectangle with an edited outline" {
+                run(&mut s, "sheet.set_cell", json!({ "id": id, "cell": "Geometry1.X2", "formula": "Width*0.5" }));
+            } else {
+                edit(&mut s, id, "h");
+            }
+            let Saved::File(_, bytes) = save_and_reopen(&mut s, &dir, "out.odg") else { panic!("{case}: refused") };
+            let got = standard_frame_only(&bytes, "S");
+            if got != ("draw:custom-shape".to_owned(), Some("false".to_owned())) {
+                misses.push(format!("{case}: written as {got:?}"));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{} frames not held:\n{}", misses.len(), misses.join("\n"));
+}
+
+/// The element of the shape named `name` and what its style says of `draw:auto-grow-height`, for an outline [`covered`] does not measure.
+fn standard_frame_only(bytes: &[u8], name: &str) -> (String, Option<String>) {
+    let content = content_of(&without_extension_attributes(bytes));
+    let named = content.find(&format!("draw:name=\"{name}\"")).unwrap_or_else(|| panic!("no shape {name}: {content}"));
+    let tag = &content[content[..named].rfind('<').expect("its start tag")..];
+    let tag = &tag[..tag.find('>').expect("the end of the start tag")];
+    let element = tag[1..].split_whitespace().next().expect("its name").to_owned();
+    let style = value_of(tag, "draw:style-name").expect("a style name");
+    let style = &content[content.find(&format!("<style:style style:name=\"{style}\" style:family=\"graphic\"")).expect("its style")..];
+    let style = &style[..style.find("</style:style>").unwrap_or(style.len())];
+    (element, value_of(style, "draw:auto-grow-height").map(str::to_owned))
+}
+
+/// **A shape that stays as it was keeps its style as it was**: of two rectangles on one style, the flipped one is a custom shape on a style that holds its frame, and
+/// the other is the `draw:rect` it was, on a style that says nothing of the frame growing, whichever of the two comes first.
+#[test]
+fn a_rectangle_that_shares_a_flipped_rectangles_style_keeps_its_own_as_it_was() {
+    for flipped in ["S", "T"] {
+        let dir = Dir::new();
+        let shapes = format!(
+            "{}{}",
+            plain_on_gr9("rect", "S", ("6cm", "2cm"), "", "<text:p>t</text:p>"),
+            plain_on_gr9("rect", "T", ("6cm", "2cm"), "", "<text:p>t</text:p>")
+        );
+        let mut s = open_whole("model", &dir, &drawing_on_gr9(&shapes));
+        let id = crate::odg_build::id_of(doc(&s), 0, flipped);
+        edit(&mut s, id, "h");
+        let Saved::File(_, bytes) = save_and_reopen(&mut s, &dir, "out.odg") else { panic!("{flipped}: refused") };
+        let other = if flipped == "S" { "T" } else { "S" };
+        assert_eq!(standard_frame_only(&bytes, flipped), ("draw:custom-shape".to_owned(), Some("false".to_owned())), "{flipped}");
+        assert_eq!(standard_frame_only(&bytes, other), ("draw:rect".to_owned(), None), "{flipped}");
+    }
+}
+
+#[test]
+fn the_save_check_accepts_the_flipped_rectangle_and_ellipse_in_their_custom_shape_form() {
+    let mut shapes = String::new();
+    for (tag, name, x, y, para) in [
+        ("rect", "R", 3, 2, "<text:p>Ruby</text:p>"),
+        ("ellipse", "E", 3, 6, "<text:p>Opal</text:p>"),
+        ("rect", "R0", 11, 2, "<text:p/>"),
+        ("ellipse", "E0", 11, 6, "<text:p/>"),
+    ] {
+        shapes.push_str(&format!(
+            r#"<draw:{tag} draw:style-name="gr9" draw:name="{name}" svg:x="{x}cm" svg:y="{y}cm" svg:width="6cm" svg:height="2cm">{para}</draw:{tag}>"#
+        ));
+    }
+    for axis in ["horizontal", "vertical"] {
+        let dir = Dir::new();
+        let mut s = open_whole("model", &dir, &drawing_on_gr9(&shapes));
+        run(&mut s, "shape.flip", json!({ "ids": [1, 2, 3, 4], "axis": axis }));
+        let before = doc(&s).clone();
+        let saved = run(&mut s, "file.save_as", json!({ "path": dir.path("first.odg") }));
+        let again = opened(&dir.path("first.odg"));
+        assert_eq!(saved["checked"]["done"], true, "{saved}");
+        assert_eq!(saved["checked"]["classes"], json!([]), "{axis}: {:?}", diacraft_engine::check::explain(&before, doc(&again)));
+    }
+}
+
+#[test]
+fn the_save_check_still_reports_a_changed_outline_or_text_on_a_flipped_rectangle() {
+    let dir = Dir::new();
+    let mut s = open_whole("model", &dir, &drawing_on_gr9(&plain_on_gr9("rect", "R", ("6cm", "2cm"), "", "<text:p>Ruby</text:p>")));
+    run(&mut s, "shape.flip", json!({ "ids": [1], "axis": "horizontal" }));
+    let before = doc(&s).clone();
+    run(&mut s, "file.save_as", json!({ "path": dir.path("first.odg") }));
+    let bytes = dir.read("first.odg");
+    let content = content_of(&bytes);
+    // Unstamped carried rows (as in older files) still read back verbatim. Dropping one corner thus changes the
+    // standard outline while the checked cells, width, height, centre, mirror and view box all still agree.
+    let stamp = value_of(&content, "diacraft:fp-s-Geometry-0").expect("the carried rectangle rows have a fingerprint");
+    let content = content.replace(&format!(" diacraft:fp-s-Geometry-0=\"{stamp}\""), "");
+    let rows = |doc: &diacraft_doc::Document| {
+        doc.pages.get(0).unwrap().shapes.get(0).unwrap().sheet.section(&diacraft_doc::SectionKey::new("Geometry", Some(0))).unwrap().clone()
+    };
+    for (class, from, to) in [
+        ("geometry", "L 21600 21600 21600 0 0 0 0 21600", "L 21600 21600 21600 0 0 21600"),
+        ("text", "<text:p>Ruby</text:p>", "<text:p>Amber</text:p>"),
+    ] {
+        let changed = content.replace(from, to);
+        assert_ne!(changed, content);
+        let again = opened(&dir.write("changed.odg", &crate::conn_points_files::with_content(&bytes, &changed)));
+        assert_eq!(rows(&before), rows(doc(&again)));
+        let checked = diacraft_engine::check::compare(&before, doc(&again), false).to_json();
+        let classes = checked["classes"].as_array().unwrap();
+        assert!(classes.iter().any(|c| c["class"] == class && c["count"] == 1), "{class}: {checked}");
+        assert_eq!(classes.iter().any(|c| c["class"] == "geometry"), class == "geometry", "{class}: {checked}");
+    }
+}
+
 // ---- the files for the LibreOffice check -----------------------------------------------------------------------------------------------
 
 /// The page's height in inches.

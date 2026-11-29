@@ -6,14 +6,18 @@
 //! the group; Reset Stencil gives the stencil its own back.
 //!
 //! the decisions the specification leaves, ours; each has a row in the check list.
-//! - **A stencil with nothing set has the first four masters that are not connectors and not hidden** ([`DEFAULT_QUICK`]): the first four of the stencil are what the strip offers by
-//!   default, and AutoConnect's quick shapes offered the same. Where a person has set the group, it is as they set it, **empty if they took every master away**
-//!   (then the strip offers the first four of the stencil as it did, so that a stencil is never one the arrows cannot use).
+//! - **A built-in stencil with nothing set has the first four masters that are not connectors and not hidden** ([`DEFAULT_QUICK`]): the first four of the stencil are what the strip offers by
+//!   default, and AutoConnect's quick shapes offered the same. **A stencil file with nothing set has an empty group** (
+//!   the reference's window shows one for a file that sets none, and DiaCraft reads no such setting from a file). Where a person has set the group, it is as they set it, **empty if they took every
+//!   master away**. An empty group leaves the strip the stencil's first four masters it may offer, so that a stencil is never one the arrows cannot use.
 //! - **They are the drawing's** (like the AutoConnect box): the choice is kept in DiaCraft's own extension data of the drawing (a child called `quick_shapes`), so every format carries
 //!   it (`.diacraft`, VSDX and `.odg`) and no stencil file is written to. It is **no undo step** and makes the drawing unsaved (a setting, "Unsaved, not undo"), as the View
 //!   boxes are, and undo and redo carry it across.
-//! - **A stencil is named by its id when it is built in and by the file's name when it is a file** (a `file-1` is numbered again by each session), a master by its id, so a
-//!   drawing reopened with the stencil file opened again has the group it had. An entry for a stencil that is not open stays in the data, and one for a master that is gone is
+//! - **A stencil is named by its id when it is built in, and a file by its name and its place** (never by the title a file states; a `file-1` is numbered again by each session), a master by its
+//!   id, so a drawing reopened with the stencil file opened again from the same place has the group it had, and two files of one name in two folders, or a renamed copy, have groups of their
+//!   own (F2: the reference keeps them by the file's full path). The place is held as a hash of the path, never as its text ([`place_key`]). A file the engine keeps in
+//!   memory (the browser's) has no lasting place and is named by its name. A group a drawing holds by a name alone (an earlier build's) is read for a file of that name that has none of
+//!   its own. An entry for a stencil that is not open stays in the data, and one for a master that is gone is
 //!   passed over when the group is read. **A file's name that the data cannot hold as it is** (a control character, or past [`MAX_KEY_BYTES`]: 64 characters of three bytes are)
 //!   **is held in a form it can** (`file_key`): each control character as U+FFFD, cut at a character boundary at the limit, so names that differ only past the cut
 //!   share a group, as two files of one name do.
@@ -29,6 +33,7 @@
 //! written ([`Problem::Unwritable`]).
 
 use std::borrow::Cow;
+use std::path::Path;
 
 use diacraft_doc::Document;
 use serde_json::{Value, json};
@@ -113,18 +118,38 @@ fn valid_key(key: &str) -> bool {
 /// differ only past the cut, or only in which control characters they hold, share a group, as two files of one name do. An empty name stays empty, which [`valid_key`] refuses.
 /// The walk stops when the key is full: a name of any length costs at most [`MAX_KEY_BYTES`] characters.
 fn file_key(name: &str) -> Cow<'_, str> {
-    if name.len() <= MAX_KEY_BYTES && !name.chars().any(char::is_control) {
+    cut_key(name, MAX_KEY_BYTES)
+}
+
+/// [`file_key`] cut to `most` bytes.
+fn cut_key(name: &str, most: usize) -> Cow<'_, str> {
+    if name.len() <= most && !name.chars().any(char::is_control) {
         return Cow::Borrowed(name);
     }
-    let mut key = String::with_capacity(MAX_KEY_BYTES);
+    let mut key = String::with_capacity(most);
     for ch in name.chars() {
         let ch = if ch.is_control() { char::REPLACEMENT_CHARACTER } else { ch };
-        if key.len().saturating_add(ch.len_utf8()) > MAX_KEY_BYTES {
+        if key.len().saturating_add(ch.len_utf8()) > most {
             break;
         }
         key.push(ch);
     }
     Cow::Owned(key)
+}
+
+/// The length of what [`place_key`] puts after the name: the `/` and 16 digits.
+const PLACE_BYTES: usize = 17;
+
+/// What the data names the stencil file `name` at `path` by: its name as [`file_key`] takes it, cut to leave room, a `/` (which no file's name holds) and a hash of the path (FNV-1a, 64
+/// bits). Two files of one name in two folders are two stencils, and the drawing holds no text of a path. An earlier build reads the key as one more name and shows the stencil's own group.
+fn place_key(name: &str, path: &Path) -> String {
+    let head = cut_key(name, MAX_KEY_BYTES - PLACE_BYTES);
+    let hash = path
+        .to_string_lossy()
+        .as_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{head}/{hash:016x}")
 }
 
 impl Held {
@@ -273,11 +298,20 @@ impl<'a> View<'a> {
         matches!(self, View::Builtin(_))
     }
 
-    /// What the data names the stencil by: its id for a built-in one, the file's name for a file, in a form the data's reader takes (`file_key`).
+    /// What the data names the stencil by: its id for a built-in one, and a file's name and place ([`place_key`]), or its name alone where it has no place, in a form the data's
+    /// reader takes (`file_key`).
     pub fn key(&self) -> Cow<'_, str> {
         match self {
             View::Builtin(s) => Cow::Borrowed(s.id),
-            View::File(s) => file_key(s.name()),
+            View::File(s) => s.place().map_or_else(|| file_key(s.file_name()), |path| Cow::Owned(place_key(s.file_name(), path))),
+        }
+    }
+
+    /// The name alone a file with a place was kept by before files were kept by their place.
+    fn earlier_key(&self) -> Option<Cow<'_, str>> {
+        match self {
+            View::File(s) if s.place().is_some() => Some(file_key(s.file_name())),
+            _ => None,
         }
     }
 
@@ -323,17 +357,18 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The first [`DEFAULT_QUICK`] masters that are not connectors and not hidden: what a stencil has when nothing was set.
+    /// What a stencil has above its divider when nothing was set: a built-in one its first [`DEFAULT_QUICK`] masters that are not connectors, a stencil file none.
     fn default_group(&self) -> Vec<Item> {
         match self {
             View::Builtin(s) => s.masters().iter().filter(|m| !m.is_connector()).take(DEFAULT_QUICK).map(View::builtin_item).collect(),
-            View::File(s) => s.entries().iter().filter(|e| !e.one_d && !e.hidden).take(DEFAULT_QUICK).map(|e| self.file_item(e)).collect(),
+            View::File(_) => Vec::new(),
         }
     }
 
     /// The group of this stencil, and whether the drawing set it: the masters the data names that are there, in its order, or the default.
     pub fn group(&self, held: &Held) -> (Vec<Item>, bool) {
-        match held.entry(self.is_builtin(), &self.key()) {
+        let own = held.entry(self.is_builtin(), &self.key());
+        match own.or_else(|| self.earlier_key().and_then(|key| held.entry(false, &key))) {
             Some(entry) => (entry.masters.iter().filter_map(|k| self.item(k)).collect(), true),
             None => (self.default_group(), false),
         }
@@ -437,12 +472,22 @@ pub fn remove(held: &mut Held, view: &View<'_>, key: &str) -> Result<bool, Probl
     Ok(true)
 }
 
-/// Gives the stencil its own group back (Reset Stencil): whether the drawing had set it.
+/// Gives the stencil its own group back (Reset Stencil): whether what the drawing holds changed. Where the drawing still holds a group by a file's name alone, which this file
+/// would show, an empty group of the file's own hides it, and other files of the name keep it; with no room for one more group the older one goes.
 pub fn reset(held: &mut Held, view: &View<'_>) -> bool {
-    let before = held.entries.len();
+    let before = held.clone();
     let key = view.key();
-    held.entries.retain(|e| !(e.builtin == view.is_builtin() && e.stencil == *key));
-    held.entries.len() != before
+    if let Some(earlier) = view.earlier_key()
+        && held.entry(false, &earlier).is_some()
+    {
+        match held.entry_mut(false, &key, Vec::new()) {
+            Ok(own) => own.masters.clear(),
+            Err(_) => held.entries.retain(|e| e.builtin || (e.stencil != *earlier && e.stencil != *key)),
+        }
+    } else {
+        held.entries.retain(|e| !(e.builtin == view.is_builtin() && e.stencil == *key));
+    }
+    *held != before
 }
 
 /// The attributes of the child as they are held, for what undo and redo carry across: see `crate::view`.

@@ -71,12 +71,13 @@ case $version in
 esac
 
 # What the package needs. `Depends`: the C library at the version the programs were built against, the library that runs the compiler's own unwinding, the keyboard
-# library (both window systems use it), libxcb (the program loads it to talk to an X server: `x11rb`, with its `dl-libxcb` feature, in both CPUs' builds; a scan of the
+# library (both window systems use it), the X11 keyboard and cursor libraries (loaded when opening an X11 window), libxcb (`x11rb` loads it to talk to an X server
+# with its `dl-libxcb` feature, in both CPUs' builds; a scan of the
 # bytes of the x86_64 build does not show the name, which the compiler wrote into the code a few bytes at a time, and the ARM64 build's does), a window system (Wayland
 # or X11) and a graphics API (Vulkan, or OpenGL through EGL). `Recommends`: what completes them, the
 # graphics drivers, and the desktop's portal that the Open and Save dialogs use. The packages are named the same on Debian and Ubuntu, for both CPUs.
-depends="libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libxcb1, libwayland-client0 | libx11-6, libvulkan1 | libegl1"
-recommends="libxkbcommon-x11-0, libx11-xcb1, libxcursor1, libxi6, libwayland-egl1, libdbus-1-3, mesa-vulkan-drivers | libgl1-mesa-dri, xdg-desktop-portal"
+depends="libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxcb1, shared-mime-info, hicolor-icon-theme, libwayland-client0 | libx11-6, libvulkan1 | libegl1"
+recommends="libx11-xcb1, libxi6, libwayland-egl1, libdbus-1-3, mesa-vulkan-drivers | libgl1-mesa-dri, xdg-desktop-portal"
 
 # The Debian package that holds a library the programs name, or nothing for a library this script does not know.
 package_of_library() { # package_of_library SONAME
@@ -157,6 +158,7 @@ fi
 # The launcher entry as it is in the download: it starts `diacraft` by name, which is on the PATH of a system install.
 install -m 644 "$root/packaging/linux/app.diacraft.desktop" "$pkg/usr/share/applications/app.diacraft.desktop"
 install -m 644 "$root/assets/branding/diacraft-icon-256.png" "$pkg/usr/share/icons/hicolor/256x256/apps/app.diacraft.png"
+stage_documents "$pkg/usr/share"
 add_licences "$docs"
 chmod 644 "$docs"/*
 need_licences "$docs"

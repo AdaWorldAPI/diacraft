@@ -18,8 +18,8 @@
 //! engine's words say what it did. A key that is off does nothing, **and still takes its press**: egui lets an extra Alt or Shift match a shortcut (`Ctrl+Alt+Shift+K` was Small Caps too, through
 //! `Ctrl+Shift+K`), and a press that typed a character (AltGr+K is ł on a Czech, Hungarian or Slovak layout) is taken out of the frame before any shortcut runs, and is the text's (`shortcuts::let_typed_text_win`).
 //!
-//! **The minimum distance** is a window setting for now, in paper inches (`window.connectionMinGap`, File, Options, Advanced), behind [`DiacraftApp::connection_min_gap`]: when the settings store lands
-//! it becomes a field of the interface preferences and these two functions read and write that.
+//! **The minimum distance** is one of the person's settings, in paper inches (`window.connectionMinGap`, File, Options, Advanced; `InterfacePrefs::connection_min_gap`), behind
+//! [`DiacraftApp::connection_min_gap`] and `set_connection_min_gap`, the two places that read and write it: it is saved and read by the next window, and a window with no settings holds it until it closes.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -342,13 +342,14 @@ fn request_of(p: &Map<String, Value>) -> Result<(Act, Aim)> {
 }
 
 impl DiacraftApp {
-    /// The least distance between the points a doubling makes, in paper inches (the setting of File, Options, Advanced). **The one place the window reads it**: a window setting for now, and a field of
-    /// the interface preferences when the settings store lands.
+    /// The least distance between the points a doubling makes, in paper inches (the setting of File, Options, Advanced). **The one place the window reads it**: the person's setting
+    /// ([`InterfacePrefs::connection_min_gap`](crate::prefs_host::InterfacePrefs)), and in a window with no settings the one the window holds.
     pub(crate) fn connection_min_gap(&self) -> f64 {
-        self.ui.connection_min_gap
+        self.prefs().map_or(self.ui.connection_min_gap, |profile| profile.get().interface.connection_min_gap)
     }
 
-    /// Sets the least distance between doubled points, in paper inches, from [`MIN_MIN_GAP`] to [`MAX_MIN_GAP`] (the other place that touches the setting).
+    /// Sets the least distance between doubled points, in paper inches, from [`MIN_MIN_GAP`] to [`MAX_MIN_GAP`] (the other place that touches the setting). A setting is no edit
+    /// of the drawing, and the profile saves what changed, shortly after and when the window closes.
     pub(crate) fn set_connection_min_gap(&mut self, inches: f64) -> Result<()> {
         if !(inches.is_finite() && (MIN_MIN_GAP..=MAX_MIN_GAP).contains(&inches)) {
             return Err(EngineError::BadParams {
@@ -356,7 +357,12 @@ impl DiacraftApp {
                 msg: format!("`inches` must be a number of paper inches {}", min_gap_range()),
             });
         }
-        self.ui.connection_min_gap = inches;
+        match self.prefs_mut() {
+            Some(profile) => {
+                profile.update(|prefs| prefs.interface.connection_min_gap = inches);
+            }
+            None => self.ui.connection_min_gap = inches,
+        }
         Ok(())
     }
 
@@ -479,7 +485,7 @@ impl DiacraftApp {
 }
 
 /// The words of the status bar for what a call did: "Connection points doubled on 1 edge of shape 3 (1 to 3)", the points of the shape in all when it was several edges, and a shape the engine left as it was.
-/// **No arrow:** the window's bundled face has no glyph for U+2192, and a glyph no face has is a panic of egui's text, so the numbers are joined by a word (the design's example has the arrow).
+/// The numbers are joined by a word ("1 to 3"), as the notice has always said them, where the design's example has an arrow; the window's faces draw U+2192, so the word is the notice's own wording and not a gap in the faces.
 fn notice_of(act: Act, answer: &Value) -> String {
     let shapes = answer["shapes"].as_array().map_or(&[][..], Vec::as_slice);
     let count = |v: &Value| v.as_array().map_or(0, Vec::len);

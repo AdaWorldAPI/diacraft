@@ -15,7 +15,8 @@
 //!   master's shape is linked to the style and the instance keeps no link of its own, unless linking the master would change a shape the pass
 //!   does not theme, and then the instance links the style itself, as every shape did before. A shape that holds its own scheme cell with a plain number (a shape pasted from a drawing with another theme)
 //!   takes the new number, unless the matching `Lock...` cell of the Protection section is set (`LockThemeIndex` keeps a new theme from
-//!   changing the theme number, and so for colours, effects, connectors and fonts).
+//!   changing the theme number, and so for colours, effects, connectors and fonts). A lock cell, or a list of layers, that is a formula and no saved
+//!   value is what the formula works out to, as the picture reads a cell.
 //! * **A shape on a locked layer** (a shape on a locked layer is not edited, and the specifications say nothing of a theme and one):
 //!   the theme is the drawing's, so the page's cells are written and the shape draws with what they select, but no link and no cell is written into it (each shape by its own
 //!   list); the answer counts the shapes passed over (`Applied::locked`).
@@ -41,6 +42,7 @@ use super::catalogue::CatalogueTheme;
 use super::masters::{Census, Families, MasterShape, Masters, can_follow, drop_raw_links, family, family_mut, from_odg};
 use super::style::{Base, ensure_theme_style, theme_style_id};
 use crate::calc_index::commit_changed;
+use crate::draw::worked::Worked;
 use crate::draw::{Problem, require_page, shape_mut};
 
 /// The most shapes of one page a theme is applied to in one command. A page near the model's cap of a million shapes takes a theme a part at a
@@ -255,11 +257,9 @@ fn ensure_part(doc: &mut Document, theme: &CatalogueTheme) -> Result<bool, Probl
 }
 
 /// Whether a `Lock...` cell of a shape is set: the cell, found along the shape's masters and styles, holds a number other than 0.
-fn locked(resolver: &Resolver<'_>, at: &ShapeRef, lock: &str) -> bool {
-    resolver
-        .resolve(&SheetRef::Shape(at.clone()), &CellAddr::direct(lock))
-        .and_then(|found| found.value.cell?.value.as_ref()?.number())
-        .is_some_and(|n| n != 0.0)
+fn locked(resolver: &Resolver<'_>, worked: &Worked<'_>, at: &ShapeRef, lock: &str) -> bool {
+    let (sheet, addr) = (SheetRef::Shape(at.clone()), CellAddr::direct(lock));
+    resolver.resolve(&sheet, &addr).and_then(|found| worked.number_of(&sheet, &addr, &found)).is_some_and(|n| n != 0.0)
 }
 
 /// What planning the edits of a page, or of one shape and its members, holds.
@@ -282,6 +282,8 @@ struct Planner<'a> {
     /// The page's locked layers and what reading the shapes' lists cost, and how many shapes on them were passed over.
     locks: crate::draw::layers::Locks,
     locked: usize,
+    /// The reader of the cells that hold a formula and no saved value, one for the plan: lock cells and lists of layers.
+    worked: Worked<'a>,
 }
 
 impl<'a> Planner<'a> {
@@ -298,6 +300,7 @@ impl<'a> Planner<'a> {
             seen: 0,
             locks: crate::draw::layers::Locks::default(),
             locked: 0,
+            worked: Worked::new(doc),
         }
     }
 
@@ -351,12 +354,15 @@ impl<'a> Planner<'a> {
                 Resolver::new(doc)
             });
             let at = ShapeRef { owner: Owner::Page(self.page), path: path.to_vec() };
-            edit.selectors.retain(|(i, _)| LOCKS.get(*i).is_none_or(|locks| !locks.iter().any(|lock| locked(resolver, &at, lock))));
+            let worked = &self.worked;
+            edit.selectors.retain(|(i, _)| LOCKS.get(*i).is_none_or(|locks| !locks.iter().any(|lock| locked(resolver, worked, &at, lock))));
         }
         if edit.families.iter().any(|f| *f != Follow::Nothing) || !edit.selectors.is_empty() {
             // A shape on a locked layer is not written into: passed over, and counted. Its list is read only when it has something to change. **The master's
             // shape it reads a family through is held as it is**: linked, it would change the look of the shape the theme passes over.
-            if self.locks.of(self.doc, self.page, shape)?.is_some() {
+            let page = self.page;
+            let at = || SheetRef::Shape(ShapeRef { owner: Owner::Page(page), path: path.to_vec() });
+            if self.locks.of(&self.worked, page, shape, at)?.is_some() {
                 self.locked = self.locked.saturating_add(1);
                 if let Some((at, _)) = &stood {
                     let held = self.held.entry(at.clone()).or_default();
@@ -468,9 +474,9 @@ pub fn follow_page_theme(doc: &mut Document, page: u32, id: u32) -> Result<(), P
     let Some(selection) = selection_of(doc, page).filter(Selection::is_themed) else { return Ok(()) };
     let Some(style) = theme_style_id(doc).filter(|s| *s != 0) else { return Ok(()) };
     let plan = {
-        // One walk of the page, to find the shape by its `ID`.
+        // One search for the shape by its `ID`, of the session's index of the page.
         note_follow(1, 0);
-        let Some(at) = doc.find_shape(Owner::Page(page), id) else { return Ok(()) };
+        let Some(at) = crate::draw::page_index::find_shape(doc, page, id) else { return Ok(()) };
         let Some(shape) = doc.shape(&at) else { return Ok(()) };
         let mut planner = Planner::new(doc, page, selection.numbers(), Some(style));
         // A shape just put on the page is at its top level: no ancestor has a master.

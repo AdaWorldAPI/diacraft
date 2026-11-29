@@ -32,6 +32,8 @@ use crate::tile_ends::{self, Ends};
 const MAX_STENCILS: usize = 64;
 pub const MAX_MASTERS: usize = 2_048;
 const NAME_CHARS: usize = 64;
+/// The most characters of a master's prompt the window keeps.
+const PROMPT_CHARS: usize = 512;
 /// The most members of a group master, and the most points in all, that a tile is drawn from: a hostile group is drawn to these and no further.
 const MAX_TILE_MEMBERS: usize = 256;
 const MAX_TILE_POINTS: usize = 20_000;
@@ -62,6 +64,8 @@ pub struct MasterInfo {
     pub home: Option<Home>,
     /// The line ends and the pattern of a one-dimensional master of the engine's own (`stencil.list`'s `ends`), which its tile draws; `None` where the list says none.
     pub ends: Option<Ends>,
+    /// What the master says of itself (`Prompt`, or a list's `prompt`): the tile's accessible description.
+    pub prompt: Option<String>,
 }
 
 /// The stencil a master of a gathered list is in.
@@ -156,6 +160,13 @@ fn text(v: &Value, key: &str) -> Option<String> {
     (!s.trim().is_empty()).then_some(s)
 }
 
+/// A master's prompt as the window can say it: one line, with control characters as spaces, at most 512 characters; `None` for a blank one.
+pub fn prompt_of(text: &str) -> Option<String> {
+    let line: String = text.chars().take(PROMPT_CHARS).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
 fn size(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(Value::as_f64).filter(|n| n.is_finite() && *n > 0.0 && *n < 1.0e4).unwrap_or(1.0)
 }
@@ -179,6 +190,7 @@ fn master_of(m: &Value, file: Option<&str>, home: Option<&Home>) -> Option<Maste
         icon: m.get("icon").is_some_and(Value::is_object),
         home: home.cloned(),
         ends: m.get("ends").and_then(Ends::read),
+        prompt: m.get("prompt").and_then(Value::as_str).and_then(prompt_of),
     })
 }
 
@@ -529,8 +541,11 @@ pub(crate) fn tile_figure(frame: (P, P), paths: &[Vec<P>], ends: Option<Ends>, s
     drawn.then_some(Figure { aspect: (w / longest, h / longest), areas, lines, separate_strokes, pattern, fills, marks })
 }
 
+pub mod metrics;
 #[cfg(test)]
 pub(crate) mod render_agreement;
+pub mod selection;
+pub mod stack;
 
 #[cfg(test)]
 mod tests {
@@ -561,7 +576,8 @@ mod tests {
                 stencil: None,
                 icon: false,
                 home: None,
-                ends: None
+                ends: None,
+                prompt: None
             }]
         );
         assert_eq!(stencils[1].masters.len(), 1, "a master with no id is left out");
@@ -603,6 +619,7 @@ mod tests {
                 icon: false,
                 home: None,
                 ends: None,
+                prompt: None,
             }
             .key()
         };
@@ -645,7 +662,8 @@ mod tests {
                 stencil: None,
                 icon: false,
                 home: None,
-                ends: None
+                ends: None,
+                prompt: None
             })
             .is_none()
         );

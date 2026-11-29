@@ -36,6 +36,8 @@ pub mod commands;
 mod comments_ui;
 mod container_ui;
 pub mod control;
+#[cfg(not(target_arch = "wasm32"))]
+mod document_opens;
 pub mod edit;
 mod export;
 mod file_dialog;
@@ -61,6 +63,7 @@ pub mod licenses;
 mod measure;
 pub mod new_page;
 pub mod notice;
+mod open_note;
 pub mod operations;
 mod operations_dialog;
 mod options_dialog;
@@ -106,6 +109,8 @@ mod zoom_dialog;
 pub use app::{DiacraftApp, Element, Probe, Stage, WindowButton, WindowButtons};
 pub use asset_host::{Asset, AssetHost, Bytes, Fetch};
 pub use control::{ControlInbox, ControlReply, ControlRequest, Ticket};
+#[cfg(not(target_arch = "wasm32"))]
+pub use document_opens::DocumentOpens;
 pub use export::{ExportPicker, export_failure_text};
 pub use file_dialog::FileDialog;
 pub use file_host::{Delivered, FileHost, Want, place, safe_name};

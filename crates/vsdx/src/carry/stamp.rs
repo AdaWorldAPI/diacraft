@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use diacraft_doc::stamp::{Digest, Stamp};
 use diacraft_doc::{
-    Cell, Connect, Connects, Document, Ext, FormulaSlot, Kept, Master, Page, Passthrough, RawAttrs, RawNode, Row, Section, Shape, Sheet, Style, Text,
-    TextPart,
+    Cell, Comment, Comments, Connect, Connects, Document, Ext, FormulaSlot, Kept, Master, Page, Passthrough, RawAttrs, RawNode, Row, Section, Shape,
+    Sheet, Style, Text, TextPart,
 };
 
 use crate::work;
@@ -428,20 +428,27 @@ pub(crate) fn style_stamp(s: &Style, sheets: &mut SheetStamps) -> Stamp {
     d.finish()
 }
 
-/// The stamp of the document: what the file says **about** the drawing: its title and the descriptive fields of its properties. Not its dates, its application or its last editor (a
-/// save of VSDX writes those itself), not its font table or its unknown elements (a drawing that was never saved is given the faces its cells name and a `DocumentSettings` by
-/// the writer, which its model does not hold), and not its pages, masters and styles, each of which has its own item.
-/// The stamp of the comments as a VSDX file says them: each comment's number, page, shape, author, dates, Done mark and text, in order. **The thread is no part of it**, since the
-/// file has none: the writer stamps the model it writes, whose replies have parents, and the reader the model it read from the file, whose have not.
-pub(crate) fn comments_stamp(comments: &diacraft_doc::Comments) -> Stamp {
+/// The stamp of the comments as a VSDX file says them: each comment's number, page, shape, author, dates, Done mark and text, in `CommentID` order and with a reply on its thread's
+/// anchor, as the part is written (`comments::written`), whatever the order of the list. **The thread is no part of it**, since the file has none: the writer stamps the model it
+/// writes, whose replies have parents, and the reader the model it read from the file, whose have not.
+pub(crate) fn comments_stamp(comments: &Comments) -> Stamp {
+    stamp_comment_entries(comments, crate::comments::written(comments))
+}
+
+/// The 0.2.4 stamp, checked while the classic entries still have the anchors and order read from the part.
+pub(super) fn comments_stamp_in_file_order(comments: &Comments) -> Stamp {
+    stamp_comment_entries(comments, comments.iter().map(|c| (c.as_ref(), c.page, c.shape)))
+}
+
+fn stamp_comment_entries<'a>(comments: &Comments, entries: impl IntoIterator<Item = (&'a Comment, u32, Option<u32>)>) -> Stamp {
     let mut d = Digest::new("carry/comments");
     let names: HashMap<u32, (&str, &str)> = comments.authors().map(|a| (a.id, (&*a.name, &*a.initials))).collect();
     bump(comments.len().saturating_add(1));
     count(&mut d, comments.len());
-    for c in comments.iter() {
+    for (c, page, shape) in entries {
         d.bytes(&c.id.to_le_bytes());
-        d.bytes(&c.page.to_le_bytes());
-        number(&mut d, c.shape);
+        d.bytes(&page.to_le_bytes());
+        number(&mut d, shape);
         let (name, initials) = names.get(&c.author).copied().unwrap_or_default();
         d.text(name);
         d.text(initials);
@@ -453,6 +460,9 @@ pub(crate) fn comments_stamp(comments: &diacraft_doc::Comments) -> Stamp {
     d.finish()
 }
 
+/// The stamp of the document: what the file says **about** the drawing: its title and the descriptive fields of its properties. Not its dates, its application or its last editor (a
+/// save of VSDX writes those itself), not its font table or its unknown elements (a drawing that was never saved is given the faces its cells name and a `DocumentSettings` by
+/// the writer, which its model does not hold), and not its pages, masters and styles, each of which has its own item.
 pub(crate) fn document_stamp(doc: &Document) -> Stamp {
     let mut d = Digest::new("carry/document");
     d.text(&doc.title);

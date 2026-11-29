@@ -345,10 +345,10 @@ pub(crate) fn build(doc: &Document, macros: bool, drop_macros: bool, natively: &
         let item = wrap(Kind::Parts, &[], None, encoded.document, &[]);
         b.add(item)?;
     }
-    // The threads of the comments: the replies, which VSDX's comments part has no place for.
-    if doc.comments.iter().any(|c| c.parent.is_some()) {
+    // The threads of the comments: the replies, which VSDX's comments part has no place for. An item with no link says that the drawing's threads are its comments alone.
+    if crate::comments::needs_record(&doc.comments) {
         let mut fragment = El { name: Kind::Comments.fragment().to_owned(), attrs: Vec::new(), children: Vec::new() };
-        for c in doc.comments.iter() {
+        for (c, _, _) in crate::comments::written(&doc.comments) {
             crate::work::carry_walked(1);
             if let Some(parent) = c.parent {
                 fragment.children.push(Node::El(El {

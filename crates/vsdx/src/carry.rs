@@ -122,8 +122,9 @@ pub(crate) enum Kind {
     Style,
     Shape,
     MasterShape,
-    /// Which comments answer which: a VSDX file's comments part holds no thread, so a reply is written as a comment of its own and this item names the links. Its stamp is
-    /// what the comments part says, so a file whose comments another program changed has the links left out.
+    /// Which comments answer which: a VSDX file's comments part holds no thread, so a reply is written as a comment of its own and this item names the links (none, where
+    /// the drawing's comments are each a thread of their own). Its stamp is what the comments part says, so a file whose comments another program changed has the item left out, and is
+    /// read by its anchors (`comments.rs`).
     Comments,
 }
 

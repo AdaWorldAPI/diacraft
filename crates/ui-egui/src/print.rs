@@ -611,7 +611,7 @@ impl DiacraftApp {
             format!("{}.pdf", Path::new(&self.display_name()).file_stem().map_or_else(|| "Drawing".into(), |s| s.to_string_lossy().into_owned()));
         // With a host (the browser) the page names the file, or the window's own card does (`file_host.rs`).
         if self.has_file_host() {
-            let request = crate::save_kinds::SaveRequest { name: suggestion, kinds: DiacraftApp::pdf_kinds() };
+            let request = crate::save_kinds::SaveRequest { name: suggestion, kinds: DiacraftApp::pdf_kinds(), directory: None };
             self.ui.print.pdf_pick = self.ask_for_name(ctx, crate::file_host::Purpose::PrintPdf, request);
             return;
         }

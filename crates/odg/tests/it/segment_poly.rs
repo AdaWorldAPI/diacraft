@@ -339,10 +339,72 @@ fn count(text: &str, needle: &str) -> usize {
     text.matches(needle).count()
 }
 
-/// How many `svg:d` attributes the `draw:connector` start tags of `content` hold (the class F1 of the fuzz target: the schemas of ODF 1.0 and 1.1 have none on that element, while a
-/// `draw:path`'s is ODF 1.0's own markup).
-fn connector_routes(content: &str) -> usize {
-    content.split("<draw:connector ").skip(1).map(|rest| count(rest.split('>').next().unwrap_or_default(), " svg:d=\"")).sum()
+/// How many `svg:d` and `svg:viewBox` attributes the `draw:connector` start tags of `content` hold, outside the attribute values, the two counted apart, exactly as the class F1 of the
+/// fuzz target counts them (`fuzz_targets/odg_write.rs`: the schemas of ODF 1.0 and 1.1 have neither on that element, while a `draw:path` has both). A start tag ends at the first `>`
+/// outside a quoted value; `draw:connector-` and the like are no connector.
+fn connector_routes(content: &str) -> (usize, usize) {
+    const OPEN: &[u8] = b"<draw:connector";
+    let content = content.as_bytes();
+    let (mut paths, mut boxes) = (0, 0);
+    let mut at = 0;
+    while let Some(found) = content.get(at..).and_then(|rest| rest.windows(OPEN.len()).position(|w| w == OPEN)) {
+        let start = at + found + OPEN.len();
+        at = start;
+        let rest = content.get(start..).unwrap_or_default();
+        if !rest.first().is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>')) {
+            continue;
+        }
+        let (mut outside, mut quote) = (Vec::new(), None);
+        for (i, &b) in rest.iter().enumerate() {
+            at = start + i + 1;
+            match (quote, b) {
+                (Some(q), b) if b == q => quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => quote = Some(b),
+                (None, b'>') => break,
+                (None, b) => outside.push(b),
+            }
+        }
+        paths += outside.windows(7).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"svg:d=").count();
+        boxes += outside.windows(13).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"svg:viewBox=").count();
+    }
+    (paths, boxes)
+}
+
+/// The two counts the class F1 oracle keeps are each their own. A save that put only a `svg:viewBox` on a connector is a gain even when no `svg:d` came with it; and a
+/// save that took a `svg:d` out and wrote a `svg:viewBox` in its place is a gain too, though the path's count fell, so an oracle that compared the path alone passed the swap. A marker's,
+/// a path's or a connector's own attribute value's occurrence is no connector's.
+#[test]
+fn the_legacy_connector_collector_counts_svg_d_and_svg_view_box_apart() {
+    let was = concat!(
+        r#"<draw:connector svg:d="M 4000 10000 v 2000"/>"#,
+        r#"<draw:marker svg:viewBox="0 0 20 30" svg:d="M10 0l-10 30h20z"/>"#,
+        r#"<draw:path svg:d="M 0 0 L 10 10" svg:viewBox="0 0 4001 3001"/>"#,
+        r#"<draw:connector-extra svg:d="M 0 0" svg:viewBox="0 0 1 1"/>"#,
+    );
+    assert_eq!(connector_routes(was), (1, 0), "the connector's path, and no marker's, path's or longer name's: {was}");
+    // The values of a connector's own attributes are no attributes of the tag.
+    let values = r#"<draw:connector draw:name=" svg:d= svg:viewBox= " svg:d="M 0 0"/>"#;
+    assert_eq!(connector_routes(values), (1, 0), "an attribute value names neither attribute: {values}");
+    // A connector written with single quotes says the same.
+    let single = r#"<draw:connector svg:viewBox='0 0 1 1'/>"#;
+    assert_eq!(connector_routes(single), (0, 1), "a single-quoted value is the same attribute: {single}");
+    // The negative control: a save that introduced only a `svg:viewBox` on a connector.
+    let just_box = format!("{was}<draw:connector svg:x1=\"1cm\" svg:viewBox=\"0 0 1 1\"/>");
+    let (was_paths, was_boxes) = connector_routes(was);
+    let (now_paths, now_boxes) = connector_routes(&just_box);
+    assert_eq!((now_paths, now_boxes), (was_paths, was_boxes + 1), "only the view box came on: {just_box}");
+    assert!(now_boxes > was_boxes, "an oracle of the path alone would not see the view box the save gained");
+    // The swap: the connector's `svg:d` came off and a `svg:viewBox` went on in its place.
+    let swapped = concat!(
+        r#"<draw:connector svg:viewBox="0 0 7001 6001"/>"#,
+        r#"<draw:marker svg:viewBox="0 0 20 30" svg:d="M10 0l-10 30h20z"/>"#,
+        r#"<draw:path svg:d="M 0 0 L 10 10" svg:viewBox="0 0 4001 3001"/>"#,
+        r#"<draw:connector-extra svg:d="M 0 0" svg:viewBox="0 0 1 1"/>"#,
+    );
+    let (swap_paths, swap_boxes) = connector_routes(swapped);
+    assert!(swap_paths <= was_paths, "the path came off, so an oracle of the path alone passes it: {swapped}");
+    assert!(swap_boxes > was_boxes, "yet a view box went on, which the oracle must catch: {swapped}");
 }
 
 /// **A curved new segment is a `draw:path` with its `svg:d` in every version of ODF**: the schemas of 1.0 and 1.1 give `draw:path` the one attribute `svg:d` (required) and give
@@ -373,7 +435,7 @@ fn a_curved_segment_added_to_a_part_of_any_version_is_a_path_with_one_svg_d_and_
                 "{what}: {content}"
             );
             assert_eq!(count(&content, " svg:d=\""), 1, "{what}: the path's one svg:d: {content}");
-            assert_eq!(connector_routes(&content), 0, "{what}: no svg:d on a connector: {content}");
+            assert_eq!(connector_routes(&content), (0, 0), "{what}: no svg:d and no svg:viewBox on a connector: {content}");
             if legacy {
                 assert_eq!(count(&content, " xml:id=\""), 0, "{what}: no xml:id in a part of ODF 1.0 or 1.1: {content}");
             }
@@ -412,7 +474,8 @@ fn the_fuzz_targets_crash_vector_is_a_path_in_a_part_of_odf_1_1_with_no_svg_d_on
     let saved = real(&open.doc, &open.bytes, &open.index).expect("the save");
     let content = part(&saved.bytes, "content.xml");
     assert!(content.contains("<draw:path ") && !content.contains("<draw:connector "), "{content}");
-    assert_eq!((count(&content, " svg:d=\""), connector_routes(&content), count(&content, " xml:id=\"")), (1, 0, 0), "{content}");
+    assert_eq!((count(&content, " svg:d=\""), connector_routes(&content), count(&content, " xml:id=\"")), (1, (0, 0), 0), "{content}");
+    assert!(attr(&content, "<draw:path ", "svg:viewBox").is_some(), "the path has its view box: {content}");
     let (back, report) = read(&saved.bytes, &Limits::default()).expect("the file reads");
     assert_eq!(report.office_version.as_deref(), Some("1.1"), "the version is the file's");
     let made = open.doc.pages.get(0).unwrap().shapes.iter().find(|s| s.id == 2).expect("the segment of the vector");
@@ -439,7 +502,7 @@ fn a_glued_segment_in_a_part_of_odf_1_1_is_a_connector_with_no_route_and_reads_b
             "curved {curved}: {content}"
         );
         assert_eq!(count(&content, " svg:d=\""), 0, "curved {curved}: no route as a path: {content}");
-        assert_eq!(connector_routes(&content), 0, "curved {curved}: and none on the connector: {content}");
+        assert_eq!(connector_routes(&content), (0, 0), "curved {curved}: and neither on the connector: {content}");
         assert_eq!(count(&content, " xml:id=\""), 0, "curved {curved}: and no xml:id: {content}");
         assert!(attr(&content, "<draw:connector ", "svg:viewBox").is_none(), "curved {curved}: nor a view box on the connector: {content}");
         assert_eq!(attr(&content, "<draw:connector ", "draw:type").as_deref(), Some("line"), "curved {curved}");
@@ -452,10 +515,11 @@ fn a_glued_segment_in_a_part_of_odf_1_1_is_a_connector_with_no_route_and_reads_b
     }
 }
 
-/// The sweep of the fuzz target's segments again, in a part of ODF 1.0 and in one of 1.1: no save gains an `xml:id` or an `svg:d` on a connector (the target's class F1: the schemas of those
-/// versions have no `svg:d` on `draw:connector`, and a `draw:path` has one), reads back, and saved again through the index of the save is no edit.
+/// The sweep of the fuzz target's segments again, in a part of ODF 1.0 and in one of 1.1: no save gains an `xml:id`, an `svg:d` or an `svg:viewBox` on a connector (the target's class F1:
+/// the schemas of those versions have neither attribute on `draw:connector`, and a `draw:path` has both), each of the last two counted apart, reads back, and saved again through the index
+/// of the save is no edit.
 #[test]
-fn a_sweep_of_the_fuzz_targets_segments_in_a_part_of_odf_1_0_or_1_1_gains_no_xml_id_and_no_svg_d_on_a_connector() {
+fn a_sweep_of_the_fuzz_targets_segments_in_a_part_of_odf_1_0_or_1_1_gains_no_xml_id_and_no_svg_d_or_svg_view_box_on_a_connector() {
     let (mut written, mut paths, mut connectors) = (0usize, 0usize, 0usize);
     for version in ["1.0", "1.1"] {
         for which in (0..=255u8).step_by(9) {
@@ -473,9 +537,15 @@ fn a_sweep_of_the_fuzz_targets_segments_in_a_part_of_odf_1_0_or_1_1_gains_no_xml
                             count(&content, " xml:id=\"") <= count(&was, " xml:id=\""),
                             "{version} {which} {amount}: a part of ODF 1.0 or 1.1 gained xml:id: {content}"
                         );
+                        let (was_paths, was_boxes) = connector_routes(&was);
+                        let (now_paths, now_boxes) = connector_routes(&content);
                         assert!(
-                            connector_routes(&content) <= connector_routes(&was),
+                            now_paths <= was_paths,
                             "{version} {which} {amount}: a part of ODF 1.0 or 1.1 gained an svg:d on a connector: {content}"
+                        );
+                        assert!(
+                            now_boxes <= was_boxes,
+                            "{version} {which} {amount}: a part of ODF 1.0 or 1.1 gained an svg:viewBox on a connector: {content}"
                         );
                         let (back, _report) = read(&saved.bytes, &Limits::default())
                             .unwrap_or_else(|e| panic!("{version} {which} {amount}: the file did not read: {e}"));

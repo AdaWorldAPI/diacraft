@@ -176,6 +176,41 @@ mod each_salted_edit_differs_only_at_its_shape_and_the_bookkeeping {
     }
 }
 
+#[test]
+fn stencil_add_and_delete_report_the_edited_model_with_its_required_prompts() {
+    let dir = TempDir::new("via-stencil");
+    for ext in ["vssx", "vssm"] {
+        let variant = diacraft_vsdx::Variant::from_extension(ext).unwrap();
+        let input = dir.write(
+            &format!("in.{ext}"),
+            &VsdxBuilder::new()
+                .document_type(variant.content_type())
+                .core(r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Harbor Set</dc:title></cp:coreProperties>"#)
+                .page(PageSpec::new(1, "Page").sheet(r#"<Cell N="PageWidth" V="4"/><Cell N="PageHeight" V="3"/>"#).shapes(&shape(1, &cell("Width", "1"))))
+                .master(MasterSpec::new(1, "Process").shapes(&shape(1, &cell("Width", "1"))))
+                .build(),
+        );
+        for edit in ["add", "delete"] {
+            let output = dir.path(&format!("{edit}.{ext}"));
+            let (report, out) = visit(&input, &output, &["--edit", edit]);
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            assert_eq!(report["refusal"], Value::Null, "{}", shown(&report));
+            assert_eq!(report["edit"]["kind"], edit);
+            assert_eq!(report["content"]["same"], false, "the package comparison sees the edit");
+            let (read, _) = diacraft_vsdx::read(&std::fs::read(output).unwrap(), &Default::default()).unwrap();
+            let prompts: Vec<_> = read.masters.iter().map(|m| m.raw.get("Prompt")).collect();
+            if edit == "add" {
+                assert_eq!(prompts, [Some("Process"), Some("Rectangle")]);
+                assert_eq!(read.page(1).unwrap().shapes.len(), 2);
+            } else {
+                assert_eq!(prompts, [Some("Process")]);
+                assert!(read.page(1).unwrap().shapes.is_empty());
+            }
+            assert_eq!(report["model"]["same"], true, "{edit}.{ext}: {}", shown(&report));
+        }
+    }
+}
+
 /// **A check of the check above, green today**: what a salted edit changes in a VSDX package is told by the helper as it should be, on a file the engine writes now (a VSDX file saved over
 /// itself splices into the bytes it was read from, and changes what the edit changed): each kind of edit, made by its own command, then the content check of the input and the file written.
 /// The assertions the red tests make are shown to hold for an output that exists, and to fail for one that was not edited.

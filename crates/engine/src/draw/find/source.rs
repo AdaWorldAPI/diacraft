@@ -3,22 +3,27 @@
 //! **A shape has up to four kinds of place** (Shape text, Shape data, Shape name and User-defined cell), in this order:
 //!
 //! * **name**: the shape's `Name`, or its `NameU` when it has no `Name`;
-//! * **text**: what the shape's text block shows: its characters, and the results of its fields in place (a date field shows its date, and a search finds it);
+//! * **text**: what the shape's text block shows: its characters, and the results of its fields in place (a date field shows its date, and a search finds it). A shape with no `Text` of its
+//!   own shows its master shape's, and an empty one of its own shows none. A master itself is not walked: what is found is what
+//!   a shape of a page shows;
 //! * **data**: the `Value` cell of each row of the shape's Shape Data section (`Property`), as the shape and its master together have it;
 //! * **user**: the `Value` cell of each row of its User section, the same way.
 //!
 //! A data or user cell is searched when it holds text: a cell whose formula is one quoted string, a cell that is a constant, and a cell that a formula works out
-//! (found, never replaced). A cell with nothing in it is not a place.
+//! (found, never replaced). A cell a formula works out that has **no saved value** is searched by what the formula works out to ([`Worked`]), and the
+//! formula's own words are not searched; one whose formula gives nothing is not a place. A cell with nothing in it is not a place.
 //!
 //! **What a replacement may do** is held with the place ([`How`]): a text's matches that touch the result of a field are left (a field is worked out, not typed over),
 //! a cell that a formula works out is left, and the others are written. The reasons are words, [`Why`].
 
 use std::borrow::Cow;
 
-use diacraft_doc::{FormulaSlot, Owner, Reading, Resolver, RowKey, SectionKey, ShapeRef, SheetRef, TextPart};
+use diacraft_doc::{CellAddr, CellName, FormulaSlot, Owner, Reading, RowKey, SectionKey, ShapeRef, SheetRef, Text, TextPart};
 
 use super::pattern::{Refused, Work};
 use super::walk::Visit;
+use crate::draw::text_edit::master_text;
+use crate::draw::worked::Worked;
 
 /// The steps a row of shape data costs to read: it is merged from the shape, its master and the styles, and its cells are resolved. **Measured** (`find_cost_timed_against_a_yardstick`): a row is
 /// about 2.5 microseconds, and a step of the character loop about 5 nanoseconds, so a row is charged 400.
@@ -150,6 +155,10 @@ pub struct Source<'a> {
     pub row: Option<String>,
     pub text: Cow<'a, str>,
     pub how: How,
+    /// The parts of a text, which a replacement rewrites: the shape's own, or its master shape's when it is [`Source::inherited`]. Empty for the other places.
+    pub parts: &'a [TextPart],
+    /// The shape holds no `Text` of its own and shows its master shape's: a replacement gives the shape a text of its own, made of these parts with the change in them.
+    pub inherited: bool,
 }
 
 /// The text a formula that is one quoted string stands for: `"a ""b"""` is `a "b"`.
@@ -183,13 +192,26 @@ pub fn quoted(text: &str) -> String {
 /// What a text shows, and where its fields' results are in it, as `(start, end)` in characters.
 type Shown<'a> = (Cow<'a, str>, Vec<(usize, usize)>);
 
-/// What a shape's text block shows, and where the fields' results are in it. A text with one run of characters and no field is borrowed.
-fn shown_text(shape: &diacraft_doc::Shape) -> Option<Shown<'_>> {
-    let text = shape.text.as_ref()?;
+/// The `Text` of the master shape of the shape in `visit`, which it shows when it holds none of its own, found by the search's one reader. **A master's text is read again for each
+/// shape that asks for it**, markers included, so each is charged a step for each part before the parts are read: a master of a great many parts and a great many instances is a long
+/// search, which the budget must see.
+pub(super) fn master_text_of<'a>(worked: &Worked<'a>, visit: &Visit<'a, '_>, work: &mut Work) -> Result<Option<&'a Text>, Refused> {
+    // Only a shape linked to a master, or to a shape of one, has a master shape.
+    if visit.shape.master.is_none() && visit.shape.master_shape.is_none() {
+        return Ok(None);
+    }
+    let at = ShapeRef { owner: Owner::Page(visit.page), path: visit.path.to_vec() };
+    let Some(master) = master_text(worked.resolver(), &at) else { return Ok(None) };
+    work.charge(u64::try_from(master.parts.len()).unwrap_or(u64::MAX))?;
+    Ok(Some(master))
+}
+
+/// What the parts of a text show, and where the fields' results are in it. A text with one run of characters and no field is borrowed.
+fn shown_text(parts: &[TextPart]) -> Option<Shown<'_>> {
     let mut only: Option<&str> = None;
     let mut pieces = 0_usize;
     let mut has_field = false;
-    for part in &text.parts {
+    for part in parts {
         match part {
             TextPart::Chars(s) => {
                 pieces += 1;
@@ -208,7 +230,7 @@ fn shown_text(shape: &diacraft_doc::Shape) -> Option<Shown<'_>> {
     let mut out = String::new();
     let mut fields = Vec::new();
     let mut at = 0_usize;
-    for part in &text.parts {
+    for part in parts {
         match part {
             TextPart::Chars(s) => {
                 out.push_str(s);
@@ -228,35 +250,39 @@ fn shown_text(shape: &diacraft_doc::Shape) -> Option<Shown<'_>> {
     Some((Cow::Owned(out), fields))
 }
 
-/// The bytes the text of a shape holds, for the charge before it is read.
-fn text_bytes(shape: &diacraft_doc::Shape) -> usize {
-    shape.text.as_ref().map_or(0, |t| {
-        t.parts
-            .iter()
-            .map(|p| match p {
-                TextPart::Chars(s) => s.len(),
-                TextPart::Fld { text, .. } => text.len(),
-                _ => 0,
-            })
-            .fold(0, usize::saturating_add)
-    })
+/// The bytes the parts of a text hold, for the charge before it is read.
+fn text_bytes(parts: &[TextPart]) -> usize {
+    parts
+        .iter()
+        .map(|p| match p {
+            TextPart::Chars(s) => s.len(),
+            TextPart::Fld { text, .. } => text.len(),
+            _ => 0,
+        })
+        .fold(0, usize::saturating_add)
 }
 
-/// The places of the shape in `visit` that `within` asks for, in order, each with its text. Charged to `work` before they are read.
-pub fn sources<'a>(resolver: &Resolver<'a>, visit: &Visit<'a, '_>, within: Within, work: &mut Work) -> Result<Vec<Source<'a>>, Refused> {
+/// The places of the shape in `visit` that `within` asks for, in order, each with its text. Charged to `work` before they are read. `worked` is the search's one reader of the
+/// document, so that an evaluator is made once for a search however many cells it works out, and a master is mapped once however many shapes show its text.
+pub fn sources<'a>(worked: &Worked<'a>, visit: &Visit<'a, '_>, within: Within, work: &mut Work) -> Result<Vec<Source<'a>>, Refused> {
     let mut out: Vec<Source<'a>> = Vec::new();
     let shape = visit.shape;
     if within.name
         && let Some(name) = shape.name.as_deref().filter(|n| !n.is_empty()).or_else(|| shape.name_u.as_deref().filter(|n| !n.is_empty()))
     {
-        out.push(Source { kind: Kind::Name, row: None, text: Cow::Borrowed(name), how: How::Name });
+        out.push(Source { kind: Kind::Name, row: None, text: Cow::Borrowed(name), how: How::Name, parts: &[], inherited: false });
     }
     if within.text {
-        work.charge(u64::try_from(text_bytes(shape) / 8).unwrap_or(u64::MAX))?;
-        if let Some((text, fields)) = shown_text(shape)
+        // The text the shape shows: its own `Text`, even an empty one, and with none its master shape's.
+        let (parts, inherited): (&'a [TextPart], bool) = match &shape.text {
+            Some(own) => (own.parts.as_slice(), false),
+            None => (master_text_of(worked, visit, work)?.map_or(&[][..], |master| master.parts.as_slice()), true),
+        };
+        work.charge(u64::try_from(text_bytes(parts) / 8).unwrap_or(u64::MAX))?;
+        if let Some((text, fields)) = shown_text(parts)
             && !text.is_empty()
         {
-            out.push(Source { kind: Kind::Text, row: None, text, how: How::Text { fields } });
+            out.push(Source { kind: Kind::Text, row: None, text, how: How::Text { fields }, parts, inherited });
         }
     }
     if within.rows() {
@@ -265,7 +291,7 @@ pub fn sources<'a>(resolver: &Resolver<'a>, visit: &Visit<'a, '_>, within: Withi
             if within.has(kind)
                 && let Some(section) = kind.section()
             {
-                rows_of(resolver, &at, kind, section, &mut out, work)?;
+                rows_of(worked, &at, kind, section, &mut out, work)?;
             }
         }
     }
@@ -273,7 +299,8 @@ pub fn sources<'a>(resolver: &Resolver<'a>, visit: &Visit<'a, '_>, within: Withi
 }
 
 /// The `Value` cells of the rows of one section of the shape at `at`, as places.
-fn rows_of<'a>(resolver: &Resolver<'a>, at: &SheetRef, kind: Kind, section: &str, out: &mut Vec<Source<'a>>, work: &mut Work) -> Result<(), Refused> {
+fn rows_of<'a>(worked: &Worked<'a>, at: &SheetRef, kind: Kind, section: &str, out: &mut Vec<Source<'a>>, work: &mut Work) -> Result<(), Refused> {
+    let resolver = worked.resolver();
     let key = SectionKey::new(section, None);
     let held = resolver.rows_held(at, &key).unwrap_or(0);
     if held == 0 {
@@ -295,7 +322,14 @@ fn rows_of<'a>(resolver: &Resolver<'a>, at: &SheetRef, kind: Kind, section: &str
         let (text, how): (Cow<'a, str>, CellHow) = match (literal, held_text) {
             (Some(Ok(text)), _) => (Cow::Owned(text), CellHow::Literal),
             (Some(Err(())), Some(text)) => (Cow::Borrowed(text), CellHow::Computed),
-            (Some(Err(())), None) => continue,
+            // No value saved beside the formula: what it works out to, or no place.
+            (Some(Err(())), None) => {
+                let addr = CellAddr { section: Some(key.clone()), row: Some(row.key.clone()), cell: CellName::new("Value") };
+                match worked.text_of(at, &addr, value) {
+                    Some(text) => (Cow::Owned(text), CellHow::Computed),
+                    None => continue,
+                }
+            }
             (None, Some(text)) => (Cow::Borrowed(text), CellHow::Constant),
             (None, None) => continue,
         };
@@ -306,7 +340,7 @@ fn rows_of<'a>(resolver: &Resolver<'a>, at: &SheetRef, kind: Kind, section: &str
             RowKey::Name(n) => n.to_string(),
             RowKey::Ix(ix) => ix.to_string(),
         };
-        out.push(Source { kind, row: Some(name), text, how: How::Cell { key: row.key.clone(), how } });
+        out.push(Source { kind, row: Some(name), text, how: How::Cell { key: row.key.clone(), how }, parts: &[], inherited: false });
     }
     Ok(())
 }

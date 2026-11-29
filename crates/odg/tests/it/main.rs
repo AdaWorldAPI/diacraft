@@ -155,6 +155,7 @@ mod visit_styles;
 mod visit_styles_cost;
 mod visit_text;
 mod visit_text_cost;
+mod visit_underline;
 mod write_arrow_size;
 mod write_carried;
 mod write_core;

@@ -436,7 +436,7 @@ const RELATIONSHIP_LOOK: ConnectorLook = ConnectorLook { pattern: 2, ..Connector
 pub(super) static MASTERS: [MasterSpec; 12] = [
     MasterSpec {
         id: "c4.person",
-        name: "Person",
+        name: super::names::master("c4.person"),
         width: 1.4,
         height: 1.5,
         identity: (SERIES, 1),
@@ -446,7 +446,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.software-system",
-        name: "Software System",
+        name: super::names::master("c4.software-system"),
         width: 2.0,
         height: 1.3,
         identity: (SERIES, 2),
@@ -456,7 +456,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.container",
-        name: "Container",
+        name: super::names::master("c4.container"),
         width: 2.0,
         height: 1.3,
         identity: (SERIES, 3),
@@ -466,7 +466,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.component",
-        name: "Component",
+        name: super::names::master("c4.component"),
         width: 2.0,
         height: 1.2,
         identity: (SERIES, 4),
@@ -476,7 +476,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.database-container",
-        name: "Database Container",
+        name: super::names::master("c4.database-container"),
         width: 1.8,
         height: 1.4,
         identity: (SERIES, 5),
@@ -486,7 +486,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.queue-container",
-        name: "Queue Container",
+        name: super::names::master("c4.queue-container"),
         width: 2.2,
         height: 0.9,
         identity: (SERIES, 6),
@@ -496,7 +496,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.boundary",
-        name: "Boundary",
+        name: super::names::master("c4.boundary"),
         width: 4.0,
         height: 3.0,
         identity: (SERIES, 7),
@@ -506,7 +506,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.deployment-node",
-        name: "Deployment Node",
+        name: super::names::master("c4.deployment-node"),
         width: 4.0,
         height: 3.0,
         identity: (SERIES, 8),
@@ -516,7 +516,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.infrastructure-node",
-        name: "Infrastructure Node",
+        name: super::names::master("c4.infrastructure-node"),
         width: 1.8,
         height: 1.0,
         identity: (SERIES, 9),
@@ -526,7 +526,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.title",
-        name: "Diagram Title",
+        name: super::names::master("c4.title"),
         width: 4.0,
         height: 0.6,
         identity: (SERIES, 10),
@@ -536,7 +536,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.key",
-        name: "Key",
+        name: super::names::master("c4.key"),
         width: 2.2,
         height: 2.4,
         identity: (SERIES, 11),
@@ -546,7 +546,7 @@ pub(super) static MASTERS: [MasterSpec; 12] = [
     },
     MasterSpec {
         id: "c4.relationship",
-        name: "Relationship",
+        name: super::names::master("c4.relationship"),
         width: 1.5,
         height: 0.0,
         identity: (SERIES, 12),

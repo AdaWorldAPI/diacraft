@@ -427,6 +427,17 @@ fn tied(log: &[Offer], eps: Eps) -> Vec<&Offer> {
     log.iter().filter(|o| o.0 == best.0 && o.1 <= best.1 + eps.limit(best.1, 0.0)).collect()
 }
 
+/// Whether the oracle offered this hit and delta among the best on the axis.
+fn tied_axis_hit(axis: Axis, hit: &Hit, delta: f64, eps: Eps) -> bool {
+    TRACE.with(|trace| {
+        let trace = trace.borrow();
+        tied(&trace.axes[usize::from(axis == Axis::Y)], eps).iter().any(|offer| {
+            let offered_delta = if axis == Axis::X { offer.2.0 } else { offer.2.1 };
+            same_hit(&offer.3, hit, eps) && close(offered_delta, delta, eps)
+        })
+    })
+}
+
 fn judge(old: &Snapped, new: &Snapped, eps: Eps, exact_rows: bool) -> Result<Class, String> {
     if !exact_rows && (has_spacing(old) || has_spacing(new)) {
         return Ok(Class::RowMode);
@@ -465,7 +476,7 @@ fn compare(old: &Snapped, new: &Snapped, eps: Eps) -> Result<Class, String> {
             return Ok(if was_tie { Class::Tie } else { Class::Equal });
         }
     }
-    for (i, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
+    for axis in [Axis::X, Axis::Y] {
         let (o, n) = (old.hits.iter().find(|h| h.axis == Some(axis)), new.hits.iter().find(|h| h.axis == Some(axis)));
         let (od, nd) = if axis == Axis::X { (old.dx, new.dx) } else { (old.dy, new.dy) };
         match (o, n) {
@@ -478,12 +489,7 @@ fn compare(old: &Snapped, new: &Snapped, eps: Eps) -> Result<Class, String> {
                 if same_hit(o, n, eps) && close(od, nd, eps) {
                     continue;
                 }
-                let ok = TRACE.with(|t| {
-                    tied(&t.borrow().axes[i], eps)
-                        .iter()
-                        .any(|m| same_hit(&m.3, n, eps) && close(if axis == Axis::X { m.2.0 } else { m.2.1 }, nd, eps))
-                });
-                if !ok {
+                if !tied_axis_hit(axis, n, nd, eps) {
                     return Err(format!("{axis:?}: old {o:?} d {od}; new {n:?} d {nd}"));
                 }
                 was_tie = true;
@@ -597,7 +603,7 @@ fn flip_class(case: &Case, old: &Snapped, new: &Snapped, eps: Eps) -> Option<Res
         let (od, nd) = if axis == Axis::X { (old.dx, new.dx) } else { (old.dy, new.dy) };
         let same = match (o, n) {
             (None, None) => true,
-            (Some(o), Some(n)) => same_hit(o, n, eps) && close(od, nd, eps),
+            (Some(o), Some(n)) => close(od, nd, eps) && (same_hit(o, n, eps) || tied_axis_hit(axis, n, nd, eps)),
             _ => false,
         };
         if !same {
@@ -1481,6 +1487,59 @@ fn result(dx: f64, dy: f64, hits: Vec<Hit>) -> Snapped {
 
 fn case_of_subject(doc: Document, subject: Subject, own: Vec<P>, zoom: f64) -> Case {
     Case { doc, subject, using: Use::Place, moving: Vec::new(), own, settings: SnapSettings { strength: calibrated(), ..SnapSettings::none() }, zoom }
+}
+
+#[test]
+fn a_resize_flip_accepts_a_tied_grid_edge_but_rejects_grid_over_a_guide() {
+    // Pull the bottom edge up to the top. Both horizontal anchors already lie on grid lines.
+    let rect = Rect { x0: 1.0, y0: 0.96875, x1: 2.0, y1: 1.0 };
+    let subject = Subject::Edges(rect, Edges { left: true, right: true, bottom: true, top: false });
+    for guide_on_left in [false, true] {
+        let mut doc = page_of_nothing();
+        add_guide(&mut doc, 1, Axis::Y, rect.y1, 0).unwrap();
+        if guide_on_left {
+            add_guide(&mut doc, 1, Axis::X, rect.x0, 0).unwrap();
+        }
+        let page = SnapPage::read(&doc, 1).unwrap();
+        let mut case = case_of_subject(doc, subject, Vec::new(), 96.0);
+        case.settings.snap = true;
+        case.settings.grid = true;
+        case.settings.guides = true;
+        let query = Query { subject, using: Use::Place, moving: &[], zoom: case.zoom, own_points: &[] };
+        let old = oracle::snap(&case.doc, &page, &case.settings, &query);
+        let x = old.hits.iter().find(|h| h.axis == Some(Axis::X)).unwrap();
+        assert_eq!((x.target, x.anchor), (if guide_on_left { Target::Guide } else { Target::Grid }, Anchor::Low));
+        assert_eq!(applied(&rect, &old).y0, rect.y1);
+
+        // A candidate that drops the collapsing pull and names the right grid line.
+        let new = result(0.0, 0.0, vec![hit(Target::Grid, Some(Axis::X), rect.x1, Anchor::High, None)]);
+        let eps = Eps::NEAR;
+        let why = judge(&old, &new, eps, exact()).unwrap_err();
+        let verdict = classify_failure(&page, &case, &old, &new, eps, why);
+        if guide_on_left {
+            assert!(verdict.is_err(), "grid lost to the guide on x: {verdict:?}");
+        } else {
+            assert!(matches!(verdict, Ok(Class::Flip)), "either grid edge on x is tied: {verdict:?}");
+        }
+    }
+}
+
+#[test]
+fn a_resize_flip_accepts_a_margin_tied_with_a_shape_alignment() {
+    // The left edge is on the page margin, the right edge on shape 1. Both lines rank as alignment.
+    let mut doc = boxes_page(&[(1, 2.0, 1.5, 3.0, 2.5)]);
+    add_guide(&mut doc, 1, Axis::Y, 1.0, 0).unwrap();
+    let page = SnapPage::read(&doc, 1).unwrap();
+    let rect = Rect { x0: page.margins.left, y0: 0.96875, x1: 2.0, y1: 1.0 };
+    let subject = Subject::Edges(rect, Edges { left: true, right: true, bottom: true, top: false });
+    let mut case = case_of_subject(doc, subject, Vec::new(), 96.0);
+    case.settings = SnapSettings { guides: true, ..dynamic_grid_only() };
+    let query = Query { subject, using: Use::Place, moving: &[], zoom: case.zoom, own_points: &[] };
+    let old = oracle::snap(&case.doc, &page, &case.settings, &query);
+    let x = old.hits.iter().find(|h| h.axis == Some(Axis::X)).unwrap();
+    assert_eq!((x.target, x.anchor), (Target::Alignment, Anchor::High));
+    let new = result(0.0, 0.0, vec![hit(Target::PageMargin, Some(Axis::X), rect.x0, Anchor::Low, None)]);
+    assert!(matches!(flip_class(&case, &old, &new, Eps::NEAR), Some(Ok(Class::Flip))));
 }
 
 #[test]

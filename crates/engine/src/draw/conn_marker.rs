@@ -191,6 +191,39 @@ pub fn term_generation(written: u32) -> Option<u8> {
     u8::try_from(written).ok().filter(|g| *g >= 1)
 }
 
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{Num, canonical_number};
+
+    /// The shared numeric token of a marker's row and generation, at the u32 boundary.
+    /// The last ASCII byte can be any digit or any other ASCII character.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn connection_point_marker_number_separates_overflow_from_bad_syntax() {
+        let mut digits = *b"4294967290";
+        let last: u8 = kani::any();
+        kani::assume(last.is_ascii());
+        digits[9] = last;
+        let text = std::str::from_utf8(&digits).unwrap();
+        let parsed = canonical_number(&text[..10]);
+        match parsed {
+            Some(Num::Fits(n)) => {
+                assert!((b'0'..=b'5').contains(&last));
+                assert_eq!(u64::from(n), 4_294_967_290 + u64::from(last - b'0'));
+            }
+            Some(Num::Past) => {
+                assert!((b'6'..=b'9').contains(&last));
+            }
+            None => {
+                assert!(!last.is_ascii_digit());
+            }
+        }
+        kani::cover!(last == b'5', "last representable number");
+        kani::cover!(last == b'6', "first unrepresentable number");
+        kani::cover!(last == b':', "non-digit after nine digits");
+    }
+}
+
 /// The terms of `raw` that stand under the rules: a row `resolve` says is there (and gives in its own spelling and by its identity), named by no other
 /// term, and a generation from 1 to 255. **Every term that names a row is counted toward it before the generation is looked at**, so that a term of a generation no
 /// point has still takes its row from a term of one that is: a row named twice is named by neither. Two terms that spell a name alike but for its case stand for neither,

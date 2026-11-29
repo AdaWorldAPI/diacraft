@@ -21,6 +21,20 @@ used by the native window and browser favicon under the same terms.
 assets/branding/diacraft-splash.png is a mechanical size export of the original cover (half its
 size, 256 colours), used as the background of the splash popup and About DiaCraft under the same terms.
 
+Packaging and in-app artwork
+
+The document icons, format badges, installer pictures, disk backgrounds and in-app illustrations listed in
+ATTRIBUTION.md are original AI-assisted artwork generated for DiaCraft on 2026-11-28 using the built-in image tool. They are offered under the project's MIT OR Apache-2.0 terms, to
+the extent rights apply. The native .diacraft document icons use drawing A; the VSDX, VSSX, VSTX and ODG badges
+derive from its sheet; the WiX banner derives from the existing DiaCraft app icon master; and the WiX dialog, the disk
+backgrounds and the in-app illustrations have their own original generation. The artwork itself is original;
+no third-party artwork was copied.
+
+The lettering of the VSDX, VSSX, VSTX and ODG badges and of the disk backgrounds was rasterized from Inter Bold
+and Inter Medium. The Inter Project Authors (https://rsms.me/inter/) license Inter under the SIL Open Font
+License, Version 1.1. No Inter font program is included in this repository or distributed with these pictures;
+the credit is for the rasterized glyphs alone.
+
 Third-party material
 
 This repository commits no third-party icons or images, and two third-party typefaces, which only the website uses:

@@ -1,7 +1,7 @@
 //! **A scene put right equals a scene read whole** (the design's section 7; the lesson: a kept index is compared with a fresh read after random sequences that
 //! include save, undo, redo, delete, duplicate, group and ungroup). One scene lives through a whole sequence of up to 40 edits of a session, and after each of them it is put right and held
 //! to a scene read whole from the same document, field by field and by the answers of its indexes, and to the oracle, which works the obstacles, the glue and the legs out by readers the scene
-//! does not use.
+//! does not use. A command of the sequence may fail and change nothing (the edits are made to go wrong too), but **none may panic**: a panic the guard caught is a bug, and fails the case.
 //!
 //! The edits include **shapes whose cells read other shapes** (`Sheet.2!PinX`, a member of a group as the reader or the one read), moved with the shape they read; a group added whose member repeats the `ID` of a shape that is there (a
 //! repeated `ID` met in the middle of a put right); and **put rights that are given too little work** and stop. What each put right that is complete reports is held to a model of the boxes the
@@ -424,6 +424,11 @@ impl World {
 
     /// Puts the scene right with the session's document and holds it to a scene read whole and to the oracle.
     fn check(&mut self, what: &str) -> Result<(), String> {
+        // A command that fails changes nothing, but one that panicked is a bug the guard caught (`EngineError::Internal`): the case fails on it.
+        let panics = self.s.panics_caught();
+        if panics != 0 {
+            return Err(format!("{what}: the guard caught {panics} panic(s) in the commands of the sequence"));
+        }
         let doc = self.s.document().ok_or("no document")?.clone();
         let changed = self.put_right(&doc, &mut plenty(), what)?;
         let fresh = Scene::read(&doc, 1, &mut plenty());
@@ -474,6 +479,30 @@ fn runner(cases: u32) -> TestRunner {
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&seed().unwrap_or(FIXED_SEED).to_le_bytes());
     TestRunner::new_with_rng(Config { cases, failure_persistence: None, ..Config::default() }, TestRng::from_seed(RngAlgorithm::ChaCha, &bytes))
+}
+
+/// A command the guard caught panicking is a bug, and no command that failed: `World::check` fails the case on it, as the random edits of `tests/it/edit_random.rs` do, so that a sequence
+/// whose undo panicked while it put the scenes right (or any other edit) is not taken for one whose undo had nothing to take back.
+#[test]
+fn a_panic_the_guard_caught_fails_the_case() {
+    fn boom(_: &mut Session, _: &Value) -> crate::Result<Value> {
+        panic!("a bug in the middle of an edit")
+    }
+    let spec = crate::CommandSpec {
+        id: "test.boom",
+        label: "Test",
+        menu: &[],
+        shortcut: None,
+        params: "none",
+        enabled: crate::cmd::always,
+        run: boom,
+        journal: true,
+    };
+    let mut world = World::new();
+    world.check("the page as it starts").unwrap();
+    assert!(matches!(world.s.run_spec(&spec, &json!({})), Err(crate::EngineError::Internal { .. })), "the guard caught the panic");
+    let e = world.check("after a command that panicked").expect_err("a caught panic fails the case");
+    assert!(e.contains("panic"), "{e}");
 }
 
 /// 300 sequences of up to 40 edits, from a fixed seed.

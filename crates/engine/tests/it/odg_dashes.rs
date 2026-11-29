@@ -667,6 +667,16 @@ fn resolved(s: &Session, id: u32, cell: &str) -> f64 {
     found.value.cell.and_then(|c| c.value.as_ref()).and_then(|v| v.number()).unwrap_or_else(|| panic!("no number in {cell} of shape {id}"))
 }
 
+/// The formula that runs for the cell `cell` of the shape `id` of the first page, its own or its master's.
+fn running_formula(s: &Session, id: u32, cell: &str) -> Option<String> {
+    use diacraft_doc::{CellAddr, Owner, Resolver, SheetRef};
+    let doc = s.document().unwrap();
+    let page = doc.pages.iter().find(|p| !p.background).unwrap().id;
+    let at = doc.find_shape(Owner::Page(page), id).unwrap_or_else(|| panic!("no shape {id}"));
+    let found = Resolver::new(doc).resolve(&SheetRef::Shape(at), &CellAddr::direct(cell)).unwrap_or_else(|| panic!("no cell {cell}"));
+    found.formula.cell.and_then(|c| c.formula.text().map(str::to_owned))
+}
+
 /// The formula of the cell `cell` in the sheet of the shape `id` of the first page itself (not through a master or a style).
 fn own_formula(s: &Session, id: u32, cell: &str) -> Option<String> {
     let doc = s.document().unwrap();
@@ -679,7 +689,7 @@ fn own_formula(s: &Session, id: u32, cell: &str) -> Option<String> {
 fn a_formula_the_master_gives_a_new_shape_for_its_pattern_and_its_ends_is_kept_beside_their_values() {
     // An ERD relationship follows its Shape Data: the master holds `IF(Prop.Identifying,1,2)` for the pattern and a formula of `Prop.BeginCardinality` and
     // `Prop.EndCardinality` for each end. The save of a new shape flattened them to the constants they work out to, so after the file was opened again the line no longer followed its
-    // data. The dash and the markers show the values; DiaCraft's data carries the formulas.
+    // data. The dash and the markers show the values. The line takes the formulas from its master again, which the file carries, and holds each cell as an inherited one with the value it shows.
     let mut s = blank_session();
     run(&mut s, "stencil.open", json!({"id": "crows-foot"}));
     let line = run(&mut s, "shape.drop", json!({"master": "crows-foot.relationship", "page": 1, "x": 3.0, "y": 3.0}))["id"].as_u64().unwrap() as u32;
@@ -698,11 +708,15 @@ fn a_formula_the_master_gives_a_new_shape_for_its_pattern_and_its_ends_is_kept_b
     check_definitions(&styles, &ROUND, "", &[2]);
     let mut back = reopened(&path);
     let id = shape_ids(&back)[0];
-    assert_eq!(own_formula(&back, id, "LinePattern").as_deref(), Some("IF(Prop.Identifying,1,2)"), "the pattern's formula is back");
-    let begin = own_formula(&back, id, "BeginArrow");
+    assert_eq!(running_formula(&back, id, "LinePattern").as_deref(), Some("IF(Prop.Identifying,1,2)"), "the pattern's formula runs");
+    let begin = running_formula(&back, id, "BeginArrow");
     assert!(begin.as_deref().is_some_and(|f| f.contains("Prop.BeginCardinality")), "{begin:?}");
-    let end = own_formula(&back, id, "EndArrow");
+    let end = running_formula(&back, id, "EndArrow");
     assert!(end.as_deref().is_some_and(|f| f.contains("Prop.EndCardinality")), "{end:?}");
+    for cell in ["LinePattern", "BeginArrow", "EndArrow"] {
+        let own = own_formula(&back, id, cell);
+        assert!(own.as_deref().is_none_or(|f| f == "Inh"), "{cell}: no cell, or an inherited one, and no formula of the line's own: {own:?}");
+    }
     assert_eq!(resolved(&back, id, "LinePattern"), 2.0);
     // A save of the drawing as it was read changes nothing: the formulas the file carries are the ones it was read with.
     let before = std::fs::read(&path).unwrap();

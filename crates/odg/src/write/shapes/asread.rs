@@ -27,11 +27,12 @@ use crate::read::units::{LenUnit, length};
 use crate::read::{HeldValue as Value, frame_read, transform_map, turn_beside_mirrors};
 use crate::write::compare::PageDiff;
 use crate::write::emit::Pfx;
+use crate::write::kept::{Bindings, own_binding};
 use crate::write::lengths::{length_text, same, unit_of_suffix, unit_of_word};
 use crate::write::own::{self, Pose};
 use crate::write::scan::Fam;
 use crate::write::splice::has_bad_char;
-use crate::write::stylemap::Op;
+use crate::write::stylemap::{GRAPHIC, Op, Val};
 use crate::write::styles::{KeptAttr, KeptAttrs, KeptRest, Written};
 use crate::write::transform::{translated, turned, turned_flipped};
 
@@ -52,7 +53,7 @@ fn pairs(attrs: &RawAttrs) -> Vec<(String, String)> {
 
 /// The namespace of an attribute name the writer writes under its own prefix, and its local name: only the prefixes of ODF's own namespaces, and only a qualified name of XML Namespaces
 /// (a name with a quote, a space or a `>` in it is none: it would write markup of its own). A name with any other prefix is none.
-fn attr_ns(name: &str) -> Option<(Ns, &str)> {
+pub(super) fn attr_ns(name: &str) -> Option<(Ns, &str)> {
     if !crate::write::kept::is_qname(name) {
         return None;
     }
@@ -66,6 +67,17 @@ fn attr_ns(name: &str) -> Option<(Ns, &str)> {
         _ => return None,
     };
     Some((ns, local))
+}
+
+/// The properties holder the shape's cells can describe. A foreign element with the same local name stays whole.
+fn style_holder<'a>(element: &'a RawElement, bound: [&Bindings; 2], work: &mut crate::write::WriteWork) -> Result<Option<&'a str>, WriteError> {
+    let (prefix, local) = element.name.split_once(':').unwrap_or(("", &element.name));
+    if !matches!(local, "graphic-properties" | "paragraph-properties" | "text-properties") {
+        return Ok(None);
+    }
+    work.charge_steps(element.attrs.len())?;
+    let uri = own_binding(&element.attrs, prefix).or_else(|| bound.iter().find_map(|scope| scope.get(prefix).map(String::as_str)));
+    Ok((uri == Some(crate::write::scan::STYLE_URI)).then_some(local))
 }
 
 /// What a kept style's remainder is made of while it is made ([`Editor::remainder_of`]).
@@ -440,7 +452,18 @@ impl Editor<'_, '_> {
                 }
                 continue;
             };
-            if local(&props.name) != "graphic-properties" || seen_graphic {
+            // The paragraph and the text properties are written after the graphic properties in ODF's order, and for each shape when a cell reads an attribute of one.
+            let holder = style_holder(props, [&own_bound, &bound], self.work)?;
+            let text = holder == Some("text-properties");
+            if (text || holder == Some("paragraph-properties")) && !made.rest.properties.iter().any(|kept| kept.text == text) {
+                match self.kept_properties(props, text, [&own_bound, &bound], &pfx)? {
+                    Some(kept) => made.rest.properties.push(kept),
+                    None => made.complete = false,
+                }
+                Self::bound_rest(&made)?;
+                continue;
+            }
+            if holder != Some("graphic-properties") || seen_graphic {
                 // Another properties element, or any other child: written whole after the graphic properties.
                 match self.style_element(props, [&own_bound, &bound], &pfx)? {
                     Some(text) => made.rest.after.push_str(&text),
@@ -480,6 +503,8 @@ impl Editor<'_, '_> {
                 Self::bound_rest(&made)?;
             }
         }
+        made.rest.properties.sort_by_key(|kept| kept.text);
+        made.rest.own_bound = own_bound;
         let made = std::sync::Arc::new(KeptAttrs { attrs: made.attrs, complete: made.complete, rest: made.rest });
         if let Some(book) = self.book.as_mut() {
             book.remainder_cache.insert(name.to_owned(), std::sync::Arc::clone(&made));
@@ -551,7 +576,7 @@ impl Editor<'_, '_> {
     /// The text of the kept element `el` as it stands in the style, with a declaration for each prefix it uses and does not declare itself that the writer does not bind to the same namespace
     /// where the style is written; `None` when the namespace of a prefix is nowhere (the style is then not complete). **Bounded** to what a shape's kept markup may be, charged by what it walks
     /// and copies before it is made, and refused in words past the bound or for markup XML cannot hold.
-    fn style_element<'a>(
+    pub(super) fn style_element<'a>(
         &mut self,
         el: &RawElement,
         bound: impl IntoIterator<Item = &'a crate::write::kept::Bindings> + Clone,
@@ -705,12 +730,31 @@ impl Editor<'_, '_> {
         Ok(text)
     }
 
+    /// The style ops of a shape read from a file that is written as a custom shape: **a plain element that becomes a custom shape keeps its frame**. LibreOffice fits a custom
+    /// shape's frame to its text when the style says nothing of `draw:auto-grow-height`, and the style of a `draw:rect` or a `draw:ellipse` need say nothing: a flipped
+    /// rectangle 56.69 pt tall was drawn 27.3 pt tall. It is a new custom shape: one that holds text, whose own style has no `draw:auto-grow-height` (one a
+    /// parent has does not count), gets `false`. **A custom shape of the file keeps its style as it was** (adding it would change the frame of a shape nobody retyped).
+    pub(super) fn frame_held(&mut self, read: &AsRead, holds_text: bool, mut ops: Vec<Op>) -> Result<Vec<Op>, WriteError> {
+        const GROW: &str = "auto-grow-height";
+        if !holds_text || read.element == "custom-shape" {
+            return Ok(ops);
+        }
+        let own = match read.style.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => self.remainder_of(name)?,
+            None => None,
+        };
+        if !own.is_some_and(|kept| kept.attrs.iter().any(|(ns, local, _)| *ns == Ns::Draw && local == GROW)) {
+            ops.push(Op { prop: GRAPHIC, ns: Ns::Draw, local: GROW, val: Val::Text("false".to_owned()) });
+        }
+        Ok(ops)
+    }
+
     /// The names of the automatic styles of a shape written as a new one, **for a shape read from a file**: the style it named while it is as it was, one of its own otherwise, and none
     /// for a shape that named none and has nothing for one. Returns the graphic style's name, and the paragraph style's (`None` here: the shape's own `draw:text-style-name` is the
     /// file's, written with the attributes it kept, and the style it names is the text writer's).
     pub(super) fn graphic_style(
         &mut self,
-        read: Option<&AsRead>,
+        (read, shape): (Option<&AsRead>, &Shape),
         ops: Vec<Op>,
         dia: &[(String, String)],
         parent: Option<&str>,
@@ -727,21 +771,26 @@ impl Editor<'_, '_> {
         self.note_markers(&ops);
         let mut attrs = Vec::new();
         let mut name = held.map(str::to_owned);
-        // A shape that names a style already made, with the same inputs, names it: no byte is made or copied for it.
-        if let Some(held) = &name
-            && self
-                .book
-                .as_ref()
-                .and_then(|b| b.held_inputs.get(held))
-                .is_some_and(|(p, o, d)| p.as_deref() == parent && *o == ops && d.as_slice() == dia)
-        {
-            return Ok(Some(held.clone()));
-        }
         // What the file's style kept that no cell reads (the attributes of its graphic properties): made once for the name, and every style made for the shape has it (a clone of it included).
         let kept = match &name {
             Some(held) => self.remainder_of(held)?,
             None => None,
         };
+        // Its paragraph and text properties, as this shape's cells say them.
+        let properties = match (&name, kept.as_deref()) {
+            (Some(held), Some(kept)) => self.style_properties(shape, held, &kept.rest)?,
+            _ => Vec::new(),
+        };
+        // A shape that names a style already made, with the same inputs, names it: no byte is copied for it.
+        if let Some(held) = &name
+            && self
+                .book
+                .as_ref()
+                .and_then(|b| b.held_inputs.get(held))
+                .is_some_and(|(p, o, d, q)| p.as_deref() == parent && *o == ops && d.as_slice() == dia && *q == properties)
+        {
+            return Ok(Some(held.clone()));
+        }
         if let (Some(held), true) = (&name, kept.as_ref().is_none_or(|k| k.complete)) {
             self.work.graphic_remainders_written.insert(held.clone());
         }
@@ -757,15 +806,17 @@ impl Editor<'_, '_> {
                     .collect()
             })
             .unwrap_or_default();
+        // Joined for a style that is made, which charges the copy.
+        let joined = properties.concat();
         if let Some(held) = &name {
             // The file's name is written once, for the style the shape has; a shape whose style differs from the one written under it takes a name of its own.
-            let text = self.new_style_with(held, parent, &ops, (&extra, rest), dia, &mut attrs)?;
+            let text = self.new_style_with(held, parent, &ops, (&extra, rest, &joined), dia, &mut attrs)?;
             let book = self.book.as_mut().ok_or(WriteError::Mismatch("a new shape without the styles of the part"))?;
             match book.held_styles.get(held) {
                 Some(done) if *done == text => return Ok(Some(held.clone())),
                 Some(_) => name = None,
                 None => {
-                    book.held_inputs.insert(held.clone(), (parent.map(str::to_owned), ops.clone(), dia.to_vec()));
+                    book.held_inputs.insert(held.clone(), (parent.map(str::to_owned), ops.clone(), dia.to_vec(), properties.clone()));
                     book.held_styles.insert(held.clone(), text.clone());
                     self.put_style(text)?;
                     let book = self.book.as_mut().ok_or(WriteError::Mismatch("a new shape without the styles of the part"))?;
@@ -778,7 +829,7 @@ impl Editor<'_, '_> {
         let fresh = book.names.next(Fam::Graphic);
         debug_assert!(name.is_none());
         let mut attrs = Vec::new();
-        let text = self.new_style_with(&fresh, parent, &ops, (&extra, rest), dia, &mut attrs)?;
+        let text = self.new_style_with(&fresh, parent, &ops, (&extra, rest, &joined), dia, &mut attrs)?;
         self.put_style(text)?;
         let book = self.book.as_mut().ok_or(WriteError::Mismatch("a new shape without the styles of the part"))?;
         book.written.push(Written { name: fresh.clone(), family: Fam::Graphic, attrs, prop: 0 });
@@ -967,7 +1018,7 @@ impl Editor<'_, '_> {
             expected: diacraft_doc::ShapeType::Shape,
         };
         let (tier2, dia) = self.extension_of(n, &native, tc)?;
-        let graphic = self.graphic_style(Some(read), ops, &dia, parent.as_deref())?;
+        let graphic = self.graphic_style((Some(read), &n.shape), ops, &dia, parent.as_deref())?;
         let mut wrote: Vec<(Ns, &'static str)> = Vec::new();
         let element = read.element.as_str();
         let mut tag = format!("<{}:{element}{}", pfx.draw, pfx.declare);
@@ -1142,6 +1193,21 @@ pub(crate) fn route_of_type(draw_type: Option<&str>) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_property_holder_uses_the_nearest_declaration_within_the_step_budget() {
+        let style = crate::write::scan::STYLE_URI;
+        let root = Bindings::from([(String::new(), style.to_owned())]);
+        let parent = Bindings::from([(String::new(), "urn:foreign".to_owned())]);
+        let mut element = RawElement { name: "text-properties".into(), attrs: RawAttrs::new(), children: Vec::new() };
+        let mut work = crate::write::WriteWork { step_cap: 2, ..Default::default() };
+        assert_eq!(style_holder(&element, [&parent, &root], &mut work).unwrap(), None);
+        element.attrs = RawAttrs::from_pairs([("unused", "keep"), ("xmlns", style)]);
+        assert_eq!(style_holder(&element, [&parent, &root], &mut work).unwrap(), Some("text-properties"));
+        assert_eq!(work.steps_used(), 2);
+        let mut tight = crate::write::WriteWork { step_cap: 1, ..Default::default() };
+        assert!(matches!(style_holder(&element, [&parent, &root], &mut tight), Err(WriteError::Limit { max: 1, .. })));
+    }
 
     /// A picture is written under the entry it was read from only when that is a plain relative name of a package: no `.` or `..`, no backslash, no control character, none of the
     /// entries the writer makes itself.

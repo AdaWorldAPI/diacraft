@@ -14,8 +14,8 @@ use diacraft_engine::{EngineError, Result, find_command, param_keys, shown};
 use serde_json::{Map, Value, json};
 
 use crate::app::DiacraftApp;
-use crate::canvas::page_drawing::{DEFAULT_PAGE_INCHES, page_settings};
-use crate::canvas::view::{MAX_ZOOM, MIN_ZOOM, View};
+use crate::canvas::page_drawing::DEFAULT_PAGE_INCHES;
+use crate::canvas::view::{self, TOP_FLOOR, View};
 use crate::state::BackstagePage;
 
 /// A command of the window.
@@ -37,7 +37,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         label: "Zoom",
         menu: &["View"],
         shortcut: None,
-        params: "percent: number, the zoom in percent from 10 to 400; x: number, a screen x to zoom about (optional); y: number, a screen y to zoom about (optional, with x)",
+        params: "percent: number, the zoom in percent from 1 to the page's top, at least 1000 (a number past either end stops there); x: number, a screen x to zoom about (optional); y: number, a screen y to zoom about (optional, with x)",
     },
     UiCommand { id: "view.fitPage", label: "Fit Page to Window", menu: &["View"], shortcut: None, params: "none" },
     UiCommand {
@@ -104,7 +104,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         label: "Zoom",
         menu: &["View", "Zoom"],
         shortcut: None,
-        params: "close: true to close the Zoom dialog without changing the zoom, and without it the dialog opens on Whole page (OK runs `view.zoom` for a listed percentage or a typed one, \
+        params: "close: pass true to close the Zoom dialog without changing the zoom. Otherwise it opens at the current zoom. (OK runs `view.zoom` for a listed percentage or a typed one, \
                  `view.fitWidth` for Page width and `view.fitPage` for Whole page, and Cancel changes nothing)",
     },
     UiCommand {
@@ -243,7 +243,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         menu: &["File", "Options", "Advanced"],
         shortcut: None,
         params: "inches: number, paper inches from 0.01 to 2 (0.254 mm to 50.8 mm), the least distance between the points a doubling makes: an edge whose new points would be closer is not doubled. \
-                 The program-wide setting, 3 mm at first and not saved, sent as `min_gap` with every doubling and read for every enabled state (File, Options, Advanced)",
+                 The program-wide setting, 3 mm at first, saved with the person's settings and no edit of the drawing, sent as `min_gap` with every doubling and read for every enabled state (File, Options, Advanced)",
     },
     UiCommand {
         id: "window.swimlaneDo",
@@ -310,7 +310,29 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         label: "Close Stencil",
         menu: &["Home", "Shapes", "More Shapes"],
         shortcut: None,
-        params: "id: text, the id of a stencil opened from a file (`builtin` false in `stencil.list`)",
+        params: "id: text, the id of an open stencil (see `stencil.list`), a built-in one or one opened from a file: it leaves the title list, and More Shapes opens a built-in one again",
+    },
+    UiCommand {
+        id: "shapes.moveStencil",
+        label: "Move Stencil",
+        menu: &["Home", "Shapes", "More Shapes"],
+        shortcut: None,
+        params: "id: text, the id of a stencil in the title list (not Quick Shapes or the search results); to: whole number, optional, the place it takes among the stencils from 0; by: whole number, optional, how many places it moves, negative for up: give to or by, one of them",
+    },
+    UiCommand { id: "shapes.insertSelected", label: "Insert Selected Shapes", menu: &["Home", "Shapes"], shortcut: None, params: "none" },
+    UiCommand {
+        id: "window.shapesFloat",
+        label: "Float the Shapes Window",
+        menu: &["View", "Task Panes"],
+        shortcut: None,
+        params: "floating: true or false, and without it a docked Shapes window floats and a floating one docks",
+    },
+    UiCommand {
+        id: "window.shapesTips",
+        label: "Show Shapes Window ScreenTips",
+        menu: &["View", "Task Panes"],
+        shortcut: None,
+        params: "shown: true or false, and without it the tooltips of the Shapes window's tiles are turned on or off",
     },
     UiCommand {
         id: "window.tab",
@@ -966,8 +988,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
         label: "Options",
         menu: &["File"],
         shortcut: None,
-        params: "tab: text, Customize Ribbon or Advanced: the Options dialog opens on it with the Developer tab's box, the box Select shapes partially within area and the box Minimum distance between doubled \
-                 connection points as the window has them (OK sends `window.developer`, `window.selectPartially` and `window.connectionMinGap` for the boxes that were changed); \
+        params: "tab: text, Customize Ribbon or Advanced: the Options dialog opens on it with the Developer tab's box, the box Select shapes partially within area, the box Minimum distance between doubled \
+                 connection points and the box Show Shapes window ScreenTips as the window has them (OK sends `window.developer`, `window.selectPartially`, `window.connectionMinGap` and `window.shapesTips` for the boxes that were changed); \
                  close: true to close the dialog without changing anything",
     },
     UiCommand {
@@ -1094,6 +1116,14 @@ fn flag(cmd: &str, p: &Map<String, Value>, key: &str) -> Result<Option<bool>> {
     }
 }
 
+/// A whole number, of either sign, that may be left out.
+fn signed(cmd: &str, p: &Map<String, Value>, key: &str) -> Result<Option<i64>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a whole number"))),
+    }
+}
+
 fn text<'a>(cmd: &str, p: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
     match p.get(key) {
         Some(Value::String(s)) => Ok(s),
@@ -1184,6 +1214,7 @@ impl DiacraftApp {
             return self.shape_op_verdict(op);
         }
         match id {
+            "shapes.insertSelected" => self.insert_selected_enabled(),
             "view.zoomIn"
             | "view.zoomOut"
             | "view.zoom"
@@ -1447,8 +1478,8 @@ impl DiacraftApp {
 
     fn apply_window_command(&mut self, id: &str, p: &Map<String, Value>) -> Result<Value> {
         match id {
-            "view.zoomIn" => self.zoom_step(1.25),
-            "view.zoomOut" => self.zoom_step(0.8),
+            "view.zoomIn" => self.zoom_step(true),
+            "view.zoomOut" => self.zoom_step(false),
             "view.zoom" => {
                 let percent = number(id, p, "percent")?.ok_or_else(|| bad(id, "missing `percent`"))?;
                 let (x, y) = (number(id, p, "x")?, number(id, p, "y")?);
@@ -1593,6 +1624,16 @@ impl DiacraftApp {
                 self.command_open_stencil(path)?;
             }
             "shapes.closeStencil" => self.close_stencil(text(id, p, "id")?)?,
+            "shapes.moveStencil" => {
+                let (to, by) = (signed(id, p, "to")?, signed(id, p, "by")?);
+                self.command_move_stencil(text(id, p, "id")?, to, by)?;
+            }
+            "shapes.insertSelected" => self.command_insert_selected()?,
+            "window.shapesFloat" => self.command_float_shapes(flag(id, p, "floating")?),
+            "window.shapesTips" => {
+                let shown = flag(id, p, "shown")?.unwrap_or(!self.shapes_tips());
+                self.set_shapes_tips(shown);
+            }
             "window.tab" => self.open_tab(text(id, p, "tab")?)?,
             "window.theme" => {
                 self.ui.theme = match text(id, p, "theme")? {
@@ -1968,6 +2009,10 @@ impl DiacraftApp {
             map.insert("autoConnect".to_owned(), self.autoconnect_state());
             // The search for shapes (`null` when none is shown): the words, the mode, how many masters matched, and whether it reached the end.
             map.insert("shapeSearch".to_owned(), self.shape_search_state());
+            // The Shapes window: floating, the selected masters, the part that has the keyboard, the order of the stencil titles and the tiles' tips.
+            for (key, value) in self.shapes_pane_state() {
+                map.insert(key.to_owned(), value);
+            }
             // The option "Select shapes partially within area", and the Select by Type dialog (`null` when it is closed, else what is ticked).
             map.insert("selectPartially".to_owned(), json!(self.ui.select_partial));
             // The least distance between the points a doubling makes, in paper inches (`edit/conn_edges.rs`).
@@ -2116,7 +2161,7 @@ impl DiacraftApp {
     /// The size of the current page in inches.
     pub fn current_page_size(&mut self) -> (f64, f64) {
         let Some(page) = self.current_page() else { return DEFAULT_PAGE_INCHES };
-        self.session().document().and_then(|d| page_settings(d, page)).map_or(DEFAULT_PAGE_INCHES, |s| s.size)
+        self.page_settings_now(page).map_or(DEFAULT_PAGE_INCHES, |s| s.size)
     }
 
     fn view_area(&self) -> egui::Rect {
@@ -2138,18 +2183,25 @@ impl DiacraftApp {
         self.ui.page.and_then(|p| self.ui.views.get(&p)).map_or(1.0, |v| v.zoom)
     }
 
+    /// Zooms the current page to `zoom` about `anchor`, else the middle of the drawing area; the view holds it to 1% and the page's top (`View::zoom_about`).
     pub(crate) fn zoom_to(&mut self, zoom: f64, anchor: Option<egui::Pos2>) {
-        self.with_view(|v, area| v.zoom_about(area, anchor.unwrap_or(area.center()), zoom.clamp(MIN_ZOOM, MAX_ZOOM)));
+        self.with_view(|v, area| v.zoom_about(area, anchor.unwrap_or(area.center()), zoom));
     }
 
-    fn zoom_step(&mut self, factor: f64) {
-        let zoom = self.zoom();
-        self.zoom_to(zoom * factor, None);
+    /// The zoom keys (`view.zoomIn`, `view.zoomOut`): the next preset at least a quarter away, about the middle of the drawing area.
+    fn zoom_step(&mut self, up: bool) {
+        let (zoom, top) = self.ui.page.and_then(|p| self.ui.views.get(&p)).map_or((1.0, TOP_FLOOR), |v| (v.zoom, v.top));
+        self.zoom_to(view::key_step(zoom, up, top), None);
     }
 
+    /// Fit Page and Page Width, keeping the page's top the view had.
     pub(crate) fn fit(&mut self, width: bool) {
         let size = self.current_page_size();
-        self.with_view(|v, area| *v = if width { View::fit_width(area, size) } else { View::fit_page(area, size) });
+        self.with_view(|v, area| {
+            let top = v.top;
+            *v = if width { View::fit_width(area, size) } else { View::fit_page(area, size) };
+            v.top = v.top.max(top);
+        });
     }
 }
 

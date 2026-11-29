@@ -36,7 +36,10 @@
 //! * it inherits a formula that reads the cell: an instance's `Inh` cell, or a cell it does not hold at all and gets from its master, with the
 //!   master's references read on the instance, and a cell a sheet holds as `Inh` whose formula the chain finds on a style, read on the sheet itself
 //!   ([`crate::pages::style_given`]: asked only of a sheet whose links name a style that holds a formula that reads beyond its sheet);
-//! * it names a sheet no page holds (`TheDoc!`, `Styles!`, `Masters[..]!`), found for any page through the listing of `pages.rs` when the cell it names is one a commit worked out.
+//! * it names a sheet no page holds (`TheDoc!`, `Styles!`, `Masters[..]!`), found for any page through the listing of `pages.rs` when the cell it names is one a commit worked out;
+//! * it reads a cell its sheet **takes** from a style or a master's shape and holds no formula of, by its plain name or through another sheet: a change to the style's or the
+//!   master's cell, written by the edit or worked out, counts as a change to that cell of each sheet that takes it (`heirs.rs`), and a sheet that holds the cell as `Inh` has it worked out. A caller
+//!   that works out whole every page that takes a cell says so ([`Changes::heirs_worked`], [`Changes::other_pages_worked`]), and the shapes of those pages are left to that.
 //!
 //! **What is always worked out.** A cell that reads what its text does not name: a reference with a call before it (`LISTSHEETREF()!Width`),
 //! or a function that reads the members of a list, a container or a callout, or a string as a formula ([`crate::facts::Facts::dynamic`]), is
@@ -63,6 +66,7 @@ use diacraft_doc::{
 use crate::changes::{Changes, SectionFormulas, each_cell, each_formula};
 use crate::eval::{Env, Evaluator};
 use crate::facts::{PATH_FUNCTIONS, TEXT_MEASURES, TextRead, reach};
+use crate::heirs::{self, Heirs};
 use crate::index::{Graph, ReaderIndex, walk_ord};
 use crate::pages::{CrossMap, Target};
 use crate::refs::address_of;
@@ -275,6 +279,10 @@ pub(crate) struct Affected<'i> {
     dynamic_noted: HashSet<u32>,
     /// Whether the cells of the sheets that read every page (a text worked out as a formula) have been noted: a change to a cell of any page works them out, once.
     wild_noted: bool,
+    /// Whether the shapes of the pages that take a cell the edit wrote are left to the caller, who works their pages out ([`Changes::heirs_worked`]).
+    written_heirs_worked: bool,
+    /// The same for a cell the commit worked out ([`Changes::other_pages_worked`]).
+    worked_heirs_worked: bool,
 }
 
 /// What a commit finds out as it goes and lets go of at its end.
@@ -290,6 +298,8 @@ struct Scratch {
     cross: HashMap<Target, Option<Rc<CrossMap>>>,
     /// The cells of the sheets that read every page, which read what their text does not name: found when first asked.
     wild: Option<Rc<Vec<Reader>>>,
+    /// The sheets that can take a cell from a style or a master's shape: walked when a cell of one first changes, with whether the walk took in the pages.
+    heirs: Option<(bool, Heirs)>,
 }
 
 /// The readers of the cell `key` in a graph: through a qualified reference, a frame function or a `Connect` row, and the readers of the whole section it is in, and of the frame it is part of.
@@ -346,6 +356,8 @@ impl<'i> Affected<'i> {
             followed: HashSet::new(),
             dynamic_noted: HashSet::new(),
             wild_noted: false,
+            written_heirs_worked: changes.heirs_worked || changes.other_pages_worked,
+            worked_heirs_worked: changes.other_pages_worked,
         };
         // What the edit changed is changed whatever working it out gives: its readers are noted below.
         let mut changed: Vec<Key> = Vec::with_capacity(changes.cells.len());
@@ -379,6 +391,9 @@ impl<'i> Affected<'i> {
         }
         for key in changed {
             work.follow(ev, key);
+        }
+        for cell in &changes.cells {
+            work.follow_heirs(ev, cell, true);
         }
         work
     }
@@ -424,6 +439,38 @@ impl<'i> Affected<'i> {
     /// Working out `cell` planned a write: it changed, and the cells that read it are to be worked out.
     pub(crate) fn changed(&mut self, ev: &mut Evaluator<'_, '_>, cell: &Reader) {
         self.follow(ev, key_of(&cell.0, &cell.1));
+        self.follow_heirs(ev, cell, false);
+    }
+
+    /// The cell `cell` changed, written by the edit (`written`) or worked out. A cell of a style or of a master's shape is a cell of every sheet that takes it from there: the cells that read
+    /// it on those sheets are to be worked out, and a sheet that holds it as `Inh`, with a formula to take, has the cell itself worked out, which passes the change on if it is written. The
+    /// shapes of the pages are left out where the caller works their pages out.
+    fn follow_heirs(&mut self, ev: &mut Evaluator<'_, '_>, cell: &Reader, written: bool) {
+        let (source, addr) = cell;
+        if !heirs::passes_down(source) || ev.ctx.stats.budget_exhausted {
+            return;
+        }
+        let pages = !(if written { self.written_heirs_worked } else { self.worked_heirs_worked });
+        // Only a page's shapes take a cell from a master's shape.
+        if !pages && matches!(source, SheetRef::Shape(_)) {
+            return;
+        }
+        let state = heirs::held(ev, source, addr);
+        let candidates = self.scratch.heirs(ev, pages).of(ev, source);
+        for heir in candidates.iter() {
+            if heir == source || (!pages && page_of(heir).is_some()) {
+                continue;
+            }
+            if !ev.steps(1) {
+                return;
+            }
+            let Some(taken) = heirs::takes(ev, source, heir, addr, state) else { continue };
+            if taken == heirs::Held::Formula && heirs::holds_as_inherited(ev, heir, addr) {
+                self.add(ev, (heir.clone(), addr.clone()));
+            } else {
+                self.follow(ev, key_of(heir, addr));
+            }
+        }
     }
 
     /// Notes a cell to work out, once. Each is held memory, and past the budget's the walk goes on finding nothing (the commit then ends as
@@ -730,6 +777,14 @@ impl Scratch {
         let built: Intra = Rc::new(build_intra(ev, sheet, false, &mut self.formulas));
         self.intra.insert(sheet.clone(), Rc::clone(&built));
         built
+    }
+
+    /// The walk of the sheets that can take a cell: made when first asked, and made again, with the pages, when the pages are first wanted.
+    fn heirs(&mut self, ev: &mut Evaluator<'_, '_>, pages: bool) -> &mut Heirs {
+        if pages && self.heirs.as_ref().is_some_and(|(walked, _)| !walked) {
+            self.heirs = None;
+        }
+        &mut self.heirs.get_or_insert_with(|| (pages, Heirs::walk(ev, pages))).1
     }
 
     /// The same for the formulas a master shape holds itself, which every instance of it reads on itself.

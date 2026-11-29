@@ -139,7 +139,8 @@ fn the_layer_set_and_the_other_style_families_are_held() {
 }
 
 /// An automatic style of the graphic, paragraph and text families is kept as **what no cell reads**: its attributes, and for each properties element the attributes and children no cell
-/// reads (a mapped property is in the cells, and a value the style gives its shapes and paragraphs is held with them), and none is kept for a style that holds nothing of the kind.
+/// reads (a mapped property is in the cells, and a value the style gives its shapes and paragraphs is held with them), and none is kept for a style that holds nothing of the kind. A graphic
+/// style's paragraph and text properties are kept with the attributes the cells read too, for the writer to say again where no run or paragraph style states them.
 #[test]
 fn an_automatic_style_is_kept_as_what_no_cell_reads() {
     let d = Drawing::a4().auto(concat!(
@@ -178,7 +179,11 @@ fn an_automatic_style_is_kept_as_what_no_cell_reads() {
     assert_eq!(attrs, ["draw:textarea-horizontal-align", "draw:auto-grow-height"], "the attributes no cell reads, and not draw:fill");
     assert_eq!(names(graphic), ["x:kid"], "and the child nothing reads");
     let diacraft_doc::RawNode::Element(paragraph) = &more.element.children[1] else { panic!("an element") };
-    assert_eq!(paragraph.attrs.iter().map(|(n, _)| n).collect::<Vec<_>>(), ["fo:border"]);
+    assert_eq!(
+        paragraph.attrs.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        ["fo:border", "fo:text-align"],
+        "and the alignment the cells read, which a graphic style states"
+    );
     let text = kept("T9").expect("a text style with an attribute no cell reads");
     assert_eq!(&*text.family, "auto:text");
 }

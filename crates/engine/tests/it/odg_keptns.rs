@@ -54,11 +54,11 @@ impl Visit {
 
 /// An element of a file with the namespaces its names are in.
 #[derive(Debug)]
-struct Found {
+pub(super) struct Found {
     ns: String,
     local: String,
     /// The attributes that are no declarations: the namespace (`""` for none; `?p` for a prefix nothing binds), the local name and the value.
-    attrs: Vec<(String, String, String)>,
+    pub(super) attrs: Vec<(String, String, String)>,
     text: String,
 }
 
@@ -81,7 +81,7 @@ fn all_text(el: &El) -> String {
 }
 
 /// The elements under `root`, with their names resolved by the declarations in force where each stands.
-fn found_in(root: &El) -> Vec<Found> {
+pub(super) fn found_in(root: &El) -> Vec<Found> {
     fn walk(el: &El, scope: &mut Vec<(String, String)>, out: &mut Vec<Found>) {
         let mark = scope.len();
         for (key, value) in &el.attrs {
@@ -118,7 +118,7 @@ fn found_in(root: &El) -> Vec<Found> {
 }
 
 /// The elements of `found` named `local` in the namespace `ns`.
-fn named_in<'a>(found: &'a [Found], ns: &str, local: &str) -> Vec<&'a Found> {
+pub(super) fn named_in<'a>(found: &'a [Found], ns: &str, local: &str) -> Vec<&'a Found> {
     found.iter().filter(|f| f.ns == ns && f.local == local).collect()
 }
 

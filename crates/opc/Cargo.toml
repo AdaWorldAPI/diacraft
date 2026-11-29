@@ -27,5 +27,5 @@ diacraft-opc = { workspace = true, features = ["test-support"] }
 proptest = { workspace = true }
 # The tests' own ZIP writer (`tests/it/zipbuild.rs`) deflates and checksums the hostile archives it builds by hand: the versions the
 # container crate uses.
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-crc32fast = "1.5"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+crc32fast = "1.5.6"

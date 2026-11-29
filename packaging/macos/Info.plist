@@ -30,5 +30,58 @@
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>app.diacraft.drawing</string>
+            <key>UTTypeDescription</key><string>DiaCraft drawing</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeIconFile</key><string>Document-diacraft.icns</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>diacraft</string></array>
+                <key>public.mime-type</key><string>application/x-diacraft</string>
+            </dict>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>DiaCraft drawing</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>CFBundleTypeIconFile</key><string>Document-diacraft.icns</string>
+            <key>CFBundleTypeExtensions</key><array><string>diacraft</string></array>
+            <key>LSItemContentTypes</key><array><string>app.diacraft.drawing</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>VSDX drawing</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeIconFile</key><string>Document-vsdx.icns</string>
+            <key>CFBundleTypeExtensions</key><array><string>vsdx</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>VSSX stencil</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeIconFile</key><string>Document-vssx.icns</string>
+            <key>CFBundleTypeExtensions</key><array><string>vssx</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>VSTX template</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeIconFile</key><string>Document-vstx.icns</string>
+            <key>CFBundleTypeExtensions</key><array><string>vstx</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>OpenDocument drawing</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeIconFile</key><string>Document-odg.icns</string>
+            <key>CFBundleTypeExtensions</key><array><string>odg</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>

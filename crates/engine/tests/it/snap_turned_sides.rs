@@ -975,37 +975,24 @@ fn a_guide_is_along_an_axis_within_a_thousandth_of_a_radian_whatever_the_length_
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "macOS's hypot is not correctly rounded: no way of rise 1 within 200,000 steps of the root of 999,999 has a length of exactly 1000 (it goes from 999.99999999999989 to 1000.0000000000001), so the exact case cannot be built there"
-)]
 fn a_guide_exactly_a_thousandth_off_an_axis_is_along_none_and_a_hair_less_is_along_it() {
-    // The tilt is the sine of the angle of the way, 1e-3 at most to be along an axis, and the way is `(dx, 1)` with `dx.hypot(1)` exactly 1000: a sine of exactly 0.001. It is not
-    // under the limit, so the guide is along no axis; with a longer way (a sine a hair under) it is along the axis, and so is the mirror image of each way.
-    let base = 999_999.0_f64.sqrt();
-    let dx = (0..400_u64)
-        .flat_map(|k| [f64::from_bits(base.to_bits() + k), f64::from_bits(base.to_bits() - k)])
-        .find(|d| d.hypot(1.0) == 1000.0)
-        .expect("a way whose length is exactly 1000 and whose rise is 1");
-    assert_eq!(1.0 / dx.hypot(1.0), 0.001);
-    let read = |way: (f64, f64)| SnapPage::read(&page_of_shapes(vec![infinite_guide(1, (4.0, 5.0), (0.0, 0.0), way)]), 1).unwrap();
-    for (way, near) in [((dx, 1.0), "level"), ((-dx, -1.0), "level"), ((1.0, dx), "upright"), ((-1.0, -dx), "upright")] {
-        let page = read(way);
-        assert!(
-            page.guides.is_empty() && page.slanted.len() == 1,
-            "{near}: exactly a thousandth is along no axis: {way:?}: {:?} {:?}",
-            page.guides,
-            page.slanted
-        );
-        let a_hair_less = (way.0 * 1.0000001, way.1 * 1.0000001);
-        let way = if near == "level" { (a_hair_less.0, way.1) } else { (way.0, a_hair_less.1) };
-        let page = read(way);
-        assert!(
-            page.slanted.is_empty() && page.guides.len() == 1,
-            "{near}: a hair less is along the axis: {way:?}: {:?} {:?}",
-            page.guides,
-            page.slanted
-        );
+    // With a unit run, a tilt t needs a rise of t / sqrt(1 - t²). Use this platform's length to set the three rises.
+    // A one-step change in the rise is too small to change that length. Check each normalized input before reading the guide.
+    let limit = 0.001_f64;
+    let run = std::hint::black_box(1.0_f64); // Evaluate hypot with the same runtime math as the page reader.
+    let length = run.hypot(limit / (1.0 - limit * limit).sqrt());
+    for (tilt, on_axis) in [(limit.next_down(), true), (limit, false), (limit.next_up(), false)] {
+        let rise = tilt * length;
+        for (way, axis) in [((run, rise), Axis::Y), ((-run, -rise), Axis::Y), ((rise, run), Axis::X), ((-rise, -run), Axis::X)] {
+            assert_eq!(rise / way.0.hypot(way.1), tilt, "{way:?}");
+            let doc = page_of_shapes(vec![infinite_guide(1, (4.0, 5.0), (0.0, 0.0), way)]);
+            let page = SnapPage::read(&doc, 1).unwrap();
+            if on_axis {
+                assert!(matches!(page.guides.as_slice(), [g] if g.axis == axis) && page.slanted.is_empty(), "{way:?}: {:?}", page.guides);
+            } else {
+                assert!(page.guides.is_empty() && page.slanted.len() == 1, "{way:?}: {:?}", page.slanted);
+            }
+        }
     }
 }
 

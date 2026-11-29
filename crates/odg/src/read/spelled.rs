@@ -3,7 +3,7 @@
 //! The cells say more than a style stated, and in other forms: a `Character` row of `IX` 1 or more holds every cell its chain resolves (the size always), and the cell `Style` is one number whose
 //! bits stand for the weight, the style, the small caps and the complex script's two. A writer that says the attributes from the cells writes the size a bold span never stated and all five of the
 //! `Style` group where the file stated the weight alone. And a paragraph style's text properties read as the cells of the `Character` row its text outside the spans has, so
-//! that the writer wrote them as a span round the text and carried the text in DiaCraft's data. Two kinds of value are held, each only in the slots the writers of 0.2 never held values of that kind in
+//! that the writer wrote them as a span round the text and carried the text in DiaCraft's data. Two kinds of text-property value are held, each only in the slots the writers of 0.2 never held values of that kind in
 //! (they pick a paragraph's values by the kind of their group, so an older build leaves them be):
 //!
 //! * **A run's statement of a group** ([`run_values`]): a value for each group of the run's row where the automatic text style's statement and the cells part ways. The groups [`RUN_GROUPS`]
@@ -16,6 +16,8 @@
 //!   and takes a stretch of the paragraph's text that is on that row for the paragraph's own, which needs no span. A face is named as the file named it: the part's declarations of faces are
 //!   written back as they were read.
 //!
+//! A bullet paragraph can also state its own horizontal indents. [`Spelling::hold_list_indents`] keeps each declared length beside the cell it shares with the list level.
+//!
 //! **Cost.** A style is looked at once for each row it is used with ([`Spelling`] keeps the values, so that a style of a million uses is one look): each look is a style step, and its values are
 //! charged then by their attributes and bytes; each use is charged by the number of values it is given, by the caller, before they are copied (an attribute list is shared, so a copy is a record).
 
@@ -27,6 +29,7 @@ use diacraft_doc::{HeldStyleValue, Passthrough, RawAttrs, Row, TextGroup, stamp_
 use super::Reader;
 use super::names::Ns;
 use super::styles::{Family, Kind, P, StyleSet, text_attribute};
+use super::typed::Typed;
 use super::units;
 use crate::error::OdgError;
 
@@ -98,9 +101,53 @@ fn value(group: TextGroup, stamp: Option<diacraft_doc::Stamp>, stated: &[(TextGr
 pub(crate) struct Spelling {
     runs: HashMap<(usize, Option<u32>), Vec<HeldStyleValue>>,
     paragraphs: HashMap<(Option<usize>, Option<u32>), Vec<HeldStyleValue>>,
+    list_indents: HashMap<usize, Vec<HeldStyleValue>>,
 }
 
 impl Spelling {
+    /// A bullet row writes its horizontal indents on a generated list level. When reusing the source list, its paragraph
+    /// style needs its own declarations too. The level may give the same cell a different value, so retain the stated length.
+    pub(crate) fn hold_list_indents(
+        &mut self,
+        r: &mut Reader,
+        set: &StyleSet,
+        at: usize,
+        row: &Row,
+        held: &mut Vec<HeldStyleValue>,
+    ) -> Result<(), OdgError> {
+        let templates = match self.list_indents.entry(at) {
+            Entry::Occupied(found) => found.into_mut(),
+            Entry::Vacant(slot) => {
+                let Some(style) = set.get(at).filter(|s| s.family == Family::Paragraph && !s.common) else { return Ok(()) };
+                r.style_step();
+                let mut made = Vec::new();
+                for (p, prop) in style.props(Kind::Paragraph) {
+                    let (group, name) = match p {
+                        P::MarginLeft => (TextGroup::IndLeft, "fo:margin-left"),
+                        P::TextIndent => (TextGroup::IndFirst, "fo:text-indent"),
+                        _ => continue,
+                    };
+                    if matches!(prop.typed, Typed::Length(Some(_))) {
+                        made.push(HeldStyleValue {
+                            group,
+                            stamp: None,
+                            attrs: RawAttrs::from_pairs([(name, prop.text.as_str())]),
+                            kept: Passthrough::new(),
+                        });
+                    }
+                }
+                charge_once(r, &made)?;
+                slot.insert(made)
+            }
+        };
+        r.take_items(templates.len().saturating_mul(super::cost::HELD))?;
+        held.extend(templates.iter().cloned().map(|mut value| {
+            value.stamp = Some(stamp_text_group(row, value.group));
+            value
+        }));
+        Ok(())
+    }
+
     /// The values a run whose automatic text style is the one at `at` and whose own `Character` row is `ix` (`row`, as the sheet holds it) is given: see the module documentation. A style used with
     /// a row is looked at once ([`Reader::style_step`]) and its values are charged then, by their attributes and bytes; the caller charges each use by their number.
     pub(crate) fn run(&mut self, r: &mut Reader, set: &StyleSet, at: usize, ix: Option<u32>, row: &Row) -> Result<&[HeldStyleValue], OdgError> {
@@ -151,7 +198,7 @@ fn charge_once(r: &mut Reader, made: &[HeldStyleValue]) -> Result<(), OdgError> 
 }
 
 /// Whether a font size as the file spelled it is one ODF 1.4 takes: a length or a percentage above 0.
-fn size_is_positive(text: &str) -> bool {
+pub(crate) fn size_is_positive(text: &str) -> bool {
     match text.strip_suffix('%') {
         Some(number) => units::decimal(number).is_some_and(|n| n > 0.0),
         None => units::length(text).is_some_and(|length| length.inches > 0.0),

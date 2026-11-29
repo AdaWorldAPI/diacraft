@@ -83,9 +83,12 @@ pub(crate) use connectors::{Boxed, Place};
 #[cfg(kani)]
 pub(crate) use connectors::{glue_row, own_glue_row};
 pub(crate) use custom::reads_no_glue_points;
+pub(crate) use shapes::MemberOutput;
 pub(crate) use shapes::text_turn_beside_flips;
 pub(crate) use shapes::{Affine, FrameRead, frame_read, transform_map, turn_beside_mirrors};
 pub(crate) use shapes::{Kindof, glue_box};
+pub(crate) use spelled::size_is_positive;
+pub(crate) use styles::reads as reads_text_attribute;
 
 /// The items a cell costs the document's total ([`Limits::max_items`]): what the VSDX reader charges for the same cell's markup (a `Cell`
 /// element and its `N`, `V` and `U` attributes, four XML items). At [`ITEM_BYTES`] an item that is 256 bytes: a cell's entry in its map
@@ -248,10 +251,22 @@ pub fn read_partial(bytes: &[u8], limits: &Limits) -> (Result<Document, OdgError
     }
 }
 
+/// Page source and ordinal of the member to measure, or of its group when the group's box can have changed.
+type MemberSelection = HashSet<(crate::index::PageSource, u32)>;
+
+/// Measure selected native outputs after all markup edits, using the normal reader's coordinates and limits.
+pub(crate) fn member_outputs(bytes: &[u8], limits: &Limits, wanted: MemberSelection) -> Result<Vec<MemberOutput>, OdgError> {
+    let mut r = Reader::new(limits);
+    r.member_outputs = Some((wanted, Vec::new()));
+    r.read_drawing(bytes)?.check_limits().map_err(OdgError::Model)?;
+    Ok(r.member_outputs.take().map(|(_, positions)| positions).unwrap_or_default())
+}
+
 /// Everything one read keeps: the caps and what is left of each, the report, and the formulas parsed so far.
 pub(crate) struct Reader<'l> {
     pub limits: &'l Limits,
     pub report: ReadReport,
+    member_outputs: Option<(MemberSelection, Vec<MemberOutput>)>,
     items_left: usize,
     cells_left: usize,
     shapes_left: usize,
@@ -316,6 +331,7 @@ impl<'l> Reader<'l> {
         Reader {
             limits,
             report: ReadReport::default(),
+            member_outputs: None,
             items_left: limits.max_items,
             cells_left: limits.max_cells,
             shapes_left: limits.max_shapes,

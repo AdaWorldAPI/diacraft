@@ -4,8 +4,11 @@
 //! none of its commands. This test starts the app, takes a screenshot through the control channel and checks that it holds
 //! the ribbon's colours: the top bar, the ribbon body and the File tab's accent, of the light theme or the dark one.
 //!
-//! It opens a window on this machine's screen for a few seconds, so it is not part of the suite: run it on a machine with a
-//! display, as the ignore message says.
+//! A second test says that a window tells a person of an earlier start that did not finish, once (`sentinel`; `startup_mark` and
+//! `startup_ready` hold the rest of it with no window).
+//!
+//! Each opens a window on this machine's screen for a few seconds, so they are not part of the suite: run them on a machine with a
+//! display, as the ignore messages say.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -116,4 +119,50 @@ fn the_window_draws_the_ribbon() {
     // The File tab is the smallest of the three: about 38 by 20 points, so 760 pixels at one pixel a point.
     let holds = |parts: &[(&str, usize); 3]| parts.iter().all(|(_, n)| *n >= 300);
     assert!(holds(&light) || holds(&dark), "a {width} by {height} screenshot without the ribbon's colours: light {light:?}, dark {dark:?}");
+}
+
+/// Starts the app with the settings folder `config`, waits until its window is ready (no mark is left), asks what its status bar says and quits it.
+fn notice_of_a_window(config: &Path) -> Value {
+    let port = free_port();
+    let mut app = App(Command::new(env!("CARGO_BIN_EXE_diacraft"))
+        .args(["--control", &port.to_string()])
+        .env_remove("DIACRAFT_NO_PREFS")
+        .env("DIACRAFT_CONFIG_DIR", config)
+        .env("DIACRAFT_NO_SPLASH", "1")
+        .env("DIACRAFT_NO_ERROR_BOX", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap());
+    let mut stream = connect(port, &mut app);
+    let marks = config.join("logs").join("starting");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while call(&mut stream, 1, "ui.inspect", json!({}))["frames"].as_u64().unwrap_or(0) < 3 || std::fs::read_dir(&marks).unwrap().next().is_some() {
+        assert!(Instant::now() < deadline, "30 s after it started, the window had not drawn its frames or still held a mark");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let notice = call(&mut stream, 2, "ui.inspect", json!({}))["notice"].clone();
+    call(&mut stream, 3, "app.quit", json!({}));
+    let quit_by = Instant::now() + Duration::from_secs(15);
+    while app.0.try_wait().unwrap().is_none() && Instant::now() < quit_by {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(app.0.try_wait().unwrap().is_some(), "the app did not quit in 15 s after app.quit");
+    notice
+}
+
+#[test]
+#[ignore = "opens the app's window on this machine's screen for a few seconds: cargo nextest run -p diacraft --run-ignored only -E 'test(a_window_says_a_start_that_did_not_finish_once)'"]
+fn a_window_says_a_start_that_did_not_finish_once() {
+    let config: PathBuf = std::env::temp_dir().join(format!("diacraft-window-start-{}", std::process::id()));
+    let marks = config.join("logs").join("starting");
+    std::fs::create_dir_all(&marks).unwrap();
+    // What a start that died leaves: a mark that no process holds.
+    std::fs::write(marks.join("1-1.start"), "0.0.1 2026-01-01T00:00:00.000Z\n").unwrap();
+    let first = notice_of_a_window(&config);
+    let second = notice_of_a_window(&config);
+    let _ = std::fs::remove_dir_all(&config);
+    assert!(first.as_str().is_some_and(|n| n.contains("The last start of DiaCraft did not finish")), "{first}");
+    assert!(!second.to_string().contains("did not finish"), "shown once, it is not said again: {second}");
 }

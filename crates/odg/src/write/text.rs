@@ -507,7 +507,7 @@ fn stands_for_too_much(tokens: &[Token], budget: usize) -> bool {
 }
 
 /// The reader's white space state between two characters: whether white space here adds nothing (the start, or a collapsed space was just written), and
-/// whether the last character written is a collapsed space (which the paragraph's end takes off).
+/// whether the last character written is a collapsed space (which the paragraph's end takes off when its run lays the file out).
 type State = (bool, bool);
 
 /// The state at the start of a paragraph.
@@ -540,8 +540,9 @@ struct Reading {
 }
 
 /// The characters a paragraph's tokens read as, white space collapsed as the reader collapses it: a run of spaces, tabs and line feeds of raw text (and of a
-/// field's characters) is one space, one at the start of the paragraph goes, and **the collapsed space that is the paragraph's last character goes** (a space
-/// that `text:s` stands for does not). **Nothing past `budget` characters is built**: a paragraph that stands for more (counted first) is `None`, and the
+/// field's characters) is one space, one at the start of the paragraph goes, and **the collapsed space that is the paragraph's last character goes when its run
+/// holds a tab, a line feed or a carriage return**, as the reader takes off the white space that lays the file out (a run of spaces alone stays, and so does a
+/// space that `text:s` stands for). **Nothing past `budget` characters is built**: a paragraph that stands for more (counted first) is `None`, and the
 /// reader's own cap on a paragraph's text is the most any file can be. With `build` false only the count and the places are made.
 fn reading(tokens: &[Token], budget: usize, build: bool) -> Option<Reading> {
     if stands_for_too_much(tokens, budget) {
@@ -553,11 +554,11 @@ fn reading(tokens: &[Token], budget: usize, build: bool) -> Option<Reading> {
     }
     let mut placed: Vec<(usize, usize, usize)> = Vec::new();
     let mut count = 0usize;
-    // The reader's state: a collapsed space was just written, or nothing was (the start), so that more white space adds nothing; and whether the last character
-    // is a collapsed space.
-    let (mut previous_space, mut trailing) = (true, false);
+    // The reader's state: a collapsed space was just written, or nothing was (the start), so that more white space adds nothing; and, while the last character
+    // is a collapsed space, whether its run lays the file out.
+    let (mut previous_space, mut trailing) = (true, None::<bool>);
     // The characters of raw text (or of a field), collapsed as the reader collapses them.
-    fn take(build: bool, chars: &[char], out: &mut String, count: &mut usize, previous_space: &mut bool, trailing: &mut bool) {
+    fn take(build: bool, chars: &[char], out: &mut String, count: &mut usize, previous_space: &mut bool, trailing: &mut Option<bool>) {
         for c in chars {
             if matches!(c, ' ' | '\t' | '\n' | '\r') {
                 if !*previous_space {
@@ -565,7 +566,10 @@ fn reading(tokens: &[Token], budget: usize, build: bool) -> Option<Reading> {
                         out.push(' ');
                     }
                     *count += 1;
-                    *trailing = true;
+                    *trailing = Some(false);
+                }
+                if let Some(lays_out) = trailing {
+                    *lays_out |= *c != ' ';
                 }
                 *previous_space = true;
             } else {
@@ -574,7 +578,7 @@ fn reading(tokens: &[Token], budget: usize, build: bool) -> Option<Reading> {
                 }
                 *count += 1;
                 *previous_space = false;
-                *trailing = false;
+                *trailing = None;
             }
         }
     }
@@ -593,7 +597,7 @@ fn reading(tokens: &[Token], budget: usize, build: bool) -> Option<Reading> {
                 }
                 count = count.saturating_add(space.len());
                 previous_space = false;
-                trailing = false;
+                trailing = None;
             }
             Token::Mark { .. } => {
                 placed.try_reserve(1).ok()?;
@@ -602,7 +606,7 @@ fn reading(tokens: &[Token], budget: usize, build: bool) -> Option<Reading> {
             Token::SpanOpen { .. } | Token::SpanClose { .. } => {}
         }
     }
-    if trailing {
+    if trailing == Some(true) {
         if build {
             out.pop();
         }
@@ -1698,7 +1702,9 @@ impl Editor<'_, '_> {
         // A node that is not in the part, or is not text, is no node to edit in place: the paragraph is written whole, and no text is made of nothing.
         let node = bytes.get(node_from..node_to).and_then(|b| std::str::from_utf8(b).ok())?;
         // The characters after the node read as they did: the node ends in the state it ended in. What the edit puts is read the same wherever it stands (a first
-        // or last space of it is `text:s`), and what is left of the node on each side of it reads as it did unless the edit takes the character before it.
+        // or last space of it is `text:s`), and what is left of the node on each side of it reads as it did unless the edit takes the character before it. **An
+        // edit that puts text and takes every character to the paragraph's end** (nothing but the ends of spans follows the node) leaves nothing after it to read, so
+        // how the node ended does not matter: it takes the space that ends the paragraph, and the span stays.
         let Some(Token::Text { chars: held, .. }) = tokens.get(at_node) else { return None };
         let (a_chars, b_chars) = (from - start_char, to - start_char);
         let (head_chars, tail_chars) = (held.get(..a_chars)?, held.get(b_chars..)?);
@@ -1711,17 +1717,19 @@ impl Editor<'_, '_> {
         if !with.is_empty() {
             now = (false, false);
         }
-        if walk(tail_chars, &mut now) != tail_chars.len() || now != was {
+        let ends_the_paragraph = to == old_len && tokens.iter().skip(at_node + 1).all(|t| matches!(t, Token::SpanClose { .. }));
+        if !(ends_the_paragraph && !with.is_empty()) && (walk(tail_chars, &mut now) != tail_chars.len() || now != was) {
             return None;
         }
         // Bytes of the characters before and after the edit inside the node.
         let at_byte = |k: usize| node.char_indices().nth(k).map_or(node.len(), |(b, _)| b);
         let (a, mut b) = (at_byte(from - start_char), at_byte(to - start_char));
         // **The white space that ends the paragraph goes with the characters the edit replaces when the edit reaches the paragraph's last one** (the milestone-1 rerun's item 3:
-        // a span's trailing space stayed after the new text, invisible, and the next read of it was right). The reader drops a collapsed space at the paragraph's end, so the
-        // characters the model has stop before it, and what the node holds after them is that space and nothing else: the bytes the edit replaces go on to the node's end.
-        // Only where nothing but the ends of spans follows the node (no element, no text, no field).
-        if to == old_len && tokens.iter().skip(at_node + 1).all(|t| matches!(t, Token::SpanClose { .. })) {
+        // a span's trailing space stayed after the new text, invisible, and the next read of it was right). The reader drops white space at the paragraph's end that lays the
+        // file out, so the characters the model has stop before it, and what the node holds after them is that space and nothing else: the bytes the edit replaces go on to the
+        // node's end. A run of spaces alone is a character of the model, and is replaced only when the edit takes it. Only where nothing but the ends of spans follows the
+        // node (no element, no text, no field).
+        if ends_the_paragraph {
             b = node.len();
         }
         let text = encode(&with, &pfx.text, &pfx.declare);
@@ -3270,10 +3278,12 @@ mod tests {
         let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
         assert_eq!(read_chars(&tokens, 8).as_deref(), Some("abcd   e"));
         assert_eq!(read_chars(&tokens, 7), None, "one character over the model's");
-        // A collapsed space at the end goes; a counted one does not (only white space the reader collapses is dropped).
-        let content = "abcd<text:s text:c=\"2\"/> ";
-        let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
-        assert_eq!(read_chars(&tokens, 6).as_deref(), Some("abcd  "));
+        // A run at the end that lays the file out goes, a run of spaces there is one space of the text, and a counted space never goes.
+        for (tail, read) in [("\n", "abcd  "), (" \n ", "abcd  "), ("\t", "abcd  "), (" ", "abcd   "), ("   ", "abcd   ")] {
+            let content = format!("abcd<text:s text:c=\"2\"/>{tail}");
+            let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
+            assert_eq!(read_chars(&tokens, 7).as_deref(), Some(read), "{tail:?}");
+        }
         // Raw white space is no such amplification: indentation of any length, however many characters, stands for what it reads as.
         let indented = format!("\n{}abcd\n{}", " ".repeat(500), " ".repeat(500));
         let (tokens, _) = tokenize(indented.as_bytes(), 0, indented.len(), &ns).unwrap();
@@ -3398,11 +3408,13 @@ mod tests {
         let places: Vec<(usize, usize)> = read.placed.iter().map(|(_, at, len)| (*at, *len)).collect();
         assert_eq!(places, [(2, 0), (3, 3), (6, 0), (6, 0)]);
         assert_eq!(read.total, 6);
-        // A mark after the white space that ends the paragraph is at the end, as the characters are one fewer than the count at the mark.
-        let content = "a <t:bookmark t:name=\"B\"/>";
-        let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
-        let read = reading(&tokens, 100, false).unwrap();
-        assert_eq!((read.total, read.placed.iter().map(|p| p.1).collect::<Vec<_>>()), (1, vec![1]));
+        // A mark after the white space that lays the file out at the paragraph's end is at the end, as the characters are one fewer than the count at the mark; after a
+        // space that ends the paragraph it is after that space.
+        for (content, total) in [("a\n<t:bookmark t:name=\"B\"/>", 1), ("a <t:bookmark t:name=\"B\"/>", 2)] {
+            let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
+            let read = reading(&tokens, 100, false).unwrap();
+            assert_eq!((read.total, read.placed.iter().map(|p| p.1).collect::<Vec<_>>()), (total, vec![total]), "{content:?}");
+        }
         // A mark at the start, before white space that goes: at 0.
         let content = " <t:bookmark t:name=\"B\"/> a";
         let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
@@ -3459,7 +3471,8 @@ mod tests {
             try_edit("<t:bookmark t:name=\"x\"/> ab", "ab", "aXb").is_none(),
             "a space the paragraph's start drops: the characters are not one to one"
         );
-        assert!(try_edit("ab <t:bookmark t:name=\"x\"/>", "ab", "abX").is_some(), "the space at the end goes, and stays gone");
+        assert!(try_edit("ab\n<t:bookmark t:name=\"x\"/>", "ab", "abX").is_some(), "the line feed at the end goes, and stays gone");
+        assert!(try_edit("ab <t:bookmark t:name=\"x\"/>", "ab ", "aX ").is_some(), "a space at the end stays");
         // A field before the text edited does not stop the edit, whatever it shows.
         assert!(try_edit("by <t:title>Ann</t:title> today", "by Ann today", "by Ann todayX").is_some());
         assert!(
@@ -3468,8 +3481,9 @@ mod tests {
         );
     }
 
-    /// The milestone-1 rerun's item 3: an edit in place that reaches the paragraph's last character takes the collapsed white space the reader dropped at the paragraph's
-    /// end with it (a span's trailing space stayed after the new text); an edit that stops before it, and one with anything after the node but the ends of spans, leave it.
+    /// The milestone-1 rerun's item 3: an edit in place that reaches the paragraph's last character takes the white space the reader dropped at the paragraph's end with it
+    /// (what a span held after its last character stayed after the new text); an edit that stops before it, and one with anything after the node but the ends of spans,
+    /// leave it. A space that ends the paragraph is a character of the model and goes only when the edit takes it.
     #[test]
     fn an_edit_in_place_that_reaches_the_paragraphs_last_character_takes_the_white_space_that_ends_it() {
         let ns = |n: &str| -> Option<&'static str> { Some(local_name(n.split_once(':')?.1)) };
@@ -3479,20 +3493,34 @@ mod tests {
             let view = |s: &str| View { chars: s.to_owned(), ..View::default() };
             Editor::in_place(content.as_bytes(), &tokens, &view(old), &view(new), &pfx)
         };
-        // `<t:span>` is 8 bytes: the node `Hello ` is bytes 8 to 14, and the model's text is `Hello`.
-        let span = "<t:span>Hello </t:span>";
-        assert_eq!(try_edit(span, "Hello", "World"), Some((8, 14, "World".to_owned())), "the whole text: the space goes with it");
-        assert_eq!(try_edit(span, "Hello", "Help"), Some((11, 14, "p".to_owned())), "the last characters: the space goes with them");
-        assert_eq!(try_edit(span, "Hello", "Hello!"), Some((13, 14, "!".to_owned())), "text typed at the end: the space is where it goes");
+        // `<t:span>` is 8 bytes: the node `Hello` and its line feed is bytes 8 to 14, and the model's text is `Hello`.
+        let span = "<t:span>Hello\n</t:span>";
+        assert_eq!(try_edit(span, "Hello", "World"), Some((8, 14, "World".to_owned())), "the whole text: the line feed goes with it");
+        assert_eq!(try_edit(span, "Hello", "Help"), Some((11, 14, "p".to_owned())), "the last characters: the line feed goes with them");
+        assert_eq!(try_edit(span, "Hello", "Hello!"), Some((13, 14, "!".to_owned())), "text typed at the end: the line feed is where it goes");
         assert_eq!(try_edit(span, "Hello", "Hell"), Some((12, 14, String::new())), "the last character taken out");
-        assert_eq!(try_edit(span, "Hello", "Jello"), Some((8, 9, "J".to_owned())), "an edit that stops before the last character leaves the space");
+        assert_eq!(
+            try_edit(span, "Hello", "Jello"),
+            Some((8, 9, "J".to_owned())),
+            "an edit that stops before the last character leaves the line feed"
+        );
         // A run of two spans, the last one's space: the same, in the last.
-        let two = "<t:span>Hello</t:span><t:span> there </t:span>";
+        let two = "<t:span>Hello</t:span><t:span> there\n</t:span>";
         assert_eq!(try_edit(two, "Hello there", "Hello you"), Some((31, 37, "you".to_owned())), "the last span's node to its end");
         assert_eq!(try_edit(two, "Hello there", "Jello there"), Some((8, 9, "J".to_owned())), "the first span, which does not reach the end");
         // Anything after the node but the end of a span stops it (a text after the node is no case: the edit would not reach the paragraph's last character).
-        let element = "<t:span>Hello </t:span><t:bookmark t:name=\"x\"/>";
-        assert_eq!(try_edit(element, "Hello", "World"), Some((8, 13, "World".to_owned())), "an element after: the space stays");
+        let element = "<t:span>Hello\n</t:span><t:bookmark t:name=\"x\"/>";
+        assert_eq!(try_edit(element, "Hello", "World"), Some((8, 13, "World".to_owned())), "an element after: the line feed stays");
+        // A space that ends the paragraph is the model's: an edit before it leaves it, and an edit that takes it takes its byte.
+        let spaced = "<t:span>Hello </t:span>";
+        assert_eq!(try_edit(spaced, "Hello ", "World "), Some((8, 13, "World".to_owned())));
+        assert_eq!(try_edit(spaced, "Hello ", "World"), Some((8, 14, "World".to_owned())), "the whole text, its space with it");
+        assert_eq!(try_edit(spaced, "Hello ", "Hello !"), Some((14, 14, "!".to_owned())), "typed after the space");
+        assert_eq!(
+            try_edit(spaced, "Hello ", "Hello"),
+            None,
+            "the space alone taken out puts nothing after the word: the paragraph is written whole"
+        );
         // A paragraph whose last node holds no white space at its end is unchanged by it.
         assert_eq!(try_edit("<t:span>Hello</t:span>", "Hello", "World"), Some((8, 13, "World".to_owned())));
     }
@@ -3512,13 +3540,15 @@ mod tests {
         assert_eq!(state, START);
         let mut state = (false, false);
         assert_eq!(walk(&word(" x"), &mut state), 2, "a space after a character counts");
-        // A field whose text ends in a space that the paragraph's end takes off is shorter by it: the element at the end shows what is left.
+        // A field whose text ends in a line feed that the paragraph's end takes off is shorter by it: the element at the end shows what is left. One that ends in a space
+        // keeps it, as the reader keeps a field's characters.
         let ns = |n: &str| -> Option<&'static str> { Some(local_name(n.split_once(':')?.1)) };
-        let content = "x<t:title>Ann </t:title>";
-        let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
-        let read = reading(&tokens, 100, true).unwrap();
-        assert_eq!((read.chars.as_str(), read.total), ("xAnn", 4));
-        assert_eq!(read.placed.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(1, 3)], "the field shows `Ann` and not `Ann `");
+        for (content, chars, shown) in [("x<t:title>Ann\n</t:title>", "xAnn", 3), ("x<t:title>Ann </t:title>", "xAnn ", 4)] {
+            let (tokens, _) = tokenize(content.as_bytes(), 0, content.len(), &ns).unwrap();
+            let read = reading(&tokens, 100, true).unwrap();
+            assert_eq!((read.chars.as_str(), read.total), (chars, chars.len()), "{content:?}");
+            assert_eq!(read.placed.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(1, shown)], "{content:?}");
+        }
     }
 
     #[test]

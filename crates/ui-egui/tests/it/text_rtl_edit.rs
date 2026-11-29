@@ -1,21 +1,23 @@
 //! The text box edits a right-to-left paragraph right to left, as the drawing shows it.
 //!
-//! A paragraph whose `Flags` is 1 stands against the right of the box when its alignment is 0 and against the left when it is 2, the start indent is on its
-//! right and the stop indent on its left, the first word of a line is the rightmost, and the caret keeps to the screen: Left and Right move it visually,
-//! Home and End go to the first and the last character of the row. Text with no right-to-left paragraph and no right-to-left letter is laid out as it
-//! always was (the box's text centred, one face and one size).
+//! A paragraph whose `Flags` is 1 stands against the right of the text block when its alignment is 0 and against the left when it is 2, inside the block's margins, the start indent
+//! on its right and the stop indent on its left, the first word of a line is the rightmost, and the caret keeps to the screen: Left and Right move it visually, Home and End go to
+//! the first and the last character of the row. The rows are laid out as the drawing lays them out, a paragraph that reads left to right by its own
+//! alignment too.
 //!
-//! The box's faces are the window's: Hack and Ubuntu Light carry no Hebrew and no Arabic, so every window here is given a face that has the letters the
-//! tests type (as the window is given one from the machine at run time, `fonts.rs`), and no glyph is ever missing.
+//! The faces of egui's own galley, whose letters are never seen, are Hack and Ubuntu Light, which carry no Hebrew and no Arabic, so every window here is given a face that has the
+//! letters the tests type (as the window is given one from the machine at run time, `fonts.rs`), and egui's harness never meets a letter with no glyph.
 
 use std::sync::Arc;
 
+use diacraft_engine::measure::SharedFonts;
+use diacraft_fonts::FontDb;
 use diacraft_fonts::synth::SynthFont;
 use diacraft_ui_egui::fonts::{font_definitions, strong_family};
 use egui::{Event, FontData, FontFamily, FontId, Key, Modifiers, Pos2, Rect};
 use serde_json::json;
 
-use crate::editing::{click_at, edit_window, key};
+use crate::editing::{click_at, edit_window, edit_window_with, key};
 use crate::support::{Rest, Window, click, move_to, run_command};
 
 const WIDE: [f32; 2] = [1280.0, 900.0];
@@ -113,11 +115,22 @@ fn caret_now(w: &Window) -> f32 {
     w.state().edited_text_caret().expect("the box has the keyboard and has been drawn").center().x
 }
 
-/// How far the room of the text is from the left and from the right edge of the box.
-fn margins(w: &Window) -> (f32, f32) {
-    let outer = w.state().element("shape.text").expect("the box is drawn").rect;
+/// How far in from the left and the right of the text block the rows stand with no indent: the margins of the shape edited (`LeftMargin`, `RightMargin`), at 96 points to the inch.
+fn margins(w: &mut Window) -> (f32, f32) {
+    let id = w.state().edited_text_shape().expect("a shape is edited");
+    let page = page_id(w);
+    let mut inset = |cell: &str| {
+        let read = w.state_mut().execute("sheet.cell", &json!({"id": id, "page": page, "cell": cell})).unwrap();
+        read["value"].as_f64().unwrap_or_else(|| panic!("{cell}: {read}")) as f32 * 96.0
+    };
+    (inset("LeftMargin"), inset("RightMargin"))
+}
+
+/// The room of the rows: the text block less its margins, left and right.
+fn room(w: &mut Window) -> (f32, f32) {
+    let (left, right) = margins(w);
     let area = w.state().edited_text_area().expect("the box has been drawn");
-    (area.left() - outer.left(), outer.right() - area.right())
+    (area.left() + left, area.right() - right)
 }
 
 /// The characters selected, which for a caret are one place twice.
@@ -148,29 +161,17 @@ fn a_left_to_right_paragraph_puts_what_ends_it_on_the_right() {
     assert!(after_mark > before_a, "the end of the text ({after_mark}) is right of the start of `abc` ({before_a})");
 }
 
-/// Alignment 0 puts the rows against the right of the box, 2 against the left, and 1 between, as the drawing has them.
+/// Alignment 0 puts the rows against the right of the block, 2 against the left, and 1 between, as the drawing has them.
 #[test]
 fn alignment_is_mirrored_in_a_right_to_left_paragraph() {
     for (align, name) in [("left", "0"), ("right", "2"), ("center", "1")] {
-        let w = editing(HEBREW, 3.0, Para { align: Some(align), ..RTL });
+        let mut w = editing(HEBREW, 3.0, Para { align: Some(align), ..RTL });
+        let (start, end) = room(&mut w);
         let (area, left, right) = extent(&w);
         match name {
-            "0" => assert!(
-                (area.right() - right).abs() < 1.5,
-                "alignment 0 stands against the right: the row ends at {right}, the room at {}",
-                area.right()
-            ),
-            "2" => assert!(
-                (left - area.left()).abs() < 1.5,
-                "alignment 2 stands against the left: the row starts at {left}, the room at {}",
-                area.left()
-            ),
-            _ => assert!(
-                ((left + right) / 2.0 - area.center().x).abs() < 1.5,
-                "alignment 1 is centred: {left} to {right} in {} to {}",
-                area.left(),
-                area.right()
-            ),
+            "0" => assert!((end - right).abs() < 1.5, "alignment 0 stands against the right: the row ends at {right}, the room at {end}"),
+            "2" => assert!((left - start).abs() < 1.5, "alignment 2 stands against the left: the row starts at {left}, the room at {start}"),
+            _ => assert!(((left + right) / 2.0 - area.center().x).abs() < 1.5, "alignment 1 is centred: {left} to {right} in {area:?}"),
         }
     }
 }
@@ -196,18 +197,21 @@ fn an_empty_right_to_left_paragraph_has_its_caret_at_the_right() {
 
 // ---- indents -------------------------------------------------------------------------------------------------------------------------
 
-/// The start indent (`IndLeft`) is on the right and the stop indent (`IndRight`) on the left: half an inch and a quarter, at 96 pixels to the inch. The room of the
-/// text is that much further in from the box's sides than it is with no indent, and the rows stand against the right of it.
+/// The start indent (`IndLeft`) is on the right and the stop indent (`IndRight`) on the left: half an inch and a quarter, at 96 points to the inch. The rows stand that much
+/// further in from the block's sides.
 #[test]
 fn the_start_indent_is_on_the_right_and_the_stop_indent_on_the_left() {
-    let plain = editing(HEBREW, 3.0, Para { align: Some("left"), ..RTL });
-    let (left0, right0) = margins(&plain);
-    let w = editing(HEBREW, 3.0, Para { align: Some("left"), ind_left: Some(0.5), ind_right: Some(0.25), ..RTL });
-    let (left, right) = margins(&w);
-    assert!((right - right0 - 48.0).abs() < 2.5, "the start indent (half an inch) is on the right: {} more than with none", right - right0);
-    assert!((left - left0 - 24.0).abs() < 2.5, "the stop indent (a quarter) is on the left: {} more than with none", left - left0);
-    let (area, _, row_right) = extent(&w);
-    assert!((area.right() - row_right).abs() < 1.5, "and the row stands against the right of the room that is left");
+    // A right-to-left paragraph's start is its right: alignment 0 stands against it, and 2 against the stop on the left.
+    for (align, want_right) in [("left", true), ("right", false)] {
+        let mut w = editing(HEBREW, 3.0, Para { align: Some(align), ind_left: Some(0.5), ind_right: Some(0.25), ..RTL });
+        let (start, end) = room(&mut w);
+        let (_, left, right) = extent(&w);
+        if want_right {
+            assert!((end - right - 48.0).abs() < 1.5, "the start indent (half an inch) is on the right: the row ends {} in", end - right);
+        } else {
+            assert!((left - start - 24.0).abs() < 1.5, "the stop indent (a quarter) is on the left: the row starts {} in", left - start);
+        }
+    }
 }
 
 // ---- the caret ------------------------------------------------------------------------------------------------------------------------
@@ -378,19 +382,19 @@ fn a_drag_selects_from_where_it_started() {
 
 // ---- left to right and mixed paragraphs ----------------------------------------------------------------------------------------------
 
-/// A paragraph with no right-to-left letter and `Flags` 0 is laid out as the box always laid out text: the rows centred in the room, whatever the alignment cell
-/// says (the box has one face and one alignment, and that is not changed for left-to-right text).
+/// A paragraph with no right-to-left letter and `Flags` 0 is laid out by its own alignment, as the drawing shows it.
 #[test]
-fn a_left_to_right_paragraph_is_laid_out_as_it_always_was() {
+fn a_left_to_right_paragraph_follows_its_alignment() {
     for align in ["left", "right", "center"] {
-        let w = editing("one two three", 3.0, Para { flags: Some(0), align: Some(align), ..Para::default() });
+        let mut w = editing("one two three", 3.0, Para { flags: Some(0), align: Some(align), ..Para::default() });
+        let (start, end) = room(&mut w);
         let (area, left, right) = extent(&w);
-        assert!(
-            ((left + right) / 2.0 - area.center().x).abs() < 1.5,
-            "alignment {align}: the row ({left} to {right}) is centred in the room ({} to {})",
-            area.left(),
-            area.right()
-        );
+        let off = match align {
+            "left" => left - start,
+            "right" => end - right,
+            _ => (left + right) / 2.0 - area.center().x,
+        };
+        assert!(off.abs() < 1.5, "alignment {align}: the row ({left} to {right}) is {off} from its place in {start} to {end}");
     }
 }
 
@@ -438,30 +442,34 @@ fn an_input_method_composes_in_a_right_to_left_paragraph() {
     assert!((area.right() - right).abs() < 40.0, "the row is still at the right: {right} in a room that ends at {}", area.right());
 }
 
-/// A letter pair that the face joins into one glyph is shaped in the box: two characters, one glyph, in a right-to-left paragraph as in a left-to-right one.
+/// A letter pair that the face joins into one glyph by a required ligature is shaped in the editor as the drawing shapes it: two characters, one glyph, in a right-to-left paragraph.
+/// (The drawing makes no optional ligature, and so the editor makes none either.)
 #[test]
 fn shaping_is_kept() {
-    let mut w = edit_window(WIDE);
-    let mut definitions = font_definitions();
+    // The drawing's faces: the bundled ones and a face that joins lam and alef.
     let mut face = SynthFont::new("Test Joining Face").chars(LETTERS, ADVANCE);
     face.ligatures.push(('\u{644}', '\u{627}', 700));
-    definitions.font_data.insert("Test-Join".to_owned(), Arc::new(FontData::from_owned(face.build())));
-    for family in [FontFamily::Proportional, strong_family()] {
-        definitions.families.entry(family).or_default().push("Test-Join".to_owned());
-    }
-    w.ctx.set_fonts(definitions);
-    w.step();
+    face.ligature_feature = *b"rlig";
+    let mut db = FontDb::bundled();
+    assert_eq!(db.add_font_data(face.build()).added, 1);
+    let fonts = SharedFonts::ready(Arc::new(db));
+    let mut w = edit_window_with(WIDE, |app| app.with_font_watch(fonts));
+    with_script_faces(&mut w);
     let page = page_id(&w);
     let made =
         w.state_mut().execute("text.box", &json!({"page": page, "x": 3.0, "y": 6.0, "width": 3.0, "height": 1.0, "text": "\u{644}\u{627}"})).unwrap();
     let id = made["id"].as_u64().unwrap() as u32;
-    run_command(&mut w, "text.format", json!({"ids": [id], "page": page, "direction": "rtl", "align": "left"}));
+    run_command(
+        &mut w,
+        "text.format",
+        json!({"ids": [id], "page": page, "direction": "rtl", "align": "left", "font": "Test Joining Face", "size": 12}),
+    );
     click_at(&mut w, 3.0, 6.0);
     key(&mut w, Key::F2, Modifiers::NONE);
     w.rest();
     let rows = w.state().edited_text_rows();
     let width = rows.iter().map(|(rect, _)| rect.width()).fold(0.0, f32::max);
-    // The font is 16 pixels at 100%: two letters side by side are 2 x 9.6 wide, the joined pair 700 thousandths of an em, 11.2.
+    // 12 points are 16 points of the screen at 100%: two letters side by side are 2 x 9.6 wide, the joined pair 700 thousandths of an em, 11.2.
     assert!((width - 11.2).abs() < 1.0, "the two letters are one joined glyph, {width} wide");
 }
 
@@ -511,8 +519,8 @@ fn a_face_serves_the_script_it_has_and_only_a_plain_upright_one_is_taken() {
 
 // ---- paragraphs of both directions in one shape -------------------------------------------------------------------------------------
 
-/// A shape with a paragraph that reads right to left and one that reads left to right: one job has one direction, so each paragraph takes its own from its
-/// first strong letter and its alignment 0 is its own start: the short Hebrew line stands against the right of the long Latin one, and the Latin one at the left.
+/// A shape with a paragraph that reads right to left and one that reads left to right: each paragraph takes its own direction, and its alignment 0 is its own start, the right of
+/// the block for the Hebrew line and the left of it for the Latin one.
 #[test]
 fn paragraphs_of_both_directions_each_start_on_their_own_side() {
     let latin = "abcdefghijklmnopqrstuvwxyz abc";
@@ -523,13 +531,8 @@ fn paragraphs_of_both_directions_each_start_on_their_own_side() {
     key(&mut w, Key::F2, Modifiers::NONE);
     w.rest();
     let rows = w.state().edited_text_rows();
-    let area = w.state().edited_text_area().expect("the box has been drawn");
     assert_eq!(rows.len(), 2, "two rows: {rows:?}");
-    assert!((rows[1].0.left() - area.left()).abs() < 1.5, "the Latin row stands at the left ({} in a room from {})", rows[1].0.left(), area.left());
-    assert!(
-        (rows[0].0.right() - rows[1].0.right()).abs() < 1.5,
-        "the Hebrew row stands against the right of the widest row ({} and {})",
-        rows[0].0.right(),
-        rows[1].0.right()
-    );
+    let (start, end) = room(&mut w);
+    assert!((rows[1].0.left() - start).abs() < 1.5, "the Latin row stands at the left ({} in a room from {start})", rows[1].0.left());
+    assert!((rows[0].0.right() - end).abs() < 1.5, "the Hebrew row stands at the right ({} in a room to {end})", rows[0].0.right());
 }

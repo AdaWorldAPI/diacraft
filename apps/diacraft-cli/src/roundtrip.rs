@@ -32,7 +32,7 @@ pub(crate) use native::half_of;
 
 use std::path::Path;
 
-use diacraft_doc::{Document, Page, Shape, ShapeList, Sheet};
+use diacraft_doc::{Document, Master, Owner, Page, Resolver, Shape, ShapeList, ShapeRef, Sheet, SheetRef, alt_text};
 use diacraft_engine::file::{package_file_cap, read_file};
 use diacraft_engine::memory::{self, Hold};
 use diacraft_engine::{EngineError, Session};
@@ -262,18 +262,54 @@ enum Written {
     /// read has no part until a file is written, and the file read back gives it one), and **what the file says of itself** (the slot of the elements the model has no field for) **of a page or
     /// master that held none**: a thing made in DiaCraft has no file's bookkeeping until a file is written. A slot that held something must come back equal.
     Trip,
+    /// A trip whose final Save As writes a VSDX stencil. Each absent master prompt must come back with its value.
+    StencilTrip,
+}
+
+/// The final Save As of a fresh native visit has the edited drawing as its source. Its authored prompts (even empty ones) are already in
+/// `expected`. Derive only the missing prompts on this side of the comparison, in master order, before comparing every attribute.
+fn expect_stencil_prompts(before: &Document, expected: &mut [Master]) {
+    let resolver = Resolver::new(before);
+    let mut seen = std::collections::HashSet::new();
+    for master in expected {
+        let first = seen.insert(master.id);
+        if master.raw.get("Prompt").is_some() {
+            continue;
+        }
+        // Only the first master of an ID is addressable by that ID. Another row of the same ID still has its own names.
+        let description = first.then(|| master_description(&resolver, master)).flatten();
+        let name = [master.name.as_deref(), master.name_u.as_deref()].into_iter().flatten().find(|s| !s.trim().is_empty());
+        if let Some(prompt) = description.or(name) {
+            let value: String = prompt
+                .chars()
+                .take(diacraft_engine::draw::alt_text::MAX_TEXT_CHARS)
+                .map(|c| if diacraft_container::xml::xml_char(c) { c } else { '\u{fffd}' })
+                .collect();
+            master.raw.push("Prompt", &value);
+        }
+    }
+}
+
+/// Only a master with one live top-level shape has an unambiguous alt-text description.
+fn master_description<'a>(resolver: &Resolver<'a>, master: &Master) -> Option<&'a str> {
+    let mut live = master.shapes.iter().enumerate().filter(|(_, shape)| !shape.del);
+    let (Some((at, _)), None) = (live.next(), live.next()) else { return None };
+    let shape = ShapeRef::top(Owner::Master(master.id), u32::try_from(at).ok()?);
+    let description = alt_text::read(resolver, &SheetRef::Shape(shape)).description;
+    description.has_text().then_some(description.text)
 }
 
 /// Whether the file read back is the file read, but for what a save writes of its own ([`Written`]; and the times).
 fn compare_models(before: &Document, after: &Document, written: Written) -> Value {
     let mut differ: Vec<String> = Vec::new();
+    let trip = written != Written::RelIds;
     let page_rows = |doc: &Document| -> Vec<Page> {
         doc.pages
             .iter()
             .map(|p| {
                 let mut p = (**p).clone();
                 p.rel_id = None;
-                if written == Written::Trip {
+                if trip {
                     p.part_name = None;
                 }
                 p
@@ -281,7 +317,7 @@ fn compare_models(before: &Document, after: &Document, written: Written) -> Valu
             .collect()
     };
     let (a, mut b) = (page_rows(before), page_rows(after));
-    if written == Written::Trip {
+    if trip {
         for (x, y) in a.iter().zip(b.iter_mut()) {
             if x.ext.is_empty() {
                 y.ext = Default::default();
@@ -294,21 +330,24 @@ fn compare_models(before: &Document, after: &Document, written: Written) -> Valu
         }
         differ.extend(a.iter().zip(&b).filter(|(x, y)| x != y).map(|(x, _)| format!("page {}", x.id)));
     }
-    let masters = |doc: &Document| -> Vec<diacraft_doc::Master> {
+    let masters = |doc: &Document| -> Vec<Master> {
         doc.masters
             .iter()
             .map(|m| {
                 let mut m = (**m).clone();
                 m.rel_id = None;
-                if written == Written::Trip {
+                if trip {
                     m.part_name = None;
                 }
                 m
             })
             .collect()
     };
-    let (a, mut b) = (masters(before), masters(after));
-    if written == Written::Trip {
+    let (mut a, mut b) = (masters(before), masters(after));
+    if written == Written::StencilTrip {
+        expect_stencil_prompts(before, &mut a);
+    }
+    if trip {
         for (x, y) in a.iter().zip(b.iter_mut()) {
             if x.ext.is_empty() {
                 y.ext = Default::default();
@@ -508,5 +547,42 @@ mod tests {
         let mut emptied = written.clone();
         Arc::make_mut(emptied.pages.get_mut(0).unwrap()).shapes = ShapeList::default();
         assert_eq!(compare_models(&before, &emptied, Written::Trip)["equal"], false);
+    }
+
+    #[test]
+    fn stencil_trip_requires_each_rows_own_prompt_and_keeps_the_rest_of_the_model_comparison() {
+        use diacraft_doc::RawAttrs;
+        use diacraft_testkit::package::{MasterSpec, VsdxBuilder, shape};
+        use std::sync::Arc;
+
+        let description = r#"<Section N="User"><Row N="visAltDescription"><Cell N="Value" V="First description" U="STR"/></Row></Section>"#;
+        let bytes = VsdxBuilder::new()
+            .master(MasterSpec::new(7, "First").shapes(&shape(1, description)))
+            .master(MasterSpec::new(7, "Second").shapes(&shape(1, "")))
+            .master(MasterSpec::new(8, "Named").attrs(r#" Prompt="Authored" Hidden="0""#))
+            .master(MasterSpec::new(9, "Empty").attrs(r#" Prompt="""#))
+            .build();
+        let (before, _) = diacraft_vsdx::read(&bytes, &Default::default()).unwrap();
+        let mut after = before.clone();
+        for (at, text) in ["First description", "Second"].into_iter().enumerate() {
+            Arc::make_mut(after.masters.get_mut(at).unwrap()).raw.push("Prompt", text);
+        }
+        assert_eq!(compare_models(&before, &after, Written::StencilTrip)["equal"], true);
+        assert_eq!(compare_models(&before, &after, Written::Trip)["equal"], false, "a non-stencil trip");
+        assert_eq!(compare_models(&before, &after, Written::RelIds)["equal"], false, "the plain comparison");
+        assert_eq!(compare_models(&before, &before, Written::StencilTrip)["equal"], false, "missing required prompts");
+        for (at, attrs) in [
+            (0, vec![("Prompt", "First")]),                     // A name in place of the description.
+            (1, vec![("Prompt", "First description")]),         // A second row taking another row's text.
+            (2, vec![("Prompt", "Named"), ("Hidden", "0")]),    // An authored prompt overwritten.
+            (2, vec![("Prompt", "Authored"), ("Hidden", "1")]), // Unrelated metadata changed.
+            (3, vec![]),                                        // An authored empty prompt lost.
+            (3, vec![("Prompt", "Empty")]),                     // An authored empty prompt overwritten.
+        ] {
+            let mut wrong = after.clone();
+            Arc::make_mut(wrong.masters.get_mut(at).unwrap()).raw = RawAttrs::from_pairs(attrs);
+            let report = compare_models(&before, &wrong, Written::StencilTrip);
+            assert_eq!(report["differ"], json!([format!("master {}", before.masters.get(at).unwrap().id)]));
+        }
     }
 }

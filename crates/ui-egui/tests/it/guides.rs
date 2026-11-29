@@ -313,9 +313,10 @@ fn a_metric_drawing_at_one_to_a_hundred_places_guides_and_grid_at_its_scale() {
     let settings = diacraft_ui_egui::canvas::page_drawing::page_settings(w.state().session().document().unwrap(), page).unwrap();
     assert_eq!(settings.ruler_unit, diacraft_units::Unit::Millimetre);
     assert!(near(settings.drawing_scale, 0.01, 1e-9), "{settings:?}");
-    // In drawing inches at 96 points to a paper inch: 32 drawing inches (0.32 paper) is the smallest eighth times a power of two 16 points
-    // apart; across A4's 11.69 inches, 37 lines (the window's own grid drew 0.25 paper inch, 47 lines).
-    assert_eq!(w.state().canvas_report().grid_lines.0, 37, "{:?}", w.state().canvas_report());
+    // The grid in the drawing's millimetres at its scale: at 96 points to a paper inch a drawing millimetre is 0.038 points, so the major is
+    // 1,000 mm and the finest 500 mm, 0.197 inch of paper (the window's own grid drew 0.25 paper inch, which knew nothing of the scale).
+    let x = w.state().canvas_report().grid[0].expect("a grid across");
+    assert!(near(x.lines.pitch, 500.0 / 25.4 / 100.0, 1e-9) && x.per_major == 2, "{x:?}");
     // A vertical guide out of the left ruler, let go 2 inches of paper from the page's left edge: 200 inches of the drawing, 5080 mm on the ruler.
     let left = element_center(&w, "canvas.ruler.left");
     let to = at(&w, 2.0, 4.0);

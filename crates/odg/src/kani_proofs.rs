@@ -879,3 +879,42 @@ fn the_annotations_after_a_save_are_those_kept_and_then_those_written() {
     kani::cover!((kept > 0) & (after > kept), "kept and written");
     kani::cover!(after == u32::MAX, "held at the largest");
 }
+
+/// A member compares one measured frame axis in inches, using a strict tolerance.
+/// Compare the two signed directions and keep the nonfinite-input policy explicit.
+#[kani::proof]
+fn member_axis_witness_is_symmetric_and_rejects_nonfinite_inputs() {
+    use crate::ext::{member_positions::moved, tier3::FRAME_TOLERANCE};
+    let (a, b): (f64, f64) = kani::any();
+    assert!(!moved(a, a));
+    let changed = moved(a, b);
+    assert_eq!(changed, moved(b, a));
+    if a.is_finite() && b.is_finite() {
+        let delta = b - a;
+        assert_eq!(changed, delta < -FRAME_TOLERANCE || delta > FRAME_TOLERANCE);
+        if delta.is_infinite() {
+            assert!(changed);
+        }
+    } else {
+        assert!(!changed);
+    }
+    kani::cover!((a.is_nan()) & (!changed), "NaN gives no movement evidence");
+    kani::cover!((b.is_infinite()) & (!changed), "an infinite operand gives no movement evidence");
+    kani::cover!((a < 0.0) & (b > 0.0) & changed, "finite axes on opposite sides of zero");
+    kani::cover!((a == 0.0) & (b.to_bits() == 1) & (!changed), "smallest positive difference");
+}
+
+#[kani::proof]
+fn member_axis_witness_uses_a_strict_tolerance_and_accepts_overflowed_distance() {
+    use crate::ext::{member_positions::moved, tier3::FRAME_TOLERANCE};
+    let d: f64 = kani::any();
+    kani::assume(d.is_finite());
+    assert_eq!(moved(0.0, d), d.abs() > FRAME_TOLERANCE);
+    assert_eq!(moved(d, 0.0), d.abs() > FRAME_TOLERANCE);
+    let over = f64::from_bits(FRAME_TOLERANCE.to_bits() + 1);
+    assert!(!moved(0.0, FRAME_TOLERANCE) && !moved(0.0, -FRAME_TOLERANCE));
+    assert!(moved(0.0, over) && moved(0.0, -over));
+    assert!(moved(-f64::MAX, f64::MAX) && moved(f64::MAX, -f64::MAX));
+    kani::cover!(d == FRAME_TOLERANCE, "exact tolerance");
+    kani::cover!(d == -over, "one representable step beyond the negative threshold");
+}

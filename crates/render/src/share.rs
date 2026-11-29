@@ -166,6 +166,8 @@ struct Common<'a> {
     limits: Limits,
     cancel: Option<Cancel>,
     print: bool,
+    snap_strokes: bool,
+    omit_text: Option<(PageId, u32)>,
     /// The frame's clock, and the reading the frame began at.
     clock: crate::clock::Clock,
     start: std::time::Duration,
@@ -194,6 +196,8 @@ fn walk_unit(common: &Common<'_>, unit: &Unit, caches: &mut Caches) -> Done {
             frame.start = common.start;
             frame.cancel = common.cancel.clone();
             frame.print = common.print;
+            frame.snap_strokes = common.snap_strokes;
+            frame.omit_text = common.omit_text;
             frame.speculative = true;
             frame.tally = Some(common.tally);
             frame.draw_page_part(unit.page, Some(unit.range.clone()));
@@ -257,6 +261,8 @@ impl Renderer {
             limits: self.limits,
             cancel: self.cancel.clone(),
             print: self.print,
+            snap_strokes: self.snap_strokes,
+            omit_text: self.omit_text,
             clock: self.clock.clone(),
             start: started,
             width: target.width(),

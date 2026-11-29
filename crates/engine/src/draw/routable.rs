@@ -12,7 +12,7 @@
 //! carries every cell it cannot say). **A connector of DiaCraft's that lacks them** (one an earlier build made, one an `.odg` reader read: both carry the route marker `User.DiaCraftRoute`)
 //! **is given them when DiaCraft routes it again** (`connectors.rs` `write_planned`, `hand.rs` `edit_leg`, in the edit's undo step) **unless an `.odg` file holds it** (the cells say nothing
 //! to LibreOffice, so the `.odg`'s connector is left as the file has it), **and in a save across to a VSDX type** (`across/onto.rs`), in the copy the writer is given, the `.odg`'s connectors
-//! among them. **Left as they are:** a shape with no route marker (a file's own connector, routable already by its master, and a file's plain line, which the application does not route), a
+//! among them, **and by a Save As of a drawing from a VSDX file** (`across/onto.rs` `for_splice`), in the drawing itself, which is spliced into the file it was read from. **Left as they are:** a shape with no route marker (a file's own connector, routable already by its master, and a file's plain line, which the application does not route), a
 //! fixed one-dimensional figure (no marker: `shapes.rs`), and a connector whose `ObjType` says something already (flag 1, 2 or 4: a person's choice of placement is kept) or holds a formula
 //! of its own. `GlueType` is written only where it reads 0 and holds no formula of its own.
 //!

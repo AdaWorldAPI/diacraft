@@ -14,8 +14,9 @@
 //!   paragraph and text families** (a shape's style, a paragraph's, a run's) **is kept as what no cell reads** ([`super::styles`], `remainder_style`): its own attributes, and for each of
 //!   its properties elements the attributes and children no cell reads, as an element of the same name; the attributes a cell reads are in the cells, and a value the style gives a
 //!   shape, a paragraph or a run is held with it, so a style that holds only what cells read is **kept as nothing** (a style of its own for each shape would be charged twice, by the
-//!   cells and by the element). The common graphic and paragraph styles are style sheets of the model: what they hold that no cell reads is in their own slot (`Style.ext.odf`), and
-//!   they are not kept here.
+//!   cells and by the element). **A graphic style is the exception for its paragraph and text properties**: it keeps the attributes the cells read there too, since a
+//!   text with no run or paragraph style, and a shape with no text, take them from the style the shape names, which the writer writes again from the cells. The common graphic and paragraph styles
+//!   are style sheets of the model: what they hold that no cell reads is in their own slot (`Style.ext.odf`), and they are not kept here.
 //!   **An automatic style of those families that nothing names** (it has no name, no shape, paragraph or run found it, or it is the second of a name its container holds)
 //!   is kept **whole**, in the container `unused` (`content.xml`'s) or `unused-styles` (`styles.xml`'s), in the place its remainder had when there is one; the second of a name is held under
 //!   a name no style of the part holds (`StyleSet::hold_unused`, which runs once each part's pages are read).

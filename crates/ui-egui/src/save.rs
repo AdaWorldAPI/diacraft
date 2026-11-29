@@ -196,6 +196,8 @@ impl DiacraftApp {
         SaveRequest {
             name: self.suggested_file_name(),
             kinds: save_kinds(self.own_extension(), stencil, |extension| self.session.save_as_allows(extension)),
+            // The drawing made of a draw.io diagram has no file: its dialog starts in the folder the diagram came from (`open_note.rs`).
+            directory: self.import_folder(),
         }
     }
 
@@ -410,6 +412,10 @@ impl DiacraftApp {
     /// another is not raised over it** (as `watch_close` does not): the card on the screen is answered first, and what was asked now is said not to have been done, so that a
     /// card a request raised keeps the place, and the roots, it was raised with.
     pub fn ask_then(&mut self, ctx: &Context, then: Then) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(then, Then::Open(_)) {
+            self.finish_pane_edits_for_open(ctx);
+        }
         self.commit_pending_text();
         if self.is_dirty() {
             if self.a_card_waits() {

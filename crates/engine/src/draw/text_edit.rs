@@ -91,24 +91,33 @@ pub(super) fn check_text(text: &str) -> Result<(), Problem> {
     Ok(())
 }
 
-/// The parts of the text the master of the shape `at` gives it, when the shape is an instance, or a member of one, whose master shape has text with something in it (a character, or a field,
-/// which shows its result). `None` for any other shape, and for one whose master shape has no text or only markers. This is what the shape shows while it holds no `Text` of its own
-/// (a shape with no `Text` shows its master's; a shape with a `Text` of its own that is empty shows no text, and the master's plays no part).
-fn master_parts<'a>(doc: &'a Document, at: &ShapeRef) -> Option<&'a [TextPart]> {
-    let res = Resolver::new(doc);
+/// The `Text` of the master shape that the shape `at` inherits from, found through `res`: a caller that asks for many shapes gives them one reader, which maps each master once. `None` for a shape
+/// that inherits from no master shape, and for one whose master shape has no `Text`. A shape that holds a `Text` of its own does not show this one: that is for the caller to say.
+pub(crate) fn master_text<'a>(res: &Resolver<'a>, at: &ShapeRef) -> Option<&'a Text> {
     let Ok(Some(step)) = res.master_step(at) else { return None };
-    let master = doc.shape(&step.shape).and_then(|m| m.text.as_ref())?;
-    let something = master.parts.iter().any(|part| match part {
+    res.shape(&step.shape).and_then(|m| m.text.as_deref())
+}
+
+/// Whether parts show something: a character, or a field, which shows its result.
+pub(crate) fn shows_something(parts: &[TextPart]) -> bool {
+    parts.iter().any(|part| match part {
         TextPart::Chars(s) => !s.is_empty(),
         TextPart::Fld { .. } => true,
         _ => false,
-    });
-    something.then_some(master.parts.as_slice())
+    })
+}
+
+/// The parts of the text the master of the shape `at` gives it, when the shape is an instance, or a member of one, whose master shape has text with something in it (a character, or a field,
+/// which shows its result). `None` for any other shape, and for one whose master shape has no text or only markers. This is what the shape shows while it holds no `Text` of its own
+/// (a shape with no `Text` shows its master's; a shape with a `Text` of its own that is empty shows no text, and the master's plays no part).
+fn master_parts<'a>(res: &Resolver<'a>, at: &ShapeRef) -> Option<&'a [TextPart]> {
+    let master = master_text(res, at)?;
+    shows_something(&master.parts).then_some(master.parts.as_slice())
 }
 
 /// Whether the shape `at` shows its master's text: see [`master_parts`]. (Whether it holds a `Text` of its own is for the caller to say.)
 fn inherits_text(doc: &Document, at: &ShapeRef) -> bool {
-    master_parts(doc, at).is_some()
+    master_parts(&Resolver::new(doc), at).is_some()
 }
 
 /// **The parts of the text the shape `at` shows, which is the text its editors open on and its ranges count in**: its own `Text`, and when it holds none the text its master gives it
@@ -116,9 +125,15 @@ fn inherits_text(doc: &Document, at: &ShapeRef) -> bool {
 /// shape with no master text to show has no parts. The text a shape does not hold itself is not changed by reading it: an edit that changes it writes the shape's own `Text`, made of these parts with
 /// the change in them ([`set_text_range`]), so the runs of the master's text go on being its runs: the rows the markers name are found by inheritance, as they were.
 pub(crate) fn shown_parts<'a>(doc: &'a Document, at: &ShapeRef) -> &'a [TextPart] {
-    match doc.shape(at).and_then(|shape| shape.text.as_ref()) {
+    shown_parts_with(&Resolver::new(doc), at)
+}
+
+/// The parts of the text the shape `at` shows, its own and when it holds none its master's (what the editors open on), **for a reader of many shapes**: it keeps one resolver,
+/// which maps the pages, the masters and each master's shapes once, however many shapes are asked. No parts for a shape that shows no text, or that is not there.
+pub fn shown_parts_with<'a>(res: &Resolver<'a>, at: &ShapeRef) -> &'a [TextPart] {
+    match res.shape(at).and_then(|shape| shape.text.as_ref()) {
         Some(own) => own.parts.as_slice(),
-        None => master_parts(doc, at).unwrap_or(&[]),
+        None => master_parts(res, at).unwrap_or(&[]),
     }
 }
 
@@ -127,8 +142,14 @@ pub(crate) fn shown_parts<'a>(doc: &'a Document, at: &ShapeRef) -> &'a [TextPart
 /// placeholder until it is typed over), so taking the text of such a shape away by leaving it with none brought the placeholder back: a UML Interface whose attributes were set to the empty
 /// text drew `+ attribute : Type` again. An empty `Text` of its own is what a file says for "no text here" (`<Text/>`), in each format, and the renderer, the measure and the writers read it so.
 /// `ext` is the text's ODF data, which goes with it ([`set_text`]).
-pub(crate) fn kept_text(doc: &Document, at: &ShapeRef, parts: Vec<TextPart>, ext: Ext<OdfText>) -> Option<Arc<Text>> {
-    if parts.is_empty() && !inherits_text(doc, at) {
+fn kept_text(doc: &Document, at: &ShapeRef, parts: Vec<TextPart>, ext: Ext<OdfText>) -> Option<Arc<Text>> {
+    kept_over(parts, ext, || inherits_text(doc, at))
+}
+
+/// [`kept_text`] for a caller that says itself whether the shape has a master's text to override, which is asked only when there are no parts: an edit of many shapes finds it with one reader
+/// of the document ([`master_text`]).
+pub(crate) fn kept_over(parts: Vec<TextPart>, ext: Ext<OdfText>, over_master: impl FnOnce() -> bool) -> Option<Arc<Text>> {
+    if parts.is_empty() && !over_master() {
         return None;
     }
     Some(Arc::new(Text { parts, ext }))

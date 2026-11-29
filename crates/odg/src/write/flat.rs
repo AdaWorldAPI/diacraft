@@ -438,7 +438,13 @@ fn edited(
         check_media(&bytes, variant)?;
     }
     let fingerprint = flat_fingerprint(&bytes);
-    let index = new_index(original.index, &outs, cost, doc, diff, fingerprint);
+    let mut index = new_index(original.index, &outs, cost, doc, diff, fingerprint);
+    let bytes = if let Some(stamped) = super::member_places::stamp(&bytes, true, doc, &index, &outs, limits, work)? {
+        index = index.with_fingerprint(flat_fingerprint(&stamped));
+        stamped
+    } else {
+        bytes
+    };
     super::check_pages(&bytes, true, &pages_plan, limits, work)?;
     let mut tags: Vec<super::EditedTag> = Vec::new();
     let held: usize = outs.iter().map(|(_, out)| out.edited.len()).sum();

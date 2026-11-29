@@ -35,9 +35,10 @@ impl CellVal {
 
     /// **The value a cell with a formula of its own was last worked out to**: what a new shape's style says of a cell whose formula DiaCraft's data carries beside it, so
     /// that another program draws the shape with the value and DiaCraft reads the formula back (a VSDX shape's `RGB(255,0,0)` fill, a `GUARD` of its weight). `None` for a cell with no formula of its
-    /// own, an inherited one, no value, or data of its own beside them (the cell is carried whole, as before).
+    /// own, no value, or data of its own beside them (the cell is carried whole, as before). **An inherited cell (`F="Inh"`) is written with its value too**: DiaCraft's data
+    /// says what the shape holds of it ([`crate::ext::native::restore_inherited`]).
     pub(crate) fn cached(cell: &Cell) -> Option<CellVal> {
-        if !matches!(cell.formula, FormulaSlot::Local(_)) || cell.extra.is_some() || !cell.raw.is_empty() {
+        if !matches!(cell.formula, FormulaSlot::Local(_) | FormulaSlot::Inherit) || cell.extra.is_some() || !cell.raw.is_empty() {
             return None;
         }
         let value = cell.value.as_ref()?;

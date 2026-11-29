@@ -234,7 +234,7 @@ impl DiacraftApp {
         // (Without `snap` the landing is the pointer's own line, so what is sent is what the preview showed.)
         let mut params = json!({"id": id, "leg": leg, "to": inch(landed.raw), "page": cx.page});
         if let (true, Some(map)) = (gesture.landing.snap, params.as_object_mut()) {
-            map.insert("snap".to_owned(), Self::snap_param(cx));
+            map.insert("snap".to_owned(), self.snap_param(cx));
         }
         if let Some(answer) = self.run_edit("connector.edit_path", &params) {
             self.noted_snap(&answer);

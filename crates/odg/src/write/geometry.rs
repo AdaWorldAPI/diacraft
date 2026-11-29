@@ -22,6 +22,47 @@ use diacraft_formula::Expr;
 use crate::read::geometry::ViewBox;
 use crate::read::names::Ns;
 
+/// Whether the kept standard markup draws the flipped shape's own outline. The save check uses this when the reader's plain rectangle or ellipse
+/// element record comes back as a custom shape. Read the actual path even when carried rows would give DiaCraft the original outline on reopening.
+pub fn matches_flipped_outline(sheet: &Sheet, children: &diacraft_doc::Passthrough) -> bool {
+    let Some((x, y)) = super::own::flips_of(sheet) else { return false };
+    let (horizontal, vertical) = (x < 0.0, y < 0.0);
+    if !horizontal && !vertical {
+        return false;
+    }
+    let mut geometries = children.iter().filter_map(|p| match &p.node {
+        diacraft_doc::RawNode::Element(el) if el.name.as_ref() == "draw:enhanced-geometry" => Some(el),
+        _ => None,
+    });
+    let Some(el) = geometries.next() else { return false };
+    let attrs = &el.attrs;
+    // Only the writer's ordinary mirrored path. An additional effect or child could change what it draws.
+    let only_path_attrs = attrs.len() <= 6
+        && attrs.iter().all(|(name, _)| {
+            matches!(
+                name,
+                "svg:viewBox" | "draw:type" | "draw:enhanced-path" | "draw:mirror-horizontal" | "draw:mirror-vertical" | "draw:text-rotate-angle"
+            )
+        });
+    if geometries.next().is_some()
+        || !el.children.is_empty()
+        || !only_path_attrs
+        || attrs.get("svg:viewBox") != Some("0 0 21600 21600")
+        || attrs.get("draw:type") != Some("non-primitive")
+        || attrs.get("draw:mirror-horizontal") != horizontal.then_some("true")
+        || attrs.get("draw:mirror-vertical") != vertical.then_some("true")
+        || attrs.get("draw:text-rotate-angle") != vertical.then_some("180")
+    {
+        return false;
+    }
+    // The plain shapes in question have one section of at most five rows. Bound the path reconstruction to that case.
+    let mut sections = sheet.sections.iter().filter(|s| s.name.as_str() == "Geometry");
+    if sections.next().is_none_or(|s| s.rows.len() > 5) || sections.next().is_some() {
+        return false;
+    }
+    new_outline(sheet).is_ok_and(|shape| attrs.get("draw:enhanced-path") == Some(shape.path.as_str()))
+}
+
 /// The `Geometry` sections of a sheet in the order of their `IX`.
 fn geometry_sections(sheet: &Sheet) -> Vec<&Section> {
     let mut sections: Vec<&Section> = sheet.sections.iter().filter(|s| s.name.as_str() == "Geometry").map(|s| &**s).collect();
@@ -518,15 +559,22 @@ fn runs_of(section: &Section, size: &Size, rows_seen: &mut usize) -> Result<(Vec
             return Err(WORDS_TOO_MANY);
         }
         let kind = row.row_type.as_deref().unwrap_or_default();
-        if row.del || (i == 0 && kind != "MoveTo") {
+        if row.del || (i == 0 && !matches!(kind, "MoveTo" | "RelMoveTo")) {
             return Err(WORDS_FORM);
         }
         match kind {
-            "MoveTo" | "LineTo" => {
-                let ((x, px), (y, py)) = (coordinate(row.cells.get("X"), "Width", size)?, coordinate(row.cells.get("Y"), "Height", size)?);
-                plain &= px && py;
+            "MoveTo" | "LineTo" | "RelMoveTo" | "RelLineTo" => {
+                // A row of shares (what the reader makes of a polygon's or a rectangle's outline) is its values. The path is read back as `MoveTo` and `LineTo`, so it is not the reader's form.
+                let (x, y) = if kind.starts_with("Rel") {
+                    plain = false;
+                    share_point(row).ok_or(WORDS_FORM)?
+                } else {
+                    let ((x, px), (y, py)) = (coordinate(row.cells.get("X"), "Width", size)?, coordinate(row.cells.get("Y"), "Height", size)?);
+                    plain &= px && py;
+                    (x, y)
+                };
                 let at = view((x, y))?;
-                if kind == "MoveTo" {
+                if kind.ends_with("MoveTo") {
                     runs.push(Run { start: at, pieces: Vec::new() });
                 } else {
                     runs.last_mut().ok_or(WORDS_FORM)?.pieces.push(Piece::Line(at));
@@ -690,10 +738,11 @@ fn in_set_order(secs: &[Sec]) -> bool {
 ///   (with `S` when none of them strokes), the ones that only stroke in a set with `F`, and the ones not shown in a set with `F` and `S`; a section of runs is a subpath for each run.
 ///   Where a fill-only and a fill-and-stroke section are both there, or a section that fills is several runs not all closed, the fill would no longer match with separate sets: one
 ///   set holds every section that fills as one ring (`S`) and the next the runs of every section that strokes (`F`).
-/// * **Rows.** `MoveTo` and `LineTo`, as `Geometry` rows have been written; `ArcTo` and `EllipticalArcTo` with `C` 0 as `A` or `W` on the ellipse's box, drawn exactly at the
-///   size written; a section of one `Ellipse` row with its axes along the frame's as `U`. Any other row is refused.
-/// * **Coordinates.** A share of the frame (`Width*k`) as that share; a formula that names another cell or calls a function as its value at the size written; any other cell is
-///   refused, as the equation is not written yet.
+/// * **Rows.** `MoveTo` and `LineTo`, as `Geometry` rows have been written, and `RelMoveTo` and `RelLineTo`, whose values are shares of the frame; `ArcTo` and
+///   `EllipticalArcTo` with `C` 0 as `A` or `W` on the ellipse's box, drawn exactly at the size written; a section of one `Ellipse` row with its axes along the frame's as `U`. Any
+///   other row is refused, curves in shares (`RelCubBezTo`, `RelQuadBezTo`, `RelEllipticalArcTo`) among them.
+/// * **Coordinates.** A share of the frame (`Width*k`) as that share, and the value of a row of shares; a formula that names another cell or calls a function as its value at the
+///   size written; any other cell is refused, as the equation is not written yet.
 ///
 /// The reader makes a section of each subpath; whether it gives back the model's own sections is [`NewOutline::reader_form`].
 pub(crate) fn new_outline(sheet: &Sheet) -> Result<NewOutline, &'static str> {
@@ -1288,6 +1337,34 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_shares_is_written_as_its_share_of_the_view_box_and_is_not_what_the_reader_gives_back() {
+        // The basic rectangle as `RelMoveTo` and `RelLineTo` rows writes the path of the absolute rows; the reader reads that path as `MoveTo` and `LineTo`, so the rows are tier 2.
+        let square = sheet(vec![
+            rel("RelMoveTo", "0", "0"),
+            rel("RelLineTo", "1", "0"),
+            rel("RelLineTo", "1", "1"),
+            rel("RelLineTo", "0", "1"),
+            rel("RelLineTo", "0", "0"),
+        ]);
+        let o = new_outline(&square).unwrap();
+        assert_eq!(o.path, "M 0 21600 L 21600 21600 21600 0 0 0 0 21600 Z N");
+        assert_eq!((o.subpaths, o.rows, o.reader_form), (1, 5, false));
+        // The triangle the reader makes of `draw:points="0,0 4000,0 1000,3000"` in the view box 4000 by 3000: its y runs up.
+        let triangle = sheet(vec![rel("RelMoveTo", "0", "1"), rel("RelLineTo", "1", "1"), rel("RelLineTo", "0.25", "0"), rel("RelLineTo", "0", "1")]);
+        assert_eq!(new_outline(&triangle).unwrap().path, "M 0 0 L 21600 0 5400 21600 0 0 Z N");
+        // A section of shares that does not fill (a polyline) goes in the set with `F`, and one that begins with a line is no outline.
+        let mut open = Section::new("Geometry", Some(0));
+        open.cells.insert(CellName::new("NoFill"), Cell::constant(Value::from_text("1")));
+        open.rows.push(rel("RelMoveTo", "0", "0"));
+        open.rows.push(rel("RelLineTo", "0.5", "1"));
+        assert_eq!(new_outline(&framed(vec![open])).unwrap().path, "M 0 21600 L 10800 0 F N");
+        assert_eq!(new_outline(&sheet(vec![rel("RelLineTo", "0", "0")])).unwrap_err(), WORDS_FORM);
+        // A share that is no number is refused, as is a share too large to write.
+        assert_eq!(new_outline(&sheet(vec![rel("RelMoveTo", "x", "0")])).unwrap_err(), WORDS_FORM);
+        assert_eq!(new_outline(&sheet(vec![rel("RelMoveTo", "1e300", "0")])).unwrap_err(), WORDS_RANGE);
+    }
+
+    #[test]
     fn a_coordinate_that_is_a_value_is_written_at_the_size_and_a_length_beside_the_size_is_refused() {
         let at = |x: &str, f: Option<&str>| {
             let mut s = eighths(0, &[], &[("MoveTo", 0, 0), ("LineTo", 8, 0)]);
@@ -1315,7 +1392,7 @@ mod tests {
     fn a_new_outline_is_refused_in_words_for_a_row_that_is_not_one_it_writes_and_past_what_the_reader_reads() {
         let refused = |rows: &[(&str, u32, u32)]| new_outline(&framed(vec![eighths(0, &[], rows)])).unwrap_err();
         assert_eq!(refused(&[("LineTo", 8, 0)]), WORDS_FORM, "a section begins with its move");
-        assert_eq!(refused(&[("MoveTo", 0, 0), ("RelLineTo", 8, 0)]), WORDS_FORM);
+        assert_eq!(refused(&[("MoveTo", 0, 0), ("RelCubBezTo", 8, 0)]), WORDS_FORM, "a curve in shares");
         assert_eq!(refused(&[("MoveTo", 0, 0), ("NURBSTo", 8, 0)]), WORDS_FORM);
         assert!(refused(&[]).contains("no row"));
         assert!(new_outline(&Sheet::default()).unwrap_err().contains("no geometry"));

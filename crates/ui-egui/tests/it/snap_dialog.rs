@@ -175,12 +175,13 @@ fn a_target_turned_off_stops_a_drag_snapping_to_it_and_on_again_resumes() {
     let rectangle = shape_ids(&w)[0];
     assert!(near(bounds(&w, rectangle).0, 6.25, 1e-9), "{:?}", bounds(&w, rectangle));
     add_guide(&mut w, "vertical", 4.1);
-    // The rectangle's left edge is at 6.25; the pointer takes it to 4.13, 0.03 from the guide and 0.12 from the grid's nearest line.
+    // The rectangle's left edge is at 6.25; the pointer takes it to 4.07, 0.03 from the guide, which ranks before the grid; the grid alone takes its middle (4.82) to 4.8, so the edge
+    // to 4.05.
     let drag_left = |w: &mut Window| -> f64 {
         let b = bounds(w, rectangle);
         let middle = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
         let left = b.0;
-        let (from, to) = (at(w, middle.0, middle.1), at(w, middle.0 - (left - 4.13), middle.1));
+        let (from, to) = (at(w, middle.0, middle.1), at(w, middle.0 - (left - 4.07), middle.1));
         press_and_drag(w, from, to);
         button(w, to, false);
         w.rest();
@@ -810,6 +811,8 @@ fn a_number_that_is_not_a_whole_number_of_pixels_from_0_to_999_is_refused_in_wor
 #[test]
 fn a_drop_follows_the_grid_strength_set_in_the_dialog() {
     let mut w = edit_window([1280.0, 900.0]);
+    // The grid of a quarter inch at every zoom, whose lines these numbers are on (the measured grid's own pitches are `grid_look.rs`'s).
+    crate::grid_look::quarter_inch_grid(&mut w);
     // Only the grid pulls: no ruler, no other shape to line up with.
     run_command(&mut w, "snap.set", json!({"ruler": false, "dynamic_grid": false}));
     drag_tile_to(&mut w, "Rectangle", 4.04, 5.04);

@@ -326,9 +326,9 @@ fn odg_styles_nested_runs_trailing_space_marks_and_fields() {
     assert_eq!(text(row_cell(s, "Character", None, 1, "Color")), "#FF0000");
     close(num(row_cell(s, "Character", None, 0, "Style")), 1.0);
     let parts = &s.text.as_ref().expect("text").parts;
-    // The trailing space goes; a bookmark is no character and nothing kept.
+    // A space that ends a paragraph is its text, before a bookmark or after a span too; a bookmark is no character and nothing kept.
     let flat: String = parts.iter().filter_map(|p| if let TextPart::Chars(c) = p { Some(c.as_ref()) } else { None }).collect();
-    assert_eq!(flat, "ab\nc d\nef\n", "a trailing space goes, in its own run too");
+    assert_eq!(flat, "ab\nc d \nef \n", "the space that ends a paragraph stays, in its own run too");
     assert_eq!(report.kept("text_element"), 0);
     // Fields: the page count, the file name, and a date that is not fixed.
     let field = |ix: u32| formula(row_cell(s, "Field", None, ix, "Value")).map(str::to_owned);
@@ -360,8 +360,8 @@ fn odg_styles_white_space_collapses_and_the_elements_stand_for_their_characters(
     let parts = &only(&doc).text.as_ref().expect("text").parts;
     let flat: String = parts.iter().filter_map(|p| if let TextPart::Chars(c) = p { Some(c.as_ref()) } else { None }).collect();
     assert_eq!(flat, "a   b\tc\u{2028}d");
-    // Leading and trailing white space go; indentation between elements reads as nothing.
-    let (doc, _) = Drawing::a4().page(&rect("none", "<text:p>\n   x  y \n</text:p>\n<text:p>  <text:span>z </text:span> </text:p>")).read();
+    // Leading white space goes, and so does white space at a paragraph's end that lays the file out (it holds a line feed); indentation between elements reads as nothing.
+    let (doc, _) = Drawing::a4().page(&rect("none", "<text:p>\n   x  y \n</text:p>\n<text:p>  <text:span>z </text:span>\n </text:p>")).read();
     let parts = &only(&doc).text.as_ref().expect("text").parts;
     let flat: String = parts.iter().filter_map(|p| if let TextPart::Chars(c) = p { Some(c.as_ref()) } else { None }).collect();
     assert_eq!(flat, "x y\nz");
@@ -387,6 +387,29 @@ fn odg_styles_bullets_and_their_indents() {
     let s = only(&doc);
     close(num(row_cell(s, "Paragraph", None, 0, "Bullet")), 1.0);
     assert_eq!(text(row_cell(s, "Paragraph", None, 0, "BulletStr")), "\u{2013}");
+}
+
+#[test]
+fn bullet_paragraphs_with_the_same_cells_keep_the_indents_each_style_declared() {
+    use diacraft_doc::TextGroup::{IndFirst, IndLeft};
+
+    let styles = r#"<style:style style:name="Left" style:family="paragraph"><style:paragraph-properties fo:margin-left="0.6cm"/></style:style>
+        <style:style style:name="First" style:family="paragraph"><style:paragraph-properties fo:text-indent="-0.6cm"/></style:style>
+        <text:list-style style:name="L"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment fo:margin-left="1cm" fo:text-indent="-0.4cm"/></style:list-level-properties></text:list-level-style-bullet></text:list-style>"#;
+    let body = r#"<text:list text:style-name="L"><text:list-item><text:p text:style-name="Left">one</text:p></text:list-item>
+        <text:list-item><text:p text:style-name="First">two</text:p></text:list-item></text:list>"#;
+    let (doc, _) = Drawing::a4().auto(styles).page(&rect("none", body)).read();
+    let shape = only(&doc);
+    close(num(row_cell(shape, "Paragraph", None, 0, "IndLeft")), cm(1.0));
+    close(num(row_cell(shape, "Paragraph", None, 0, "IndFirst")), -cm(0.4));
+    let paragraphs = &shape.text.as_ref().unwrap().ext.get().unwrap().odf.paragraphs;
+    assert_eq!(paragraphs[0].style.stamp, paragraphs[1].style.stamp);
+    for (p, group, attr, expected) in [(&paragraphs[0], IndLeft, "fo:margin-left", "0.6cm"), (&paragraphs[1], IndFirst, "fo:text-indent", "-0.6cm")] {
+        let mut indents = p.style.held.iter().filter(|v| matches!(v.group, IndLeft | IndFirst));
+        let held = indents.next().unwrap();
+        assert_eq!((held.group, held.attrs.get(attr)), (group, Some(expected)));
+        assert!(indents.next().is_none());
+    }
 }
 
 #[test]

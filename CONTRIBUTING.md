@@ -5,7 +5,7 @@ where code and behaviour may come from, assets, the never-crash rules, the archi
 
 ## Build
 
-- Rust 1.95 or newer (CI uses 1.100.0), with `rustup target add wasm32-unknown-unknown` for the web build's checks.
+- Rust 1.95 or newer (CI uses 1.100.1), with `rustup target add wasm32-unknown-unknown` for the web build's checks.
 - On Linux, the window-system and font development packages: `pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
   libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev` (and a Vulkan or OpenGL driver to run the window).
 - `cargo build --workspace` builds everything; `cargo run --release -p diacraft` runs the app, and `cargo run -p diacraft-cli -- --help`

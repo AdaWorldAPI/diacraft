@@ -200,8 +200,6 @@ fn a_stencil_is_closed_by_its_id_and_ids_are_not_given_again() {
     let (mut s, dir) = with_stencil();
     let msg = refusal(&mut s, "stencil.close", json!({"id": "file-9"}));
     assert!(msg.contains("file-9") && msg.contains("stencil.list"), "{msg}");
-    let msg = refusal(&mut s, "stencil.close", json!({"id": "basic"}));
-    assert!(msg.contains("built-in"), "{msg}");
     run(&mut s, "stencil.close", json!({"id": "file-1"}));
     let list = run(&mut s, "stencil.list", json!({}));
     assert_eq!(list["stencils"].as_array().unwrap().len(), 7);
@@ -211,6 +209,87 @@ fn a_stencil_is_closed_by_its_id_and_ids_are_not_given_again() {
     run(&mut s, "shape.drop", json!({"master": "Process", "stencil": "file-2", "page": 1, "x": 3, "y": 3}));
     run(&mut s, "stencil.close", json!({"id": "file-2"}));
     assert!(master_named(s.document().unwrap(), "Process").is_some());
+}
+
+/// A VSDX stencil is named in the list by the title of its core properties, and by its file's name when the title is empty or absent
+/// (F1, as the research-side tester saw it); its Quick Shapes stay kept under its file's name.
+#[test]
+fn a_stencil_is_named_by_its_core_title_else_by_its_file_name() {
+    let core = |title: Option<&str>| {
+        let title = title.map_or_else(String::new, |t| format!("<dc:title>{t}</dc:title>"));
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">{title}</cp:coreProperties>"
+        )
+    };
+    let dir = Dir::new();
+    let mut s = blank_session();
+    for (file, title, name) in [
+        ("Y.vssx", Some("X"), "X"),
+        ("Empty.vssx", Some(""), "Empty"),
+        ("Blank.vssx", Some("  "), "Blank"),
+        ("Absent.vssx", None, "Absent"),
+        ("Escaped.vssx", Some("A &amp; B"), "A & B"),
+    ] {
+        let bytes = VsdxBuilder::new()
+            .document_type(CT_STENCIL)
+            .core(&core(title))
+            .master(MasterSpec::new(1, "Box").shapes(&shape(5, &box_cells(1.0, 1.0))))
+            .build();
+        let opened = open(&mut s, &dir.write(file, &bytes));
+        assert_eq!(opened["name"], name, "{file}");
+        let id = opened["id"].as_str().unwrap().to_owned();
+        let listed = run(&mut s, "stencil.list", json!({}));
+        let row = listed["stencils"].as_array().unwrap().iter().find(|st| st["id"] == id.as_str()).unwrap().clone();
+        assert_eq!(row["name"], name, "{file}");
+        assert_eq!(run(&mut s, "stencil.quick", json!({"stencil": id}))["stencils"][0]["name"], name, "{file}");
+    }
+    // A very long title is cut as a name is.
+    let long = "t".repeat(300);
+    let bytes = VsdxBuilder::new().document_type(CT_STENCIL).core(&core(Some(&long))).build();
+    let name = open(&mut s, &dir.write("Long.vssx", &bytes))["name"].as_str().unwrap().to_owned();
+    assert!(name.chars().count() <= 65 && name.starts_with("tttt"), "{name}");
+    // The Quick Shapes of a stencil are kept by its file's name, whatever it is titled: a copy under another name starts with none, and the
+    // same title in two files is two stencils.
+    let bytes = VsdxBuilder::new()
+        .document_type(CT_STENCIL)
+        .core(&core(Some("Shared Title")))
+        .master(MasterSpec::new(1, "Box").shapes(&shape(5, &box_cells(1.0, 1.0))))
+        .build();
+    let first = open(&mut s, &dir.write("first.vssx", &bytes))["id"].as_str().unwrap().to_owned();
+    let copy = open(&mut s, &dir.write("copy.vssx", &bytes))["id"].as_str().unwrap().to_owned();
+    run(&mut s, "stencil.add_quick", json!({"stencil": first, "master": "Box"}));
+    let group = |s: &mut Session, id: &str| run(s, "stencil.quick", json!({"stencil": id}))["stencils"][0]["masters"].as_array().unwrap().len();
+    assert_eq!((group(&mut s, &first), group(&mut s, &copy)), (1, 0));
+}
+
+/// A built-in stencil closes as a stencil file does: it leaves the open ones, `stencil.open` of its id opens it again at the end, a
+/// drawing that took masters from it keeps them, and a saved drawing reopens with the stencils that were open.
+#[test]
+fn a_built_in_stencil_closes_and_opens_again_and_a_saved_drawing_keeps_it_closed() {
+    let mut s = blank_session();
+    let dir = Dir::new();
+    run(&mut s, "shape.drop", json!({"master": "Process", "stencil": "flowchart", "page": 1, "x": 3, "y": 3}));
+    let closed = run(&mut s, "stencil.close", json!({"id": "flowchart"}));
+    assert_eq!((closed["id"].as_str(), closed["closed"].as_bool()), (Some("flowchart"), Some(true)));
+    let listed = |s: &mut Session| -> Vec<String> {
+        run(s, "stencil.list", json!({}))["stencils"].as_array().unwrap().iter().map(|st| st["id"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(listed(&mut s), ["basic", "decorative", "arrows", "gane-sarson", "cross-functional", "orgchart"]);
+    let list = run(&mut s, "stencil.list", json!({}));
+    assert!(list["available"].as_array().unwrap().iter().any(|a| a["id"] == "flowchart"), "{list}");
+    assert!(master_named(s.document().unwrap(), "Process").is_some(), "the drawing keeps the master it took");
+    let msg = refusal(&mut s, "stencil.close", json!({"id": "flowchart"}));
+    assert!(msg.contains("no stencil `flowchart` is open"), "{msg}");
+    let msg = refusal(&mut s, "stencil.close", json!({"id": "Nope"}));
+    assert!(msg.contains("no stencil `Nope`"), "{msg}");
+    let path = dir.path("closed.diacraft");
+    run(&mut s, "file.save_as", json!({"path": path}));
+    let mut back = Session::new();
+    run(&mut back, "file.open", json!({"path": path}));
+    assert!(!listed(&mut back).contains(&"flowchart".to_owned()), "{:?}", listed(&mut back));
+    run(&mut s, "stencil.open", json!({"id": "flowchart"}));
+    assert_eq!(listed(&mut s).last().map(String::as_str), Some("flowchart"));
+    assert_eq!(check_session(&s), Ok(()));
 }
 
 #[test]
@@ -940,8 +1019,9 @@ mod drawn {
         // Process: its own FillForegnd 25 (the stencil's table says #3366CC, and the drawing's table now holds it) over a box 1.5 by 0.8.
         assert_eq!(px(&r, 3.0, 4.0), [0x33, 0x66, 0xCC, 255], "the colour came with the master");
         assert_eq!(px(&r, 3.0, 4.6), [255, 255, 255, 255], "paper above the box");
-        // Its line is the line of the style it is linked to and that style's base: red (colour 2), 0.0138889 in wide.
-        let edge = px(&r, 3.0, 4.4);
+        // Its line is the line of the style it is linked to and that style's base: red (colour 2), 0.0138889 in wide. A line that thin on the
+        // edge of two pixel rows is drawn on the row after the edge (the raster's move of a thin line), so it is read half a pixel inside.
+        let edge = px(&r, 3.0, 4.395);
         assert!(edge[0] > 150 && edge[1] < 120 && edge[2] < 120, "a red edge from the copied styles: {edge:?}");
         // Decision: the colour cells it holds itself.
         assert_eq!(px(&r, 6.0, 4.0), [0xE8, 0xF0, 0xFF, 255]);

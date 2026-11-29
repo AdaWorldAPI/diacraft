@@ -18,8 +18,34 @@ docs=$prefix/share/doc/diacraft
 # The licence files of the download: the two licences DiaCraft is offered under, the credits and attributions, and the licences of the crates it is built from.
 licences="LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md THIRD-PARTY-LICENSES.txt"
 
+# Keep the list of owned resources explicit, so uninstall cannot delete somebody else's MIME types or theme icons.
+document_paths() {
+    echo "mime/packages/app.diacraft.xml"
+    for size in 48 128; do
+        for type in diacraft vsdx vssx vstx odg; do
+            echo "icons/hicolor/${size}x${size}/mimetypes/app.diacraft-$type.png"
+        done
+    done
+}
+refresh_caches() {
+    # Refresh the desktop's caches when it has the tools; the menu entry also shows up without them, at the next login.
+    if command -v update-mime-database >/dev/null 2>&1; then
+        update-mime-database "$prefix/share/mime" >/dev/null 2>&1 || true
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+    fi
+}
+
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$bin/diacraft" "$bin/diacraft-cli" "$entry" "$icon"
+    for f in $(document_paths); do
+        rm -f "$prefix/share/$f"
+    done
+    refresh_caches
     for f in $licences; do
         rm -f "$docs/$f"
     done
@@ -40,6 +66,13 @@ for f in diacraft diacraft-cli "$id.desktop" "$id.png" $licences; do
     fi
 done
 
+for f in $(document_paths); do
+    [ -f "$here/documents/$f" ] || { echo "install.sh: missing documents/$f" >&2; exit 1; }
+done
+for f in $(document_paths); do
+    install -Dm644 "$here/documents/$f" "$prefix/share/$f"
+done
+
 mkdir -p "$bin" "$prefix/share/applications" "$prefix/share/icons/hicolor/256x256/apps" "$docs"
 cp "$here/diacraft" "$here/diacraft-cli" "$bin/"
 chmod 755 "$bin/diacraft" "$bin/diacraft-cli"
@@ -52,13 +85,7 @@ done
 sed "s|^Exec=diacraft |Exec=\"$bin/diacraft\" |" "$here/$id.desktop" >"$entry"
 chmod 644 "$entry" "$icon"
 
-# Refresh the desktop's caches when it has the tools; the menu entry also shows up without them, at the next login.
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
-fi
+refresh_caches
 
 echo "DiaCraft installed in $prefix"
 case ":$PATH:" in

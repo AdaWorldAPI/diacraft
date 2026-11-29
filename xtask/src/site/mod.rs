@@ -269,7 +269,8 @@ fn brands(text: &str, allowed: &[&str], denied: &[&str]) -> Result<(), String> {
     if let Some(term) = xtask::brands::BANNED_NAMES.iter().find(|term| lower.contains(**term)) {
         return Err(format!("banned name {term}"));
     }
-    if let Some(term) = lower.split(|c: char| !c.is_ascii_alphanumeric()).find(|word| denied.contains(word)) {
+    // A name with a dot in it (`draw.io`) is one word, as the repository's own check of names takes it.
+    if let Some(term) = denied.iter().find(|term| xtask::brands::has_word(&lower, term)) {
         return Err(format!("banned name {term}"));
     }
     Ok(())

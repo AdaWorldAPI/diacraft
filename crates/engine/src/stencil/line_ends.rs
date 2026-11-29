@@ -49,7 +49,7 @@ static HIDDEN_FILLED_DIAMOND: More = More { dress: Some(&FILLED_DIAMOND_DRESS), 
 /// The hidden line ends, in no stencil: [`super::find_any`] finds them for the connectors that bring them.
 pub(super) static MASTERS: [MasterSpec; 1] = [MasterSpec {
     id: "line-end.filled-diamond",
-    name: "Filled Diamond",
+    name: super::names::master("line-end.filled-diamond"),
     width: BOX,
     height: BOX,
     identity: (22, 1),

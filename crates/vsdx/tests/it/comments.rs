@@ -10,6 +10,9 @@ use diacraft_vsdx::{OriginalBytes, WriteOptions, read, work, write_with};
 use crate::read_ok;
 
 const DOC: &str = "/visio/document.xml";
+const COMMENTS: &str = "/visio/comments.xml"; // brand-ok: a part name the format defines
+const MODERN: &str = "/visio/moderncomments.xml"; // brand-ok: a part name for another program's part
+const PERSONS: &str = "/visio/persons.xml"; // brand-ok: a part name for another program's part
 const CT: &str = "application/vnd.ms-visio.comments+xml"; // brand-ok: a content type the format defines
 
 fn comments_xml(body: &str) -> String {
@@ -238,44 +241,297 @@ fn edit_part(bytes: &[u8], name: &str, f: impl FnOnce(&str) -> String) -> Vec<u8
 
 const SOLUTION: &str = "/visio/solutions/solution1.xml";
 
-#[test]
-fn the_thread_is_dropped_when_another_program_changed_the_comments_part() {
-    let written = write_with(&thread(), None, &WriteOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    let edited = edit_part(&written.bytes, "/visio/comments.xml", |text| text.replacen(">a</CommentEntry>", ">changed</CommentEntry>", 1));
-    let (back, report) = read_ok(&edited);
-    assert_eq!(back.comments.len(), 2);
-    assert_eq!(back.comments.get(2).unwrap().parent, None, "the comments are another program's now: no thread is put on them");
-    assert_eq!(report.carry.stale, 1, "{:?}", report.carry);
+/// Two threads of DiaCraft's on one anchor: comment 3 answers comment 2.
+fn two_threads() -> Document {
+    let mut doc = Document::new_blank();
+    let author = doc.comments.author_for("Ada", "A").unwrap();
+    for (parent, text, date) in [(None, "one", "00:00"), (None, "two", "00:01"), (Some(2), "answer to two", "00:02")] {
+        let date = Arc::from(format!("2031-04-01T00:{date}Z").as_str());
+        doc.comments.add(NewComment { parent, page: 1, shape: Some(4), author, text: Arc::from(text), date }).unwrap();
+    }
+    doc
+}
+
+fn parents(doc: &Document) -> Vec<(u32, Option<u32>)> {
+    doc.comments.iter().map(|c| (c.id, c.parent)).collect()
+}
+
+// The 0.2.4 writer (a1fed9856) emitted this stamp and link for these entries in file order.
+const V32_LINK: &str = r#"<link id="4" parent="12"/>"#;
+const V33_THREADS: [(u32, Option<u32>); 4] = [(9, None), (12, Some(9)), (4, Some(9)), (2, None)];
+const V32_ENTRIES: [(u32, &str, &str); 4] = [
+    (12, "2031-04-01T09:01:00Z", "first"),
+    (4, "2031-04-01T09:02:00Z", "answer"),
+    (9, "2031-04-01T09:01:00Z", "separate"),
+    (2, "2031-04-01T09:00:00Z", "page"),
+];
+
+fn legacy_comments_file(links: &str) -> Vec<u8> {
+    let entries = V32_ENTRIES
+        .map(|(id, date, text)| {
+            let shape = if id == 2 { "" } else { r#" ShapeID="5""# };
+            format!(r#"<CommentEntry AuthorID="1" PageID="1"{shape} Date="{date}" CommentID="{id}">{text}</CommentEntry>"#)
+        })
+        .join("");
+    let xml = comments_xml(&format!(r#"<AuthorList><AuthorEntry ID="1" Name="Ada" Initials="A"/></AuthorList><CommentList>{entries}</CommentList>"#));
+    let extra = Pkg::new().part(COMMENTS, CT, xml).rel(DOC, "rId91", &format!("{VIS}comments"), "comments.xml");
+    let solution = format!(
+        r#"<SolutionXML Name="DiaCraft"><dc:Data xmlns:dc="urn:app.diacraft:extension" dc:version="1"><dc:item kind="comments" fp="e75b79f248618163"><comments>{links}</comments></dc:item></dc:Data></SolutionXML>"#
+    );
+    VsdxBuilder::new()
+        .page(PageSpec::new(1, "P").shapes(&diacraft_testkit::package::shape(5, "")))
+        .solution("DiaCraft", &solution)
+        .with(extra)
+        .build()
+}
+
+fn check_v32_threads(doc: &Document, reply_parent: Option<u32>) {
+    assert_eq!(doc.comments.len(), 4);
+    for (id, date, _) in V32_ENTRIES {
+        let c = doc.comments.get(id).unwrap();
+        assert_eq!(c.parent, if id == 4 { reply_parent } else { None }, "parent of comment {id}");
+        assert_eq!(&*c.date, date);
+        assert_eq!((c.page, c.shape), (1, (id != 2).then_some(5)));
+    }
 }
 
 #[test]
-fn links_that_cannot_be_a_thread_are_left_out_and_counted() {
-    let written = write_with(&thread(), None, &WriteOptions::default()).unwrap_or_else(|e| panic!("{e}"));
-    let solution = String::from_utf8(part(&written.bytes, SOLUTION).unwrap()).unwrap();
-    assert!(solution.contains("<link id=\"2\" parent=\"1\"/>"), "{solution}");
-    for (what, link) in [
-        ("a comment the file lacks", "<link id=\"2\" parent=\"9\"/>"),
-        ("a comment its own answer", "<link id=\"2\" parent=\"2\"/>"),
-        ("a reply to a reply", "<link id=\"2\" parent=\"1\"/><link id=\"1\" parent=\"2\"/>"),
-    ] {
-        let edited = edit_part(&written.bytes, SOLUTION, |text| text.replacen("<link id=\"2\" parent=\"1\"/>", link, 1));
-        let (back, report) = read_ok(&edited);
-        let threads = back.comments.iter().filter(|c| c.parent.is_some()).count();
-        assert!(threads <= 1 && back.comments.len() == 2, "{what}: {threads}");
-        if what != "a reply to a reply" {
-            assert_eq!(threads, 0, "{what}");
-            assert_eq!(report.carry.left_out, 1, "{what}: {:?}", report.carry);
+fn legacy_comments_keep_the_explicit_threads_across_saves_even_with_zero_links() {
+    for (links, reply_parent) in [(V32_LINK, Some(12)), ("", None)] {
+        let original = legacy_comments_file(links);
+        let (base, report) = read_ok(&original);
+        assert_eq!((report.carry.kept, report.carry.stale), (1, 0), "{:?}", parents(&base));
+        check_v32_threads(&base, reply_parent);
+        let unchanged = save(&base, &original, &base);
+        for name in [COMMENTS, SOLUTION] {
+            assert_eq!(part(&unchanged, name), part(&original, name), "{name}");
+        }
+        let (again, _) = read_ok(&unchanged);
+        check_v32_threads(&again, reply_parent);
+        assert_eq!(save(&again, &unchanged, &again), unchanged);
+
+        let mut edited = base.clone();
+        edited.comments.edit(4, "revised answer", "2031-04-02T00:00:00Z".into()).unwrap();
+        for saved in [save(&edited, &original, &base), write_with(&edited, None, &WriteOptions::default()).unwrap().bytes] {
+            let xml = written_text(&saved);
+            for (id, entry) in [2, 4, 9, 12].into_iter().zip(entry_texts(&xml)) {
+                assert!(entry.contains(&format!(r#"CommentID="{id}""#)), "{entry}");
+            }
+            let (back, report) = read_ok(&saved);
+            check_v32_threads(&back, reply_parent);
+            let reply = back.comments.get(4).unwrap();
+            assert_eq!((&*reply.text, reply.edit_date.as_deref()), ("revised answer", Some("2031-04-02T00:00:00Z")));
+            assert_eq!((report.carry.kept, report.carry.stale), (1, 0));
         }
     }
-    // A link that is no number, or more links than there are comments, is a damaged item.
-    for (what, link) in [
-        ("no number", "<link id=\"x\" parent=\"1\"/>"),
-        ("too many", "<link id=\"2\" parent=\"1\"/><link id=\"2\" parent=\"1\"/><link id=\"2\" parent=\"1\"/>"),
+}
+
+#[test]
+fn legacy_comments_with_changed_text_date_or_anchor_use_the_standard_threads() {
+    let original = legacy_comments_file(V32_LINK);
+    for (before, after, parent) in
+        [(">answer<", ">changed<", 9), ("09:02:00Z", "09:03:00Z", 9), (r#"ShapeID="5" Date="2031-04-01T09:02"#, r#"Date="2031-04-01T09:02"#, 2)]
+    {
+        let changed = edit_part(&original, COMMENTS, |xml| xml.replace(before, after));
+        let (doc, report) = read_ok(&changed);
+        assert_eq!((report.carry.kept, report.carry.stale), (0, 1), "{before}");
+        if parent == 9 {
+            assert_eq!(parents(&doc), V33_THREADS);
+        } else {
+            assert_eq!(parents(&doc), [(9, None), (2, None), (12, Some(9)), (4, Some(2))]);
+        }
+        for (id, date, text) in V32_ENTRIES {
+            let c = doc.comments.get(id).unwrap();
+            assert_eq!(&*c.date, date.replace(before, after));
+            assert_eq!(&*c.text, if id == 4 && before == ">answer<" { "changed" } else { text });
+        }
+    }
+}
+
+#[test]
+fn legacy_comments_with_a_bad_later_link_discard_the_whole_record() {
+    for invalid in [
+        r#"<link id="9" parent="x"/>"#,
+        r#"<link id="9" parent="99"/>"#,
+        r#"<link id="9" parent="9"/>"#,
+        r#"<link id="4" parent="9"/>"#,
+        r#"<link id="9" parent="4"/>"#,
+        r#"<link id="9" parent="2"/>"#,
+        "<unreadable/>",
+        "unreadable link",
+        r#"<link id="9" parent="12"><link id="2" parent="99"/></link>"#,
+        "</comments><comments>",
     ] {
-        let edited = edit_part(&written.bytes, SOLUTION, |text| text.replacen("<link id=\"2\" parent=\"1\"/>", link, 1));
+        let (doc, report) = read_ok(&legacy_comments_file(&format!("{V32_LINK}{invalid}")));
+        assert_eq!(report.warning_count("diacraft_item_damaged"), 1, "{invalid}: {:?}", report.carry);
+        assert_eq!((report.carry.kept, report.carry.stale, report.carry.left_out), (0, 0, 1));
+        assert_eq!(parents(&doc), V33_THREADS);
+        for (id, date, text) in V32_ENTRIES {
+            let c = doc.comments.get(id).unwrap();
+            assert_eq!((&*c.date, &*c.text), (date, text));
+        }
+    }
+}
+
+#[test]
+fn legacy_comments_without_a_readable_unique_record_use_the_standard_threads() {
+    let original = legacy_comments_file(V32_LINK);
+    let absent = edit_part(&original, SOLUTION, |_| r#"<SolutionXML Name="DiaCraft"/>"#.to_owned());
+    let unreadable = edit_part(&original, SOLUTION, |_| "<SolutionXML".to_owned());
+    let ambiguous = edit_part(&original, SOLUTION, |xml| {
+        let start = xml.find("<dc:item ").unwrap();
+        let end = xml.find("</dc:item>").unwrap() + "</dc:item>".len();
+        xml.replace("</dc:Data>", &format!("{}</dc:Data>", &xml[start..end]))
+    });
+    let (_, report) = read_ok(&ambiguous);
+    assert_eq!(report.warning_count("diacraft_item_ambiguous"), 1);
+    for bytes in [absent, unreadable, ambiguous] {
+        let (doc, report) = read_ok(&bytes);
+        assert_eq!(parents(&doc), V33_THREADS);
+        assert_eq!(report.carry.kept, 0);
+    }
+}
+
+#[test]
+fn legacy_comments_retry_only_with_budget_for_the_second_stamp_and_link() {
+    let original = legacy_comments_file(V32_LINK);
+    // Four entries and their count cost five steps per stamp. Applying the record costs one more for its link.
+    for (budget, stamped, kept) in [(5, 5, false), (10, 10, false), (11, 10, true)] {
+        work::reset();
+        let (doc, report) = read(&original, &diacraft_vsdx::Limits { max_carry_steps: budget, ..Default::default() }).unwrap();
+        assert_eq!(work::carry_items_stamped(), stamped, "{budget}");
+        assert_eq!(doc.comments.get(4).unwrap().parent, Some(if kept { 12 } else { 9 }));
+        assert_eq!(report.carry.stale, 0, "{budget}");
+        assert_eq!(report.warning_count("diacraft_items_not_read"), u64::from(!kept), "{budget}");
+    }
+}
+
+#[test]
+fn a_canonical_comments_stamp_still_fits_reordered_entries_on_the_first_pass() {
+    let written = write_with(&two_threads(), None, &WriteOptions::default()).unwrap().bytes;
+    let reordered = edit_part(&written, COMMENTS, |xml| {
+        let first = xml.find("<CommentEntry ").unwrap();
+        let end = xml.find("</CommentList>").unwrap();
+        let reversed: String = entry_texts(xml).into_iter().rev().map(|entry| format!("<CommentEntry {entry}</CommentEntry>")).collect();
+        format!("{}{reversed}{}", &xml[..first], &xml[end..])
+    });
+    let limits = diacraft_vsdx::Limits { max_carry_steps: 5, ..Default::default() };
+    work::reset();
+    let (doc, report) = read(&reordered, &limits).unwrap();
+    assert_eq!(work::carry_items_stamped(), 4);
+    assert_eq!((report.carry.kept, report.carry.stale), (1, 0));
+    assert_eq!(doc.comments.get(2).unwrap().parent, None);
+    assert_eq!(doc.comments.get(3).unwrap().parent, Some(2));
+}
+
+#[test]
+fn a_record_that_no_longer_fits_the_part_is_left_out_and_each_anchor_is_one_thread() {
+    let written = write_with(&two_threads(), None, &WriteOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(parents(&read_ok(&written.bytes).0), [(1, None), (2, None), (3, Some(2))], "the record, while it fits");
+    let edited = edit_part(&written.bytes, COMMENTS, |text| text.replacen(">one</CommentEntry>", ">changed</CommentEntry>", 1));
+    let (back, report) = read_ok(&edited);
+    assert_eq!(report.carry.stale, 1, "{:?}", report.carry);
+    // The comments are another program's now: none of the record's links is put on them, and they are read as a file with no record is (ruling Q7).
+    assert_eq!(parents(&back), [(1, None), (2, Some(1)), (3, Some(1))]);
+}
+
+/// The `CommentEntry` elements of a written comments part, as their text.
+fn entry_texts(part: &str) -> Vec<&str> {
+    part.split("<CommentEntry ").skip(1).map(|rest| rest.split_once("</CommentEntry>").unwrap().0).collect()
+}
+
+#[test]
+fn entries_are_written_in_comment_id_order_with_each_reply_on_the_anchor_of_its_thread() {
+    // R62 rules 1 and 3: a list out of order, and a reply that says another place than its thread's first comment (an `.odg` can give one).
+    let author = CommentAuthor { id: 1, name: Arc::from("Ada"), initials: Arc::from("A"), raw: RawAttrs::new() };
+    let comment = |id: u32, parent: Option<u32>, page: u32, shape: Option<u32>| Comment {
+        id,
+        parent,
+        page,
+        shape,
+        author: 1,
+        text: Arc::from(format!("c{id}").as_str()),
+        date: Arc::from(format!("2031-04-01T00:00:0{id}Z").as_str()),
+        edit_date: None,
+        done: false,
+        raw: RawAttrs::new(),
+    };
+    let list = vec![comment(3, Some(1), 2, None), comment(1, None, 1, Some(4)), comment(2, None, 1, None)];
+    let mut doc = Document::new_blank();
+    doc.comments = Comments::from_parts(None, RawAttrs::new(), vec![author], list).unwrap();
+    let written = write_with(&doc, None, &WriteOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let xml = written_text(&written.bytes);
+    let entries = entry_texts(&xml);
+    let ids: Vec<bool> = ["CommentID=\"1\"", "CommentID=\"2\"", "CommentID=\"3\""].iter().zip(&entries).map(|(id, e)| e.contains(id)).collect();
+    assert_eq!(ids, [true, true, true], "{xml}");
+    assert!(entries[2].contains("PageID=\"1\"") && entries[2].contains("ShapeID=\"4\""), "{xml}");
+    // The record stands over the part as it was written.
+    let (back, report) = read_ok(&written.bytes);
+    assert_eq!(parents(&back), [(1, None), (2, None), (3, Some(1))], "{:?}", report.carry);
+    assert_eq!(report.carry.stale, 0, "{:?}", report.carry);
+}
+
+fn written_text(bytes: &[u8]) -> String {
+    String::from_utf8(part(bytes, COMMENTS).unwrap()).unwrap()
+}
+
+#[test]
+fn a_modern_comments_part_and_its_relationship_are_kept_when_a_comment_goes() {
+    // The part is another program's: its bytes, its relationship and its content type stay, and no `CommentID` changes.
+    let modern = format!(
+        r#"<ModernComments xmlns="{NS_2012}"><ModernCommentsList><ModernCommentEntry CommentID="1"/><ModernCommentEntry CommentID="3" ParentID="1"/><ModernCommentEntry CommentID="2"/></ModernCommentsList></ModernComments>"#
+    );
+    let persons = format!(r#"<Persons xmlns="{NS_2012}"><PersonsList><PersonEntry DisplayName="Someone" PersonID="p1"/></PersonsList></Persons>"#);
+    let entry = |id: u32, shape: &str| {
+        format!(r#"<CommentEntry AuthorID="1" PageID="1"{shape} Date="2031-03-07T20:05:0{id}" CommentID="{id}">c{id}</CommentEntry>"#)
+    };
+    let list = format!(
+        r#"<AuthorList><AuthorEntry ID="1" Name="Someone"/></AuthorList><CommentList>{}{}{}</CommentList>"#,
+        entry(1, r#" ShapeID="1""#),
+        entry(2, ""),
+        entry(3, r#" ShapeID="1""#)
+    );
+    let extra = Pkg::new()
+        .part(COMMENTS, CT, comments_xml(&list))
+        .rel(DOC, "rId91", &format!("{VIS}comments"), "comments.xml")
+        .part(MODERN, "application/xml", &modern)
+        .rel(DOC, "rId92", "urn:example:moderncomments", "moderncomments.xml")
+        .part(PERSONS, "application/xml", &persons)
+        .rel(DOC, "rId93", "urn:example:persons", "persons.xml");
+    let original = VsdxBuilder::new().page(PageSpec::new(1, "P")).with(extra).build();
+    let (base, _) = read_ok(&original);
+    assert_eq!(parents(&base), [(1, None), (2, None), (3, Some(1))]);
+    let mut doc = base.clone();
+    assert_eq!(doc.comments.remove(2).unwrap(), 1);
+    let saved = save(&doc, &original, &base);
+    for name in [MODERN, PERSONS] {
+        assert_eq!(part(&saved, name), part(&original, name), "{name}");
+    }
+    let pkg = diacraft_opc::Package::read(&saved, &diacraft_opc::Limits::default()).unwrap();
+    assert_eq!(pkg.content_type(MODERN), Some("application/xml"));
+    let rels = pkg.rels(DOC).unwrap();
+    for ty in ["urn:example:moderncomments", "urn:example:persons"] {
+        assert_eq!(rels.items.iter().filter(|r| r.ty == ty).count(), 1, "{ty}");
+    }
+    let ids: Vec<u32> = read_ok(&saved).0.comments.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [1, 3]);
+}
+
+#[test]
+fn a_damaged_comments_record_uses_the_threads_of_the_classic_entries() {
+    let written = write_with(&thread(), None, &WriteOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let link = r#"<link id="2" parent="1"/>"#;
+    for (what, invalid) in [
+        ("a comment the file lacks", r#"<link id="2" parent="9"/>"#),
+        ("a comment its own answer", r#"<link id="2" parent="2"/>"#),
+        ("a reply to a reply", r#"<link id="2" parent="1"/><link id="1" parent="2"/>"#),
+        ("no number", r#"<link id="x" parent="2"/>"#),
+        ("too many", r#"<link id="1" parent="2"/><link id="1" parent="2"/><link id="1" parent="2"/>"#),
+    ] {
+        let edited = edit_part(&written.bytes, SOLUTION, |text| text.replacen(link, invalid, 1));
         let (back, report) = read_ok(&edited);
-        assert_eq!(back.comments.iter().filter(|c| c.parent.is_some()).count(), 0, "{what}");
-        assert!(report.warning_count("diacraft_item_damaged") >= 1, "{what}: {:?}", report.warning_counts);
+        assert_eq!(parents(&back), [(1, None), (2, Some(1))], "{what}");
+        assert_eq!(report.warning_count("diacraft_item_damaged"), 1, "{what}: {:?}", report.carry);
     }
 }
 
@@ -385,10 +641,11 @@ fn the_cost_of_reading_comments_is_one_look_at_each_entry() {
 
 #[test]
 fn replies_a_file_cannot_hold_do_not_exist_and_a_chain_of_parents_is_not_a_part_of_the_format() {
-    // A comments part has no parent at all: an attribute that names one is kept as the unknown attribute it is.
+    // A comments part has no parent at all: an attribute that names one is kept as the unknown attribute it is. The thread is the anchor's (ruling Q7), whatever it says: comment 1,
+    // which says it answers comment 2, is the first.
     let body = r#"<CommentList><CommentEntry AuthorID="1" PageID="1" Date="d" CommentID="1" ParentID="2">a</CommentEntry><CommentEntry AuthorID="1" PageID="1" Date="d" CommentID="2" ParentID="1">b</CommentEntry></CommentList>"#;
     let (doc, _) = read_ok(&package(Some(&comments_xml(body))));
-    assert!(doc.comments.iter().all(|c| c.parent.is_none()));
+    assert_eq!(parents(&doc), [(1, None), (2, Some(1))]);
     assert_eq!(doc.comments.get(1).unwrap().raw.get("ParentID"), Some("2"));
 }
 

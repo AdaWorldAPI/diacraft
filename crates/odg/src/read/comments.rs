@@ -7,7 +7,7 @@
 //! shape, inside a paragraph) is not read and stays in the markup it is in, as it did before this task.
 //!
 //! **What is read** is what a comment of the model holds, as ODF has it: `dc:creator` the author's name, `meta:creator-initials` the initials, `dc:date` the date, the `text:p`
-//! children the text (a line for each paragraph; the white space of ODF: runs collapse, `text:s` is spaces, `text:tab` a tab, `text:line-break` a line), `svg:x`, `svg:y`, `svg:width`,
+//! children the text (a line for each paragraph; the white space of a shape's paragraph, `read/text.rs`: runs collapse, `text:s` is spaces, `text:tab` a tab, `text:line-break` a line), `svg:x`, `svg:y`, `svg:width`,
 //! `svg:height`, `office:display` and `office:name` as attributes the model keeps beside the fields (under those names, whatever the prefixes were), and DiaCraft's own attributes
 //! (`diacraft:version` 1, `id`, `shape`, `parent`, `done`, `edited`: the comment's number, its shape, the comment it answers, the Done mark and the date of its last edit). Authors are
 //! made from the names and initials, the same pair one author, numbered from 1 in the order they are met. A comment with no `diacraft:id` is numbered after the highest the page
@@ -338,18 +338,21 @@ fn paragraph<'t>(r: &mut Reader, names: &mut Names<'t>, p: &'t El, sink: &mut Si
     if names.attrs(p).len() > 0 {
         return None;
     }
-    // White space is collapsed to one space that is written only when more content follows (a leading and a trailing run is dropped, and `text:s` writes what it says).
-    let (mut pending, mut started) = (false, false);
+    // White space is collapsed to one space that is written when more content follows, or at the end when the run is spaces alone: a leading run is
+    // dropped, one at the end that holds a tab, a line feed or a carriage return lays the file out and is dropped, and `text:s` writes what it says. `pending` is the run not
+    // written yet, and whether it lays the file out.
+    let (mut pending, mut started) = (None::<bool>, false);
     for node in &p.children {
         match node {
             Node::Text(t) | Node::CData(t) => {
                 for c in t.chars() {
                     if matches!(c, ' ' | '\t' | '\n' | '\r') {
-                        pending = started;
+                        if started {
+                            pending = Some(pending.unwrap_or(false) || c != ' ');
+                        }
                     } else {
-                        if pending {
+                        if pending.take().is_some() {
                             sink.char(' ')?;
-                            pending = false;
                         }
                         sink.char(c)?;
                         started = true;
@@ -374,9 +377,8 @@ fn paragraph<'t>(r: &mut Reader, names: &mut Names<'t>, p: &'t El, sink: &mut Si
                 let local = kind.1;
                 names.leave(mark);
                 let n = step?;
-                if pending {
+                if pending.take().is_some() {
                     sink.char(' ')?;
-                    pending = false;
                 }
                 match local {
                     "s" => sink.spaces(n)?,
@@ -386,6 +388,9 @@ fn paragraph<'t>(r: &mut Reader, names: &mut Names<'t>, p: &'t El, sink: &mut Si
                 started = true;
             }
         }
+    }
+    if pending == Some(false) {
+        sink.char(' ')?;
     }
     Some(())
 }

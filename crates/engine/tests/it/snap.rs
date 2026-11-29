@@ -94,9 +94,9 @@ fn near(a: f64, b: f64) -> bool {
 
 #[test]
 fn a_point_snaps_to_the_grid_at_letter_and_a4_and_three_scales() {
-    // The grid's pitch is in drawing inches (16 points apart at the least, an eighth times a power of two): 0.25 of paper at 1:1, 32 drawing
-    // inches (0.32 of paper) at 1:100, and 8 drawing inches (1/6 of paper) at a quarter inch to the foot.
-    let pitches = [0.25, 0.32, 8.0 / 48.0];
+    // The grid's pitch is the measured grid's (at 96 points to an inch on a 100% display), in drawing inches: 0.2 of paper at 1:1, 25
+    // drawing inches (0.25 of paper) at 1:100, and 5 drawing inches (5/48 of paper) at a quarter inch to the foot.
+    let pitches = [0.2, 0.25, 5.0 / 48.0];
     for paper in [LETTER, A4] {
         for (scale, pitch) in SCALES.iter().zip(pitches) {
             let doc = page_of(paper, scale, &[]);
@@ -116,18 +116,18 @@ fn a_point_snaps_to_the_grid_at_letter_and_a4_and_three_scales() {
 #[test]
 fn the_numbers_of_the_three_scales() {
     let settings = only(|s| s.grid = true);
-    // 1:1: 1.13 -> 1.25 (0.12 against 0.13), 2.60 -> 2.5.
+    // 1:1: lines 0.2 apart: 1.13 -> 1.2, 2.60 -> 2.6.
     let doc = page_of(LETTER, &SCALES[0], &[]);
     let (x, y) = snap_point(&doc, &settings, (1.13, 2.60), Use::Place, &[]).apply((1.13, 2.60));
-    assert!(near(x, 1.25) && near(y, 2.5), "{x} {y}");
-    // 1:100: lines 0.32 apart: 1.13 -> 1.28 (4 lines), 2.60 -> 2.56 (8 lines).
+    assert!(near(x, 1.2) && near(y, 2.6), "{x} {y}");
+    // 1:100: lines 0.25 apart (25 drawing inches): 1.13 -> 1.25 (0.12 against 0.13), 2.60 -> 2.5.
     let doc = page_of(LETTER, &SCALES[1], &[]);
     let (x, y) = snap_point(&doc, &settings, (1.13, 2.60), Use::Place, &[]).apply((1.13, 2.60));
-    assert!(near(x, 1.28) && near(y, 2.56), "{x} {y}");
-    // A quarter inch to the foot: lines 1/6 apart: 1.13 -> 7/6, 2.60 -> 16/6.
+    assert!(near(x, 1.25) && near(y, 2.5), "{x} {y}");
+    // A quarter inch to the foot: lines 5/48 apart (5 drawing inches): 1.13 -> 55/48, 2.60 -> 125/48.
     let doc = page_of(LETTER, &SCALES[2], &[]);
     let (x, y) = snap_point(&doc, &settings, (1.13, 2.60), Use::Place, &[]).apply((1.13, 2.60));
-    assert!(near(x, 7.0 / 6.0) && near(y, 16.0 / 6.0), "{x} {y}");
+    assert!(near(x, 55.0 / 48.0) && near(y, 125.0 / 48.0), "{x} {y}");
 }
 
 #[test]
@@ -135,18 +135,12 @@ fn a_variable_grid_follows_the_zoom() {
     let doc = plain_page(&[]);
     let settings = only(|s| s.grid = true);
     let page = SnapPage::read(&doc, 1).unwrap();
-    let at = |zoom: f64| {
-        let q = Query { subject: Subject::Point((1.06, 1.06)), using: Use::Place, moving: &[], own_points: &[], zoom };
-        snap(&doc, &page, &settings, &q).apply((1.06, 1.06)).0
-    };
-    // At 96 points to an inch the lines are 0.25 apart; zoomed in 8 times they are an eighth apart.
-    assert!(near(at(96.0), 1.0), "{}", at(96.0));
-    assert!(near(at(768.0), 1.0), "{}", at(768.0));
-    let q = |zoom: f64| Query { subject: Subject::Point((1.07, 1.07)), using: Use::Place, moving: &[], own_points: &[], zoom };
-    let coarse = snap(&doc, &page, &settings, &q(96.0)).apply((1.07, 1.07)).0;
-    let fine = snap(&doc, &page, &settings, &q(768.0)).apply((1.07, 1.07)).0;
+    // At 96 points to an inch (a 100% display) the lines are 0.2 apart; zoomed in 8 times they are 0.02 apart.
+    let q = |zoom: f64| Query { subject: Subject::Point((1.065, 1.065)), using: Use::Place, moving: &[], own_points: &[], zoom };
+    let coarse = snap(&doc, &page, &settings, &q(96.0)).apply((1.065, 1.065)).0;
+    let fine = snap(&doc, &page, &settings, &q(768.0)).apply((1.065, 1.065)).0;
     assert!(near(coarse, 1.0), "{coarse}");
-    assert!(near(fine, 1.125), "an eighth: {fine}");
+    assert!(near(fine, 1.06), "a fiftieth: {fine}");
 }
 
 #[test]
@@ -177,11 +171,11 @@ fn a_fixed_grid_sits_at_the_origin_plus_multiples_of_the_spacing() {
 fn a_box_is_pulled_by_whichever_of_its_edges_and_middle_is_nearest_a_line() {
     let doc = plain_page(&[]);
     let settings = only(|s| s.grid = true);
-    // Edges at 1.12 and 2.20, middle 1.66: the right edge is 0.05 from 2.25, the nearest anything is.
-    let out = snap_box(&doc, &settings, Rect { x0: 1.12, y0: 1.0, x1: 2.20, y1: 1.5 }, &[]);
-    assert!(near(out.dx, 0.05), "{out:?}");
+    // Edges at 1.12 and 2.17, middle 1.645, on lines 0.2 apart: the right edge is 0.03 from 2.2, the nearest anything is.
+    let out = snap_box(&doc, &settings, Rect { x0: 1.12, y0: 1.0, x1: 2.17, y1: 1.6 }, &[]);
+    assert!(near(out.dx, 0.03), "{out:?}");
     assert!(out.hits.iter().any(|h| h.axis == Some(Axis::X) && h.anchor == Anchor::High && h.target == Target::Grid));
-    // Y edges at 1.0 and 1.5 are on lines already: no move.
+    // Y edges at 1.0 and 1.6 are on lines already: no move.
     assert!(near(out.dy, 0.0));
 }
 
@@ -230,7 +224,7 @@ fn numbers_that_are_not_numbers_snap_to_nothing() {
     for zoom in [0.0, -3.0, f64::NAN, f64::INFINITY] {
         let q = Query { subject: Subject::Point((1.13, 2.6)), using: Use::Place, moving: &[], own_points: &[], zoom };
         let out = snap(&doc, &page, &only(|s| s.grid = true), &q);
-        assert!(near(out.apply((1.13, 2.6)).0, 1.25), "{zoom}");
+        assert!(near(out.apply((1.13, 2.6)).0, 1.2), "{zoom}");
     }
 }
 

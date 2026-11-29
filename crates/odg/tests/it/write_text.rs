@@ -243,8 +243,11 @@ fn an_indented_paragraph_a_count_in_single_quotes_and_a_huge_run_of_white_space_
     assert!(after.contains("<text:p text:style-name=\"P1\">hello there</text:p>"), "{after}");
     let after = one("<text:p>a<text:s text:c='3'/>b end</text:p>", "end", "fin");
     assert!(after.contains("<text:p>a <text:s text:c=\"2\"/>b fin</text:p>"), "the count in single quotes is three spaces: {after}");
-    let after = one(&format!("<text:p>a<text:s text:c = '3' />b{}</text:p>", " ".repeat(40 << 20)), "b", "c");
+    let after = one(&format!("<text:p>a<text:s text:c = '3' />b{}\n</text:p>", " ".repeat(40 << 20)), "b", "c");
     assert!(after.contains("<text:p>a <text:s text:c=\"2\"/>c</text:p>"), "{}", &after[..after.len().min(400)]);
+    // The same run with no line feed is a space that ends the paragraph: it is text, and the paragraph written whole says it as `text:s`.
+    let after = one(&format!("<text:p>a<text:s text:c = '3' />b{}</text:p>", " ".repeat(40 << 20)), "b", "c");
+    assert!(after.contains("<text:p>a <text:s text:c=\"2\"/>c<text:s/></text:p>"), "{}", &after[..after.len().min(400)]);
 }
 
 /// An edit in a paragraph with spans whose raw text node holds a reference, a tab, a line feed or two spaces in a row has no byte range of its own: the
@@ -386,4 +389,30 @@ fn a_retext_the_writer_does_not_write_is_refused_in_words_and_nothing_is_written
         Err(WriteError::Unsupported(what)) => assert!(what.contains("link") && what.contains("`text:a` element") && what.contains("Q4"), "{what}"),
         other => panic!("expected a refusal of the link: {other:?}"),
     }
+}
+
+/// A paragraph the file ends with a space keeps it through a retext spliced into its bytes: the text edited reads as the model has it, a span that
+/// ends with the space too, and a retext that takes the space out takes it out of the file.
+#[test]
+fn a_retext_of_a_paragraph_that_ends_in_a_space_keeps_the_space_the_model_keeps() {
+    let one = |inner: &str, from: &str, to: &str| {
+        let mut o = open(&drawing(inner, inner));
+        let x = id_of(&o.doc, "x");
+        retype(shape_mut(&mut o.doc, 0, x), from, to);
+        let saved = real(&o.doc, &o.bytes, &o.index).unwrap_or_else(|e| panic!("{inner}: {} ({e})", e.class()));
+        let back = open_bytes(saved.bytes.clone());
+        assert_eq!(
+            show(back.doc.pages.get(0).unwrap().shapes.get(0).unwrap()),
+            show(o.doc.pages.get(0).unwrap().shapes.get(0).unwrap()),
+            "{inner}: reads back as the model has it"
+        );
+        part(&saved.bytes, "content.xml")
+    };
+    // A paragraph with no span is written whole: the space that ends it is `text:s`, as R24 writes it.
+    let after = one("<text:p text:style-name=\"P1\">Alpha </text:p>", "Alpha", "Delta");
+    assert!(after.contains("<text:p text:style-name=\"P1\">Delta<text:s/></text:p>"), "{after}");
+    let after = one("<text:p><text:span text:style-name=\"T1\">Gamma </text:span></text:p>", "Gamma", "Delta");
+    assert!(after.contains("<text:span text:style-name=\"T1\">Delta </text:span></text:p>"), "{after}");
+    let after = one("<text:p>Beta </text:p>", "Beta ", "Beta");
+    assert!(after.contains("<text:p>Beta</text:p>"), "{after}");
 }

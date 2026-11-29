@@ -18,9 +18,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use diacraft_doc::{Document, Links, MAX_SHAPE_DEPTH, MAX_SHAPES_PER_PAGE, RawAttrs, Shape, ShapeList, Sheet};
+use diacraft_doc::{
+    CellAddr, Document, FormulaSlot, Links, MAX_SHAPE_DEPTH, MAX_SHAPES_PER_PAGE, Owner, RawAttrs, Shape, ShapeList, ShapeRef, Sheet, SheetRef,
+};
 
 use crate::draw::Problem;
+use crate::draw::worked::{Answer, Worked};
 
 /// The scheme cells a sheet selects a theme by: the theme, the colour, effect, connector and font schemes.
 const SCHEME_CELLS: [&str; 5] = ["ThemeIndex", "ColorSchemeIndex", "EffectSchemeIndex", "ConnectorSchemeIndex", "FontSchemeIndex"];
@@ -132,21 +135,20 @@ impl Masters {
     }
 }
 
-/// Whether a cell of a sheet's own holds what selects a theme: a value that is not the number 0 (no theme) and not 65534 (the page's, or the group's). A formula's text, an error or a
-/// text counts as one: the look is to err toward keeping a master as it is.
-fn selects(sheet: &Sheet) -> bool {
+/// Whether this sheet selects a theme of its own. Zero selects none. On a shape, 65534 follows its page or group. Read a local formula without a saved value at its address.
+/// An error or nonnumeric selector keeps the master as it is. On a page a present but empty scheme cell also protects the master.
+fn selects(sheet: &Sheet, page: bool, worked: &Worked<'_>, at: impl Fn() -> SheetRef) -> bool {
     SCHEME_CELLS.iter().any(|name| {
-        sheet.cell(name).is_some_and(|cell| match cell.value.as_ref().and_then(diacraft_doc::Value::number) {
-            Some(n) => n != 0.0 && n != 65_534.0,
-            None => cell.value.is_some(),
-        })
-    })
-}
-
-/// Whether a page selects a theme: any of its scheme cells holds a value that is not the number 0 (65534 on a page is no number a page should hold, and counts).
-fn page_selects(doc: &Document, page: u32) -> bool {
-    doc.page(page).is_some_and(|p| {
-        SCHEME_CELLS.iter().any(|name| p.sheet.cell(name).is_some_and(|cell| cell.value.as_ref().and_then(diacraft_doc::Value::number) != Some(0.0)))
+        let Some(cell) = sheet.cell(name) else { return false };
+        let number = match &cell.value {
+            Some(value) => value.number(),
+            None if matches!(cell.formula, FormulaSlot::Local(_)) => match worked.answer(&at(), &CellAddr::direct(name)) {
+                Some(Answer::Number(n)) => Some(n),
+                _ => None,
+            },
+            None => return page,
+        };
+        number.is_none_or(|n| n != 0.0 && (page || n != 65_534.0))
     })
 }
 
@@ -175,12 +177,13 @@ pub(super) fn can_follow(doc: &Document, census: Census<'_>) -> Families {
     }
     let masters: HashSet<u32> = wanted.keys().map(|at| at.master).collect();
     let mut index = Masters::default();
+    let worked = Worked::new(doc);
     let mut seen = 0_usize;
     for page in doc.pages.iter() {
         if covered.contains(&page.id) {
             continue;
         }
-        let page_themed = page_selects(doc, page.id);
+        let page_themed = selects(&page.sheet, true, &worked, || SheetRef::Page(page.id));
         // The list walked, the place of the next shape in it, the master in force there and whether a sheet above selects a theme: one frame for each level.
         let mut stack: Vec<(&ShapeList, usize, Option<u32>, bool)> = vec![(&page.shapes, 0, None, page_themed)];
         let mut path: Vec<u32> = Vec::new();
@@ -198,7 +201,8 @@ pub(super) fn can_follow(doc: &Document, census: Census<'_>) -> Families {
             let depth = stack.len();
             path.truncate(depth.saturating_sub(1));
             path.push(u32::try_from(at).unwrap_or(u32::MAX));
-            let themed_here = themed_above || selects(&shape.sheet);
+            let themed_here = themed_above
+                || selects(&shape.sheet, false, &worked, || SheetRef::Shape(ShapeRef { owner: Owner::Page(page.id), path: path.clone() }));
             let master = shape.master.or(above);
             if themed_here
                 && master.is_some_and(|m| masters.contains(&m))
@@ -328,6 +332,21 @@ mod tests {
         Arc::make_mut(&mut shape.sheet).cells.insert(CellName::new("ColorSchemeIndex"), Cell::constant(Value::from_text("40")));
         let none = Families::new();
         assert_eq!(can_follow(&doc, census(&[1], &none, &[])), Families::new());
+    }
+
+    #[test]
+    fn an_uncached_scheme_selector_protects_the_same_master_as_its_saved_value() {
+        for (page_cell, value, protects) in [(false, 40, true), (false, 0, false), (false, 65534, false), (true, 0, false), (true, 40, true)] {
+            for saved in [true, false] {
+                let mut doc = drawing(&[(1, Links::default()), (2, Links::default())]);
+                let page = Arc::make_mut(doc.pages.get_mut(1).unwrap());
+                let sheet = if page_cell { &mut page.sheet } else { &mut Arc::make_mut(page.shapes.get_mut(0).unwrap()).sheet };
+                let cache = saved.then(|| Value::from_text(&value.to_string()));
+                Arc::make_mut(sheet).cells.insert(CellName::new("ColorSchemeIndex"), Cell::with_formula(&format!("{value}+0"), cache));
+                let found = can_follow(&doc, census(&[1], &Families::new(), &[]));
+                assert_eq!(found.is_empty(), protects, "page cell {page_cell}, value {value}, cached {saved}");
+            }
+        }
     }
 
     #[test]

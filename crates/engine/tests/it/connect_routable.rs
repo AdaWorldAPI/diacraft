@@ -316,6 +316,235 @@ fn a_leg_of_a_connector_of_ours_moved_by_hand_gives_it_the_cells_with_the_hand_e
     assert_eq!(check_session(&s), Ok(()));
 }
 
+/// The part of [`legacy_drawing`] that no program of ours knows, and its bytes.
+const VENDOR_PART: &str = "/vendor/data.xml";
+const VENDOR_BYTES: &str = r#"<data xmlns="urn:example:vendor" kept="1"/>"#;
+
+/// A connector of ours with a route of five legs, a detour above the boxes, whose end cells `begin` and `end` glue and whose other cells are `more`: (3, 2), (4, 2), (4, 3), (6, 3),
+/// (6, 2), (7, 2) on the page.
+fn detour(begin: &str, end: &str, more: &str) -> String {
+    let bent = r#"<Section N="Geometry" IX="0"><Cell N="NoFill" V="1"/><Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row><Row T="LineTo" IX="4"><Cell N="X" V="3"/><Cell N="Y" V="1"/></Row><Row T="LineTo" IX="5"><Cell N="X" V="3"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="6"><Cell N="X" V="4" F="Width*1"/><Cell N="Y" V="0"/></Row></Section>"#;
+    let one_leg = line_cells((3.0, 2.0), (7.0, 2.0), Some(begin), Some(end), more, true);
+    let route_at = one_leg.find(r#"<Section N="Geometry""#).unwrap();
+    format!("{}{bent}", &one_leg[..route_at])
+}
+
+/// A VSDX file an earlier build saved, with every way a connector can lack the two cells. Boxes 1 and 2; connector 3 of ours with neither cell and markup no program of ours knows;
+/// a plain line 4 (no marker); connector 5 of ours with `ObjType` 4; connector 6 of ours with a route fixed by hand (five legs, `ConFixedCode` 3); connector 7 of ours with
+/// `GlueType` 4; connector 8 of ours whose `ObjType` holds a formula; connector 9 of ours with an `ObjType` of 0 and a `GlueType` formula; another program's connector 10 (no marker)
+/// and connector 11 of ours, each glued to the whole of a box and holding plain places. The package holds a part no program of ours knows.
+fn legacy_drawing() -> Vec<u8> {
+    let (p11, p12, p21, p22) = (on_point(1, 1), on_point(1, 2), on_point(2, 1), on_point(2, 2));
+    let unknown = r#"<Cell N="EndArrow" V="4" Extra="kept"/><v:Note xmlns:v="urn:example:vendor" id="7">kept</v:Note>"#;
+    let free = |y: f64, more: &str| line_cells((1.0, y), (4.0, y), None, None, more, true);
+    let shapes = [
+        shape(1, &box_cells(2.0)),
+        shape(2, &box_cells(8.0)),
+        shape(3, &line_cells((3.0, 2.0), (7.0, 2.0), Some(&p11), Some(&p22), unknown, true)),
+        shape(4, &line_cells((1.0, 2.0), (1.0, 5.0), Some(&p12), None, "", false)),
+        shape(5, &line_cells((9.0, 2.0), (11.0, 2.0), Some(&p21), None, r#"<Cell N="ObjType" V="4"/>"#, true)),
+        shape(6, &detour(&p11, &p22, r#"<Cell N="ConFixedCode" V="3"/>"#)),
+        shape(7, &free(7.0, r#"<Cell N="GlueType" V="4"/>"#)),
+        shape(8, &free(8.0, r#"<Cell N="ObjType" V="0" F="GUARD(0)"/>"#)),
+        shape(9, &free(9.0, r#"<Cell N="ObjType" V="0"/><Cell N="GlueType" V="0" F="GUARD(0)"/>"#)),
+        shape(10, &line_cells((2.0, 2.5), (2.0, 5.5), None, None, "", false)),
+        shape(11, &line_cells((8.0, 2.5), (8.0, 5.5), None, None, "", true)),
+    ]
+    .concat();
+    let row = |from: u32, cell: &str, part: u32, to: u32, point: u32| {
+        format!(
+            r#"<Connect FromSheet="{from}" FromCell="{cell}" FromPart="{part}" ToSheet="{to}" ToCell="Connections.X{point}" ToPart="{}"/>"#,
+            99 + point
+        )
+    };
+    let whole =
+        |from: u32, to: u32| format!(r#"<Connect FromSheet="{from}" FromCell="BeginX" FromPart="9" ToSheet="{to}" ToCell="PinX" ToPart="3"/>"#);
+    let connects = [
+        row(3, "BeginX", 9, 1, 1),
+        row(3, "EndX", 12, 2, 2),
+        row(4, "BeginX", 9, 1, 2),
+        row(5, "BeginX", 9, 2, 1),
+        row(6, "BeginX", 9, 1, 1),
+        row(6, "EndX", 12, 2, 2),
+        whole(10, 1),
+        whole(11, 2),
+    ]
+    .concat();
+    VsdxBuilder::new()
+        .page(PageSpec::new(1, "Page-1").sheet(r#"<Cell N="PageWidth" V="12"/><Cell N="PageHeight" V="12"/>"#).shapes(&shapes).connects(&connects))
+        .pkg()
+        .part(VENDOR_PART, "application/xml", VENDOR_BYTES)
+        .rel("/", "rId9", "urn:example:vendor:data", "vendor/data.xml")
+        .build()
+}
+
+/// The `F` and `V` of cell `name` of shape `id` in the page `xml`, or `None` when the shape holds no such cell.
+fn held(xml: &str, id: u32, name: &str) -> Option<(Option<String>, Option<String>)> {
+    cell_tag(xml, id, name).map(|_| {
+        let (f, v, u) = written(xml, id, name);
+        assert_eq!(u, None, "{name} of shape {id} has no unit");
+        (f, v)
+    })
+}
+
+/// Asserts what the shapes of [`legacy_drawing`] hold once a VSDX file has been given the cells by the migration rule.
+#[track_caller]
+fn assert_migrated(xml: &str) {
+    let plain = |v: &str| Some((None, Some(v.to_owned())));
+    let formula = Some((Some("GUARD(0)".to_owned()), Some("0".to_owned())));
+    let want = [
+        (1, None, None),
+        (2, None, None),
+        (3, plain("2"), plain("2")),
+        // A file's plain line, no connector of ours.
+        (4, None, None),
+        // A 4 is a person's choice, and `GlueType` goes with it.
+        (5, plain("4"), None),
+        // A route fixed by hand is no reason to leave the cells out.
+        (6, plain("2"), plain("2")),
+        // A `GlueType` that reads 4 is kept.
+        (7, plain("2"), plain("4")),
+        // A formula in `ObjType` is a choice: nothing is written.
+        (8, formula.clone(), None),
+        // An `ObjType` of 0 says nothing yet; a formula in `GlueType` is kept.
+        (9, plain("2"), formula),
+        // Another program's connector, no marker, glued to a whole shape or not.
+        (10, None, None),
+        (11, plain("2"), plain("2")),
+    ];
+    for (id, obj, glue) in want {
+        assert_eq!(held(xml, id, "ObjType"), obj, "ObjType of shape {id}");
+        assert_eq!(held(xml, id, "GlueType"), glue, "GlueType of shape {id}");
+    }
+    // Connector 11's whole-shape end has its glue formula too.
+    assert_eq!(written(xml, 11, "BeginX").0.as_deref(), Some(WALK), "connector 11");
+    assert_eq!(written(xml, 11, "BegTrigger").0.as_deref(), Some("_XFTRIGGER(Sheet.2!EventXFMod)"), "connector 11");
+}
+
+/// The formula a whole-shape begin holds (`_WALKGLUE`-R1).
+const WALK: &str = "_WALKGLUE(BegTrigger,EndTrigger,WalkPreference)";
+
+/// The text of shape `id` of the page `xml` without its `ObjType` and `GlueType` cells.
+fn without_the_cells(xml: &str, id: u32) -> String {
+    ["ObjType", "GlueType"].iter().fold(shape_xml(xml, id), |text, name| match cell_tag(xml, id, name) {
+        Some(tag) => text.replacen(&tag, "", 1),
+        None => text,
+    })
+}
+
+/// The `Connects` element of the page `xml`.
+fn connects_xml(xml: &str) -> String {
+    let start = xml.find("<Connects").unwrap();
+    xml[start..start + xml[start..].find("</Connects>").unwrap()].to_owned()
+}
+
+/// A session that has opened [`legacy_drawing`], written at `in.vsdx` in `dir`.
+fn opened_legacy(dir: &Dir) -> (Session, Vec<u8>) {
+    let bytes = legacy_drawing();
+    let path = dir.path("in.vsdx");
+    std::fs::write(&path, &bytes).unwrap();
+    (reopened(&path), bytes)
+}
+
+#[test]
+fn a_save_as_to_another_vsdx_file_gives_the_old_connectors_of_ours_the_cells_and_nothing_else() {
+    let dir = Dir::new();
+    let (mut s, bytes) = opened_legacy(&dir);
+    let other = dir.path("other.vsdx");
+    run(&mut s, "file.save_as", json!({ "path": other }));
+    assert_eq!(std::fs::read(dir.path("in.vsdx")).unwrap(), bytes, "the file the drawing was read from is not written");
+    let (was, now) = (page_part(&bytes), page_xml(&other));
+    assert_migrated(&now);
+    // Nothing but the two cells changed: the routes (the one fixed by hand too), the unknown attribute and element, the shapes that are given nothing and the `Connect` rows.
+    // (Shape 11 has its glue formulas too, which `assert_migrated` checks.)
+    for id in 1..=10 {
+        assert_eq!(without_the_cells(&now, id), without_the_cells(&was, id), "shape {id}");
+    }
+    for id in [1, 2, 4, 5, 8, 10] {
+        assert_eq!(shape_xml(&now, id), shape_xml(&was, id), "shape {id} is given nothing");
+    }
+    assert_eq!(connects_xml(&now), connects_xml(&was));
+    let pkg = diacraft_opc::Package::read(&std::fs::read(&other).unwrap(), &diacraft_opc::Limits::default()).unwrap();
+    assert_eq!(pkg.part(VENDOR_PART).expect("the unknown part").to_vec(), VENDOR_BYTES.as_bytes());
+    // The drawing is the file's from now on, and the file read back says the same.
+    assert!(!s.is_dirty());
+    let mut back = reopened(&other);
+    for (session, which) in [(&s, "the session that saved"), (&back, "the file read back")] {
+        let d = doc(session);
+        for id in [3, 6] {
+            assert_eq!(own(d, id, "ObjType"), Some((false, Some(2.0))), "{which}, shape {id}");
+            assert_eq!(own(d, id, "GlueType"), Some((false, Some(2.0))), "{which}, shape {id}");
+        }
+        assert_eq!(own(d, 7, "GlueType"), Some((false, Some(4.0))), "{which}");
+        assert_eq!(own(d, 5, "GlueType"), None, "{which}");
+    }
+    // A second Save As, a Save into that file with no edit, and a Save As of the file read back, write the same page.
+    let third = dir.path("third.vsdx");
+    run(&mut s, "file.save_as", json!({ "path": third }));
+    assert_eq!(page_xml(&third), now, "a second Save As");
+    run(&mut s, "file.save", json!({}));
+    assert_eq!(page_xml(&third), now, "a Save into the file with no edit");
+    let fourth = dir.path("fourth.vsdx");
+    run(&mut back, "file.save_as", json!({ "path": fourth }));
+    assert_eq!(page_xml(&fourth), now, "a Save As of the file read back");
+    assert_eq!(check_session(&s), Ok(()));
+}
+
+#[test]
+fn a_save_into_the_old_file_keeps_its_connectors_and_a_save_across_from_diacraft_gives_the_same_cells() {
+    // In place with no edit: the page is as it was read. With an edit that routes no connector: the connectors are as the file had them.
+    let dir = Dir::new();
+    let (mut s, bytes) = opened_legacy(&dir);
+    let path = dir.path("in.vsdx");
+    run(&mut s, "file.save", json!({}));
+    assert_eq!(page_xml(&path), page_part(&bytes));
+    drop_shape(&mut s, "rectangle", 5.0, 11.0);
+    run(&mut s, "file.save", json!({}));
+    let (was, now) = (page_part(&bytes), page_xml(&path));
+    for id in 3..=10 {
+        assert_eq!(shape_xml(&now, id), shape_xml(&was, id), "shape {id} is as the file had it");
+    }
+    // The edited save gives connector 11 its glue formulas and not the routable cells.
+    assert_eq!(written(&now, 11, "BeginX").0.as_deref(), Some(WALK));
+    assert_no_routable_cells(&now, 11);
+    // Across from `.diacraft` (the conversion): the same cells, and the old file is not written.
+    let dir = Dir::new();
+    let (mut s, bytes) = opened_legacy(&dir);
+    let native = dir.path("old.diacraft");
+    run(&mut s, "file.save_as", json!({ "path": native }));
+    let mut s = reopened(&native);
+    let out = dir.path("out.vsdx");
+    run(&mut s, "file.save_as", json!({ "path": out }));
+    assert_migrated(&page_xml(&out));
+    assert_eq!(std::fs::read(dir.path("in.vsdx")).unwrap(), bytes);
+}
+
+#[test]
+fn the_cells_a_save_as_gives_add_no_undo_step_and_the_next_save_as_gives_them_again() {
+    let dir = Dir::new();
+    let (mut s, bytes) = opened_legacy(&dir);
+    let opened = doc(&s).clone();
+    drop_shape(&mut s, "rectangle", 5.0, 11.0);
+    let other = dir.path("other.vsdx");
+    run(&mut s, "file.save_as", json!({ "path": other }));
+    assert_migrated(&page_xml(&other));
+    // One undo step takes the drop back and gives the drawing as it was opened: the Save As added no step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(*doc(&s), opened);
+    assert!(s.is_dirty(), "the drawing is not what the new file holds");
+    // A Save writes that drawing into the new file; its connectors are as the file read had them (a Save gives no routable cells).
+    run(&mut s, "file.save", json!({}));
+    let (was, now) = (page_part(&bytes), page_xml(&other));
+    assert_no_routable_cells(&now, 3);
+    assert_eq!(shape_xml(&now, 3), shape_xml(&was, 3));
+    // The next Save As gives them again.
+    let third = dir.path("third.vsdx");
+    run(&mut s, "file.save_as", json!({ "path": third }));
+    assert_migrated(&page_xml(&third));
+    assert_eq!(std::fs::read(dir.path("in.vsdx")).unwrap(), bytes);
+    assert_eq!(check_session(&s), Ok(()));
+}
+
 #[test]
 fn a_reopened_file_routes_the_same_in_diacraft() {
     // The cells change nothing in DiaCraft's own routing: the same move in the session that made the connector and in one that read it from the file gives the same route.

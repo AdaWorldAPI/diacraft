@@ -8,8 +8,9 @@ use diacraft_engine::prefs::SCHEMA_VERSION;
 use diacraft_ui_egui::DiacraftApp;
 use diacraft_ui_egui::prefs_host::{LocaleSource, MemoryHost, Profile, WindowPrefs};
 use eframe::App;
+use serde_json::json;
 
-use crate::support::window;
+use crate::support::{run_command, window};
 
 fn profile(host: &Arc<MemoryHost>) -> Profile<WindowPrefs> {
     Profile::<WindowPrefs>::open_host(host.clone(), LocaleSource::Fixed(Some("fr_FR.UTF-8".to_owned()))).0
@@ -73,6 +74,74 @@ fn a_window_with_no_settings_is_as_it_was() {
     w.step();
     assert!(w.state().prefs().is_none());
     w.state_mut().on_exit();
+}
+
+/// A window on a settings text, with what opening it said.
+fn open_text(text: Option<&str>) -> (Arc<MemoryHost>, DiacraftApp, Vec<String>) {
+    let host = Arc::new(MemoryHost::default());
+    if let Some(text) = text {
+        host.set_config(text);
+    }
+    let (profile, report) = Profile::<WindowPrefs>::open_host(host.clone(), LocaleSource::Fixed(None));
+    (host, DiacraftApp::new(Session::new(), None).with_prefs(profile), report.notes)
+}
+
+/// The minimum distance between doubled connection points the window holds, in paper inches.
+fn min_gap(app: &DiacraftApp) -> f64 {
+    app.window_state()["connectionMinGap"].as_f64().unwrap()
+}
+
+/// The minimum distance between doubled points of a settings file. A file with none (every file from before it was kept) reads 3 mm and says nothing; one in
+/// range is taken as it is; one outside it is brought to the nearest end and a number that is no distance gives 3 mm, each said in words; and what was brought into range is
+/// what is saved, so the next opening says nothing.
+#[test]
+fn the_minimum_distance_of_a_settings_file_is_taken_bounded_or_defaulted() {
+    const DEFAULT: f64 = 3.0 / 25.4;
+    for text in
+        [None, Some("schema_version = 1\n"), Some("schema_version = 1\n\n[interface]\n"), Some("schema_version = 1\n\n[proofing]\ngrammar = true\n")]
+    {
+        let (_, app, notes) = open_text(text);
+        assert_eq!((min_gap(&app), notes.len()), (DEFAULT, 0), "{text:?}: {notes:?}");
+    }
+    let file = |value: &str| format!("schema_version = 1\n\n[interface]\nconnection_min_gap = {value}\n");
+    for (value, want) in [("0.01", 0.01), ("2.0", 2.0), ("0.25", 0.25), ("1", 1.0)] {
+        let (_, app, notes) = open_text(Some(&file(value)));
+        assert_eq!((min_gap(&app), notes.len()), (want, 0), "{value}: {notes:?}");
+    }
+    let outside = [("0.005", 0.01), ("0.0", 0.01), ("-1.0", 0.01), ("-0.0", 0.01), ("2.5", 2.0), ("1e300", 2.0)];
+    let no_number = ["nan", "-nan", "inf", "-inf"].map(|value| (value, DEFAULT));
+    for (value, want) in outside.into_iter().chain(no_number) {
+        let (host, mut app, notes) = open_text(Some(&file(value)));
+        assert_eq!(min_gap(&app), want, "{value}");
+        assert!(notes.len() == 1 && notes[0].contains("interface.connection_min_gap") && notes[0].contains("0.01 in to 2 in"), "{value}: {notes:?}");
+        app.prefs_mut().unwrap().flush().unwrap();
+        let saved = host.config_text().unwrap();
+        let (again, notes) = Profile::<WindowPrefs>::open_host(host.clone(), LocaleSource::Fixed(None));
+        assert!(notes.notes.is_empty(), "{value}: saved in range, so said once: {:?}\n{saved}", notes.notes);
+        assert_eq!(min_gap(&DiacraftApp::new(Session::new(), None).with_prefs(again)), want, "{value}: {saved}");
+    }
+    // A value that is no number at all resets its section, as any part of the settings that does not fit does.
+    let (_, app, notes) = open_text(Some(&file("\"3 mm\"")));
+    assert_eq!(min_gap(&app), DEFAULT);
+    assert!(notes.iter().any(|n| n.contains("[interface]") && n.contains("does not fit")), "{notes:?}");
+}
+
+/// A run with no profile of its own (`DIACRAFT_NO_PREFS`) keeps the distance for the run, and a newer file is shown and never written over.
+#[test]
+fn the_minimum_distance_lasts_a_run_in_memory_and_leaves_a_newer_file_alone() {
+    let mut w =
+        window(DiacraftApp::new(Session::new(), None).with_prefs(Profile::<WindowPrefs>::in_memory(LocaleSource::Fixed(None))), [900.0, 600.0]);
+    run_command(&mut w, "window.connectionMinGap", json!({"inches": 0.25}));
+    assert_eq!(min_gap(w.state()), 0.25);
+    let newer = "schema_version = 99\n\n[interface]\nconnection_min_gap = 0.5\n";
+    let (host, app, _) = open_text(Some(newer));
+    let mut w = window(app, [900.0, 600.0]);
+    w.step();
+    assert_eq!(min_gap(w.state()), 0.5, "a newer file is read");
+    run_command(&mut w, "window.connectionMinGap", json!({"inches": 0.125}));
+    assert_eq!(min_gap(w.state()), 0.125, "the change lasts the run");
+    w.state_mut().on_exit();
+    assert_eq!(host.config_text().as_deref(), Some(newer));
 }
 
 #[test]

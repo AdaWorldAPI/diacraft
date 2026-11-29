@@ -132,9 +132,10 @@ fn dragging_a_tile_onto_the_page_drops_the_shape_where_it_lands() {
     let ids = shape_ids(&w);
     assert_eq!(ids.len(), 1, "one shape was dropped");
     let (x, y, width, height) = frame_of(&w, ids[0]);
-    // A rectangle is 1.5 by 1; the grid at 100% is a quarter inch and pulls from 5 pixels, so the centre (4.04, 5.04), 3.8 pixels off the lines, lands on (4.0, 5.0).
+    // A rectangle is 1.5 by 1; the grid at 100% (on a display at 100%) is a fifth of an inch and pulls from 5 pixels: across, the right edge (4.79)
+    // is 1 pixel off the line at 4.8, nearer than the centre (3.8 pixels off 4.0), so the centre lands on 4.05; up, the centre (5.04) lands on 5.0.
     assert!((width - 1.5).abs() < 1e-9 && (height - 1.0).abs() < 1e-9, "{width} x {height}");
-    assert!((x + width / 2.0 - 4.0).abs() < 1e-6 && (y + height / 2.0 - 5.0).abs() < 1e-6, "centred at ({}, {})", x + width / 2.0, y + height / 2.0);
+    assert!((x + width / 2.0 - 4.05).abs() < 1e-6 && (y + height / 2.0 - 5.0).abs() < 1e-6, "centred at ({}, {})", x + width / 2.0, y + height / 2.0);
     assert_eq!(w.state().selection(), ids.as_slice(), "the new shape is selected");
     assert_eq!(w.state().ui_panics(), 0);
     // A drop is one undo step.
@@ -152,15 +153,16 @@ fn a_tile_released_over_the_ribbon_drops_nothing() {
     assert!(shape_ids(&w).is_empty());
 }
 
-/// A click on a tile drops one at the middle of what is in view, and the next one a step from it.
+/// A click on a tile selects its master and places nothing; Ctrl+Enter drops one at the middle of what is in view, and the next one a step from it.
 #[test]
-fn clicking_a_tile_drops_a_shape_at_the_middle_and_the_next_beside_it() {
+fn ctrl_enter_drops_a_selected_master_at_the_middle_and_the_next_beside_it() {
     let mut w = edit_window([1280.0, 900.0]);
     let tile = w.state().element("shapes.tile.Circle").unwrap().clone();
     click(&mut w, tile.rect.center());
     w.rest();
-    click(&mut w, tile.rect.center());
-    w.rest();
+    assert!(shape_ids(&w).is_empty(), "a click places nothing");
+    key(&mut w, Key::Enter, crate::saving::ctrl());
+    key(&mut w, Key::Enter, crate::saving::ctrl());
     let ids = shape_ids(&w);
     assert_eq!(ids.len(), 2);
     let centre = |id| {
@@ -270,9 +272,10 @@ fn dragging_a_shape_moves_it_and_the_command_goes_on_release() {
     assert_eq!(centre_of(&w, ids[0]), (3.0, 6.0), "and the shape has not moved");
     button(&mut w, from + vec2(1.04 * 96.0, 0.52 * 96.0), false);
     w.rest();
-    // 1.04 right and 0.52 down; the centre lands on the quarter-inch grid at (4, 5.5), 3.8 and 1.9 pixels from the lines, within the grid's 5.
+    // 1.04 right and 0.52 down to (4.04, 5.48); on the grid of fifths of an inch the right edge (4.79) goes to 4.8 and the bottom (4.98) to 5.0, 1 and 1.9 pixels
+    // from the lines, within the grid's 5: the centre lands on (4.05, 5.5).
     let (x, y) = centre_of(&w, ids[0]);
-    assert!(near(x, 4.0) && near(y, 5.5), "({x}, {y})");
+    assert!(near(x, 4.05) && near(y, 5.5), "({x}, {y})");
     assert_eq!(w.state().session().revision(), before + 1, "one command");
     assert_eq!(w.state().selection(), &ids[..1]);
     undo(&mut w);
@@ -284,11 +287,11 @@ fn dragging_a_shape_moves_it_and_the_command_goes_on_release() {
 fn shift_holds_a_move_to_one_axis_and_escape_drops_the_drag() {
     let mut w = edit_window([1280.0, 900.0]);
     let ids = three_shapes(&mut w);
-    drag_with(&mut w, (3.0, 6.0), (4.5, 5.0), Modifiers::SHIFT);
+    drag_with(&mut w, (3.0, 6.0), (4.6, 5.0), Modifiers::SHIFT);
     let (x, y) = centre_of(&w, ids[0]);
-    assert!(near(x, 4.5) && near(y, 6.0), "({x}, {y}): only the larger move is made");
+    assert!(near(x, 4.6) && near(y, 6.0), "({x}, {y}): only the larger move is made");
     let before = w.state().session().revision();
-    let from = at(&w, 4.5, 6.0);
+    let from = at(&w, 4.6, 6.0);
     for _ in 0..3 {
         move_to(&mut w, from);
     }
@@ -312,14 +315,14 @@ fn a_handle_resizes_the_selected_shape() {
     drag_with(&mut w, (3.75, 6.0), (4.8, 6.3), Modifiers::NONE);
     let (x, y, width, height) = frame_of(&w, ids[0]);
     assert!(
-        near(x, 2.25) && near(y, 5.5) && near(width, 2.5) && near(height, 1.0),
-        "({x}, {y}) {width} x {height}: only the east edge moved, to the grid"
+        near(x, 2.25) && near(y, 5.5) && near(width, 2.55) && near(height, 1.0),
+        "({x}, {y}) {width} x {height}: only the east edge moved, to the grid's line at 4.8"
     );
     assert_eq!(w.state().session().revision(), before + 1);
-    // The north-east corner with Shift keeps the 2.5 : 1 proportions.
-    drag_with(&mut w, (4.75, 6.5), (6.0, 7.0), Modifiers::SHIFT);
+    // The north-east corner with Shift keeps the 2.55 : 1 proportions.
+    drag_with(&mut w, (4.8, 6.5), (6.0, 7.0), Modifiers::SHIFT);
     let (_, _, width, height) = frame_of(&w, ids[0]);
-    assert!((width / height - 2.5).abs() < 1e-6, "{width} x {height}");
+    assert!((width / height - 2.55).abs() < 1e-6, "{width} x {height}");
     undo(&mut w);
     undo(&mut w);
     assert!(near(frame_of(&w, ids[0]).2, 1.5), "two undos, two steps");
@@ -455,8 +458,9 @@ fn delete_removes_the_selection_with_its_connectors_and_arrows_nudge() {
     run_command(&mut w, "tool.pointer", json!({}));
     click_at(&mut w, 5.0, 3.0);
     key(&mut w, Key::ArrowRight, Modifiers::NONE);
-    // An arrow key goes to the next place the shape can snap to: the next tick of the ruler, an eighth of an inch at 100%, and not a grid pitch.
-    assert!(near(centre_of(&w, ids[2]).0, 5.125), "a press goes to the next ruler tick: {:?}", centre_of(&w, ids[2]));
+    // An arrow key goes to the next place the shape can snap to, however near: the ellipse's right edge (5.75) to the grid's line at 5.8, nearer
+    // than the ruler's next eighth of an inch, and not a grid pitch.
+    assert!(near(centre_of(&w, ids[2]).0, 5.05), "a press goes to the next place: {:?}", centre_of(&w, ids[2]));
     key(&mut w, Key::ArrowUp, Modifiers::SHIFT);
     let up = centre_of(&w, ids[2]).1 - 3.0;
     assert!(up > 0.005 && up < 0.02, "Shift makes it a point ({up})");
@@ -602,9 +606,9 @@ fn a_resize_changes_the_size_the_status_bar_gives() {
     drag_tile_to(&mut w, "Square", 5.0, 5.0);
     let id = shape_ids(&w)[0];
     assert_eq!(w.state().selection_summary().unwrap(), "Width: 1.00 in   Height: 1.00 in   Angle: 0\u{b0}");
-    // The south-east corner of the 1 inch square, taken to (4.7, 5.3): a quarter inch square.
-    drag_with(&mut w, (5.5, 4.5), (4.7, 5.3), Modifiers::NONE);
+    // The south-east corner of the 1 inch square, taken to (4.8, 5.2), on the grid's lines: a square of 0.3 inch.
+    drag_with(&mut w, (5.5, 4.5), (4.8, 5.2), Modifiers::NONE);
     let (_, _, width, height) = frame_of(&w, id);
-    assert!(near(width, 0.25) && near(height, 0.25), "{width} x {height}");
-    assert_eq!(w.state().selection_summary().unwrap(), "Width: 0.25 in   Height: 0.25 in   Angle: 0\u{b0}");
+    assert!(near(width, 0.3) && near(height, 0.3), "{width} x {height}");
+    assert_eq!(w.state().selection_summary().unwrap(), "Width: 0.30 in   Height: 0.30 in   Angle: 0\u{b0}");
 }

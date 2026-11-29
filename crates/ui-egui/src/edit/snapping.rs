@@ -1,6 +1,6 @@
 //! Where a drag of the window lands: the engine's snap, asked while the drag goes on, and the marks drawn of what it snapped to.
 //!
-//! **The window does not snap by itself.** A move, a resize, a turn, a drop and a connector's free end are sent with `snap: {zoom, view, ...}` and the engine
+//! **The window does not snap by itself.** A move, a resize, a turn, a drop and a connector's free end are sent with `snap: {zoom, scaling, view, ...}` and the engine
 //! snaps them by the document's Snap and Glue settings, guides and other shapes included, and holds a box pulled to a guide to it. The preview
 //! asks the engine the same question first, through the same functions the commands call (`diacraft_engine::snap`: `snap_ext`, `bounds_of`, `frame_of_shapes`,
 //! `own_points`, `dropped_points`, `snap_resize_ext`, `snap_turn`) with the same words, so that it shows where the release lands
@@ -36,8 +36,8 @@
 use std::sync::Arc;
 
 use diacraft_engine::snap::{
-    Axis, BoxAt, Edges, Extras, Glue, Marks, OwnFrame, Query, Rect, SnapMark, SnapPage, SnapSettings, Snapped, Subject, Turn, Use, bounds_of,
-    frame_of_shapes, own_points, pin_of, resized_by, snap_ext, snap_resize_ext, snap_resize_set, snap_turn, snaps_in_its_own_axes,
+    Axis, BoxAt, Edges, Extras, Glue, GridLook, Marks, OwnFrame, Query, Rect, SnapMark, SnapPage, SnapSettings, Snapped, Subject, Turn, Use,
+    bounds_of, frame_of_shapes, own_points, pin_of, resized_by, snap_ext, snap_resize_ext, snap_resize_set, snap_turn, snaps_in_its_own_axes,
 };
 
 use diacraft_engine::draw::LegSubject;
@@ -211,7 +211,7 @@ impl DiacraftApp {
         taken
     }
 
-    /// Once a frame, before the drag is landed: the answers the reader's thread has for the pages it was asked to make ready, and a frame asked for when there were some.
+    /// Takes the page reader's answers before the drag lands and requests a frame when any arrive.
     pub(crate) fn poll_snap_reads(&mut self, ctx: &egui::Context) {
         self.ui.edit.reader.attach(ctx);
         if self.take_reads() > 0 {
@@ -260,16 +260,38 @@ impl DiacraftApp {
         self.ui.edit.reader.busy()
     }
 
-    /// The lines of the grid of `page` at `zoom` screen points to a paper inch, on each axis, as the snap has them (in the drawing's units and at its
-    /// scale: in drawing inches). `None` on an axis with no line (a fixed grid of spacing 0).
-    pub(crate) fn grid_marks(&mut self, page: u32, zoom: f64) -> [Option<Marks>; 2] {
+    /// The display's scaling the window draws at: its device pixels to a point (egui's `pixels_per_point`, 1 at 100% and 1.25 at 125%), as the last frame
+    /// had it. The grid drawn at a zoom depends on it, and so do the lines a drag snaps to: every
+    /// snap the window asks and every command it sends with `snap` carries it (`scaling`).
+    pub(crate) fn scaling(&self) -> f64 {
+        if self.ui.scaling.is_finite() && self.ui.scaling > 0.0 { self.ui.scaling } else { 1.0 }
+    }
+
+    /// The `extras` of a snap the window asks, with the display's scaling the window draws at.
+    fn scaled(&self, extras: Extras) -> Extras {
+        Extras { scaling: Some(self.scaling()), ..extras }
+    }
+
+    /// The grid of `page` at `zoom` screen points to a paper inch on the window's display, on each axis, as the snap has it (in the drawing's units and at its
+    /// scale): the finest lines, how many make a major, and which gray each takes. `None` on an axis with no line (a fixed grid
+    /// of spacing 0).
+    pub(crate) fn grid_looks(&mut self, page: u32, zoom: f64) -> [Option<GridLook>; 2] {
         if !self.ensure_snap_page(page) {
             return [None, None];
         }
+        let scaling = self.scaling();
         match &self.ui.edit.snap_page {
-            Some(cache) => [cache.page.grid.grid(Axis::X, cache.page.k, zoom), cache.page.grid.grid(Axis::Y, cache.page.k, zoom)],
+            Some(cache) => {
+                let (grid, k) = (&cache.page.grid, cache.page.k);
+                [grid.look(Axis::X, k, zoom, scaling), grid.look(Axis::Y, k, zoom, scaling)]
+            }
             None => [None, None],
         }
+    }
+
+    /// The lines of the grid of `page` at `zoom` on each axis: the finest of [`DiacraftApp::grid_looks`], the lines drawn and snapped to.
+    pub(crate) fn grid_marks(&mut self, page: u32, zoom: f64) -> [Option<Marks>; 2] {
+        self.grid_looks(page, zoom).map(|look| look.map(|l| l.lines))
     }
 
     /// What a move of `ids` snaps (copied, for a Ctrl copy-drag), read once: the shapes, the box they align by, their own connection points and, for one turned
@@ -300,6 +322,7 @@ impl DiacraftApp {
         let (doc, cache) = (self.session.document()?, self.ui.edit.snap_page.as_ref()?);
         crate::work::count(|w| w.snaps += 1);
         let query = Query { subject: Subject::Box(rect), using: Use::Place, moving, zoom, own_points: own };
+        let extras = self.scaled(extras);
         let snapped = counting_builds(|| snap_ext(doc, &cache.page, &cache.settings, &query, extras));
         (snapped.dx.is_finite() && snapped.dy.is_finite()).then_some(snapped)
     }
@@ -313,7 +336,7 @@ impl DiacraftApp {
         let (doc, cache) = (self.session.document()?, self.ui.edit.snap_page.as_ref()?);
         crate::work::count(|w| w.snaps += 1);
         let query = Query { subject: Subject::Point(p), using, moving: ids, zoom, own_points: &[] };
-        let extras = Extras { view: Some(view), ..Extras::default() };
+        let extras = self.scaled(Extras { view: Some(view), ..Extras::default() });
         let snapped = counting_builds(|| snap_ext(doc, &cache.page, &cache.settings, &query, extras));
         let at = snapped.apply(p);
         if !(at.0.is_finite() && at.1.is_finite()) {
@@ -337,7 +360,7 @@ impl DiacraftApp {
         let (doc, cache) = (self.session.document()?, self.ui.edit.snap_page.as_ref()?);
         crate::work::count(|w| w.snaps += 1);
         let query = Query { subject: Subject::Point(subject.place), using: Use::Place, moving: &[id], zoom, own_points: &[] };
-        let extras = Extras { lock: Some(subject.axis), view: Some(view), ..Extras::default() };
+        let extras = self.scaled(Extras { lock: Some(subject.axis), view: Some(view), ..Extras::default() });
         let snapped = counting_builds(|| snap_ext(doc, &cache.page, &cache.settings, &query, extras));
         let at = snapped.apply(subject.place);
         let to = if subject.axis == Axis::Y { at.1 } else { at.0 };
@@ -355,6 +378,7 @@ impl DiacraftApp {
         }
         let (doc, cache) = (self.session.document()?, self.ui.edit.snap_page.as_ref()?);
         crate::work::count(|w| w.snaps += 1);
+        let extras = self.scaled(extras);
         Some(counting_builds(|| snap_resize_ext(doc, page, Some(cache.page.as_ref()), id, sized, zoom, extras)))
     }
 
@@ -367,6 +391,7 @@ impl DiacraftApp {
         }
         let (doc, cache) = (self.session.document()?, self.ui.edit.snap_page.as_ref()?);
         crate::work::count(|w| w.snaps += 1);
+        let extras = self.scaled(extras);
         Some(counting_builds(|| snap_resize_set(doc, page, Some(cache.page.as_ref()), ids, sized, zoom, extras)))
     }
 
@@ -385,7 +410,7 @@ impl DiacraftApp {
         let edges = Edges { left: now.0 < first.0, right: now.0 >= first.0, bottom: now.1 < first.1, top: now.1 >= first.1 };
         crate::work::count(|w| w.snaps += 1);
         let query = Query { subject: Subject::Edges(rect, edges), using: Use::Place, moving: &[], zoom, own_points: &[] };
-        let extras = Extras { view: Some(view), ..Extras::default() };
+        let extras = self.scaled(Extras { view: Some(view), ..Extras::default() });
         let snapped = counting_builds(|| snap_ext(doc, &cache.page, &cache.settings, &query, extras));
         let (x, y, w, h) = resized_by((rect.x0, rect.y0, rect.width(), rect.height()), &snapped)?;
         // `first` stays where it is: the corner of the new box that is not the pointer's.
@@ -429,7 +454,7 @@ mod tests {
     fn cx() -> Cx {
         Cx {
             area: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(960.0, 480.0)),
-            view: crate::canvas::view::View { zoom: 1.0, center: (5.0, 2.5), fitted: false },
+            view: crate::canvas::view::View { zoom: 1.0, center: (5.0, 2.5), ..crate::canvas::view::View::default() },
             page: 1,
             settings: crate::canvas::page_drawing::PageSettings::default(),
         }
@@ -439,7 +464,8 @@ mod tests {
     fn the_view_sent_is_the_visible_part_of_the_page_rounded_to_a_millionth() {
         // 96 points to an inch: 960 by 480 points are 10 by 5 inches round the middle (5, 2.5).
         assert_eq!(view_of(&cx()), [0.0, 0.0, 10.0, 5.0]);
-        let shifted = Cx { view: crate::canvas::view::View { zoom: 1.0, center: (5.0 + 1.0 / 3.0, 2.5), fitted: false }, ..cx() };
+        let shifted =
+            Cx { view: crate::canvas::view::View { zoom: 1.0, center: (5.0 + 1.0 / 3.0, 2.5), ..crate::canvas::view::View::default() }, ..cx() };
         let view = view_of(&shifted);
         assert_eq!(view, [sent(1.0 / 3.0), 0.0, sent(10.0 + 1.0 / 3.0), 5.0]);
         assert_eq!(view[0], 0.333333, "a number as the command takes it");

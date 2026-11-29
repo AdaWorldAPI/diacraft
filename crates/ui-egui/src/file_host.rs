@@ -567,6 +567,7 @@ mod tests {
                 SaveKind { label: "OpenDocument drawing (.odg)", extension: "odg" },
                 crate::save_kinds::kind_of("vsdx").unwrap(),
             ],
+            directory: None,
         }
     }
 

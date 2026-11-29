@@ -79,8 +79,9 @@ impl Evaluator<'_, '_> {
     }
 
     /// The cells a cell's formula names, in any branch: references with a path qualifier or none, the argument of `GETREF` and `GETVAL` too (it is no link of the dependency
-    /// graph, but the evaluator reads its value, so the cell is worked out first: [`crate::facts::Facts::named`]). A reference qualified by a call, and
-    /// what a function reaches by itself, are not named here. Charged a step a reference, over the formula's facts, which are found once.
+    /// graph, but the evaluator reads its value, so the cell is worked out first: [`crate::facts::Facts::named`]). The target a `SETF` names through `GETREF` is not one: the
+    /// call writes it and takes no value of it. A reference qualified by a call, and what a function reaches by itself, are not named here. Charged a step a
+    /// reference, over the formula's facts, which are found once.
     pub(crate) fn static_deps(&mut self, key: &CellKey, out: &mut Vec<CellKey>) {
         if is_action_cell(&key.1) {
             return;

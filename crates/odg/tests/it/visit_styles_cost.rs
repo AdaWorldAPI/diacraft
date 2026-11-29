@@ -266,3 +266,25 @@ fn a_hundred_thousand_unused_styles_take_no_more_than_five_times_the_yardstick()
     assert!(many <= base * 5, "{many:?} against {base:?}");
     assert!(many.as_secs_f64() <= half.as_secs_f64() * 2.5, "twice the styles: {many:?} against {half:?}");
 }
+
+/// The paragraph and text properties of a graphic style are written once for the shapes that say them alike, not copied for each: many shapes with text on one style that holds a
+/// long attribute copy bytes in proportion to the style and the shapes, never their product.
+#[test]
+fn the_text_properties_of_a_graphic_style_many_shapes_name_are_not_copied_for_each() {
+    const SHAPES: usize = 500;
+    const LONG: usize = 30_000;
+    let copied = |long: usize| {
+        let auto = format!(
+            r#"<style:style style:name="grT" style:family="graphic"><style:paragraph-properties fo:border="{}" fo:text-align="center"/><style:text-properties fo:font-size="14pt"/></style:style>"#,
+            "x".repeat(long)
+        );
+        let shape = r#"<draw:rect draw:style-name="grT" svg:x="2cm" svg:y="3cm" svg:width="4cm" svg:height="2cm"><text:p>Berth</text:p></draw:rect>"#;
+        let source = source_of(&Drawing::a4().auto(&auto).page(&shape.repeat(SHAPES)));
+        let (doc, _) = read(&source, &Limits::default()).unwrap();
+        let doc = through_codec(&doc);
+        let written = write_with(&doc, None, &WriteOptions { content_unchanged: true, ..WriteOptions::default() }).unwrap();
+        written.work.bytes_copied
+    };
+    let (small, large) = (copied(1), copied(LONG));
+    assert!(large - small <= 20 * LONG as u64, "{SHAPES} shapes on a style with a {LONG} byte attribute copy {} bytes more", large - small);
+}

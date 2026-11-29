@@ -376,7 +376,7 @@ impl Check<'_> {
 
     /// Whether the scope leaves a top-level shape out.
     fn skipped(&self, shape: &Shape, sheet: &SheetRef, layers: &HiddenLayers, glued: &HashSet<u32>) -> bool {
-        if shape.del || shape.kind == ShapeType::Guide || layers.hides(shape) {
+        if shape.del || shape.kind == ShapeType::Guide || layers.hides(&self.reader, sheet, shape) {
             return true;
         }
         self.reader.is_one_d(sheet)

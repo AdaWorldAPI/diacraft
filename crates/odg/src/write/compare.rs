@@ -1246,6 +1246,9 @@ fn compare_page(
             held: indexes.0,
         };
         if let Some(mut change) = classify(&pair, work)? {
+            if d.parent.is_some() && change.tier2.as_ref().is_some_and(|t| crate::ext::member_positions::any_formula(&t.delta.cells)) {
+                work.member_positions = true;
+            }
             // The ends of this shape that lost their glue: a segment the file holds as a polyline carries its glue in DiaCraft's data, which the edit of its tier 2 takes them out of.
             if let Some(edit) = change.tier2.as_mut() {
                 for lost in page.glue.iter().filter(|e| e.to.is_none()) {
@@ -1274,7 +1277,7 @@ fn compare_page(
         }
     }
     // The groups of the file the edit changed something under, whose frame is not the box of their members; and what is glued to the groups a note is made of.
-    page.unkept = unkept_in_file(&nodes, &changed_own, &page.deleted, &mut work.group_boxes);
+    page.unkept = unkept_in_file(&nodes, &changed_own, &page.deleted, (page.page_at, tier2_in_file), work);
     if !page.unkept.is_empty() || page.new.iter().any(|n| !n.shape.children.is_empty()) {
         page.glued_to_groups = glued_to_groups(doc, &nodes, &page.new);
     }
@@ -1320,7 +1323,7 @@ fn turned_glue(doc: &Page, pair: &Pair<'_>, glued: &mut Option<HashMap<u32, Vec<
 /// when nothing changed a pose or took a shape away. The boxes are the leaves' (a member group counts by its own members' box, carried by its own place, and not by its own
 /// frame), as for a new group ([`super::groups::spans_inside`]); a group whose frame or whose members' are not numbers is no group to tell of (the comparison refuses what it
 /// cannot write).
-fn unkept_in_file(nodes: &Nodes<'_>, changed_own: &[bool], deleted: &[u32], steps: &mut u64) -> Vec<u32> {
+fn unkept_in_file(nodes: &Nodes<'_>, changed_own: &[bool], deleted: &[u32], (page, file): (usize, &PageShapes), work: &mut WriteWork) -> Vec<u32> {
     use super::groups::{Span, extent, frame_is_box};
     let n = nodes.doc.len();
     if n == 0 || (deleted.is_empty() && !changed_own.iter().any(|c| *c)) {
@@ -1341,7 +1344,7 @@ fn unkept_in_file(nodes: &Nodes<'_>, changed_own: &[bool], deleted: &[u32], step
     }
     let mut inside = vec![Span::Empty; n];
     for (i, node) in nodes.doc.iter().enumerate().rev() {
-        *steps = steps.saturating_add(1);
+        work.group_boxes = work.group_boxes.saturating_add(1);
         let Some(parent) = node.parent else { continue };
         let span = if node.shape.children.is_empty() {
             extent(node.shape).map_or(Span::Unreadable, Span::Box)
@@ -1361,6 +1364,11 @@ fn unkept_in_file(nodes: &Nodes<'_>, changed_own: &[bool], deleted: &[u32], step
     for (i, node) in nodes.doc.iter().enumerate() {
         if node.shape.children.is_empty() || !(changed_own.get(i).copied().unwrap_or(false) || below.get(i).copied().unwrap_or(false)) {
             continue;
+        }
+        // Even an untouched sibling's group-relative output can change when the box of its group changes.
+        if file.marked_groups.contains(&node.ord) {
+            work.member_positions = true;
+            work.member_group_edits.insert((page, node.id));
         }
         // A one-dimensional group has ends and no frame to compare: it is no group the reader rebuilds.
         if node.shape.sheet.cell("BeginX").is_some() {

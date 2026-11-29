@@ -473,6 +473,20 @@ fn a_compressed_bitmap_of_emf_plus_is_decoded_by_its_bytes_and_stretched() {
 }
 
 #[test]
+fn a_compressed_bitmap_whose_png_stops_before_its_end_chunk_is_drawn_whole() {
+    // The bitmap of a metafile is decoded by the same reader as a picture of its own, so it takes the same PNG.
+    let mut png_bytes = png_2x2();
+    png_bytes.truncate(png_bytes.len() - 12);
+    let mut image = u32s(&[0xDBC0_1002, 1]);
+    image.extend(i32s(&[2, 2, 0]));
+    image.extend(u32s(&[0x0026_200A, 1]));
+    image.extend(png_bytes);
+    let pic = draw_meta(image_file(image, [0.0, 0.0, 2.0, 2.0]));
+    assert!(pic.r.skipped.is_empty(), "{:?}", pic.r.skipped);
+    assert!(is(&pic, 20.0, 10.0, (255, 0, 0)) && is(&pic, 60.0, 30.0, (255, 255, 0)));
+}
+
+#[test]
 fn a_source_rectangle_draws_only_that_part_of_the_bitmap() {
     // The right column of the PNG, 1 by 2 pixels, stretched over the frame: green above, yellow below, and no red or blue where the
     // column's own pixels are (the edges, a pixel's width, are blended with the pixels beside the source rectangle).

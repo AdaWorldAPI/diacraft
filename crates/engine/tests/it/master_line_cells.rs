@@ -303,8 +303,8 @@ fn every_connector_master_dropped_into_an_opened_vsdx_file_reaches_its_instance_
 
 #[test]
 fn every_connector_master_saved_from_an_odg_drawing_reaches_its_instance() {
-    // An `.odg` holds each instance's look as its own graphic style, and the reader gives the instance those cells of its own and a link to that style: the cells it holds are the
-    // master's look, so the application reads the same.
+    // An `.odg` holds each instance's look as its own graphic style, and the reader links the instance to the graphic style it reads. The look stays the master's (
+    // `bpmn_inherit`), but for a custom line end, which the instance still holds with the master's value: the application reads the same.
     let mut s = blank_session();
     let dropped = drop_all(&mut s);
     let dir = Dir::new();

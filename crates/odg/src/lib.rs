@@ -37,6 +37,8 @@
 //! checked, and nothing is decrypted.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+// Kani's pinned nightly provides safe, zero-copy ASCII arrays for the field harnesses.
+#![cfg_attr(kani, feature(ascii_char))]
 
 mod base;
 mod canon;

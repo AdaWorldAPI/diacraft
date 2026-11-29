@@ -26,7 +26,7 @@ pub struct Entry {
 }
 
 /// What each asset has in the manifest: its entry, or the words for why it has none.
-pub type Table = [(Asset, Result<Entry, String>); 3];
+pub type Table = [(Asset, Result<Entry, String>); Asset::ALL.len()];
 
 /// Reads the `assets` of the manifest's text. Every asset has an answer: an entry, or why not (the manifest has none for it, or its entry is not what it must be). A text that is not a
 /// manifest at all fails every asset with the same words.

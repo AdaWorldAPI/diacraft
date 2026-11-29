@@ -1566,3 +1566,200 @@ fn lo_tier3_read() {
         }
     }
 }
+
+fn group_with_position_formulas() -> Drawing {
+    let style = r#"<style:style style:name="pos" style:family="graphic"><style:graphic-properties diacraft:version="1" diacraft:id="7" diacraft:cells="&lt;Sheet>&lt;Cell N=&quot;PinX&quot; F=&quot;Width*2.5&quot; V=&quot;2.5&quot; U=&quot;IN&quot;/>&lt;Cell N=&quot;PinY&quot; F=&quot;Height*0.5&quot; V=&quot;0.5&quot; U=&quot;IN&quot;/>&lt;Cell N=&quot;Comment&quot; V=&quot;keep&quot;/>&lt;/Sheet>"/></style:style>"#;
+    let shapes = r#"<draw:g><draw:rect svg:x="2in" svg:y="2in" svg:width="1in" svg:height="1in"/><draw:rect draw:style-name="pos" xmlns:z="urn:example:member" z:note="member-extra-data" svg:x="4in" svg:y="2in" svg:width="1in" svg:height="1in"/></draw:g>"#;
+    Drawing::a4().auto(style).page(shapes)
+}
+
+fn member_pin(bytes: &[u8], name: &str) -> (f64, Option<String>) {
+    let (doc, _) = read(bytes, &Limits::default()).unwrap();
+    let page = doc.pages.get(0).unwrap();
+    let member = page.shapes.get(0).unwrap().children.get(1).unwrap();
+    let cell = member.sheet.cell(name).unwrap();
+    (cell.value.as_ref().unwrap().number().unwrap(), cell.formula.text().map(str::to_owned))
+}
+
+/// A carried member position is measured against the box actually written. Moving X retains the independent Y formula.
+#[test]
+fn a_member_moved_in_markup_releases_only_the_position_formula_for_the_moved_axis() {
+    let legacy = group_with_position_formulas().bytes();
+    let model = open_bytes(legacy.clone());
+    let marked = diacraft_odg::write_with(&model.doc, None, &Default::default()).unwrap().bytes;
+    assert!(part(&marked, "content.xml").contains("member-extra-data"));
+    let moved = |bytes: &[u8]| {
+        edited(bytes, |s| {
+            assert!(s.contains(r#"svg:x="4in""#), "{s}");
+            s.replace(r#"svg:x="4in""#, r#"svg:x="4.5in""#)
+        })
+    };
+    let original = Some("Width*2.5".to_owned());
+    assert_eq!(member_pin(&moved(&legacy), "PinX"), (3.0, original.clone()), "unmarked legacy formula");
+    assert_eq!(member_pin(&marked, "PinX"), (2.5, original.clone()));
+    let translated = edited(&marked, |s| s.replace(r#"svg:x="2in""#, r#"svg:x="3in""#).replace(r#"svg:x="4in""#, r#"svg:x="5in""#));
+    assert_eq!(member_pin(&translated, "PinX"), (2.5, original));
+    let changed = moved(&marked);
+    assert_eq!(member_pin(&changed, "PinX"), (3.0, None));
+    let (y, formula) = member_pin(&changed, "PinY");
+    assert!((y - 0.5).abs() < 1e-9);
+    assert_eq!(formula.as_deref(), Some("Height*0.5"));
+    let (changed, report) = read(&changed, &Limits::default()).unwrap();
+    assert_eq!(report.warned("diacraft_stale"), 1);
+    let member = changed.pages.get(0).unwrap().shapes.get(0).unwrap().children.get(1).unwrap();
+    assert_eq!(member.sheet.cell("Comment").and_then(|c| c.value.as_ref()).map(Value::text), Some("keep"));
+
+    for bytes in [&legacy, &marked] {
+        let unchanged = open_bytes(bytes.clone());
+        let saved = real(&unchanged.doc, bytes, &unchanged.index).unwrap();
+        assert!(!saved.edited);
+        assert_eq!(saved.bytes, *bytes);
+    }
+    // A malformed or unknown version cannot establish an outside move.
+    let malformed = edited(&marked, |s| {
+        let key = "member-positions=\"";
+        let start = s.find(key).unwrap() + key.len();
+        let end = start + s[start..].find('"').unwrap();
+        let mut s = s;
+        s.replace_range(start..end, "2 unknown");
+        s
+    });
+    assert_eq!(member_pin(&moved(&malformed), "PinX"), (3.0, Some("Width*2.5".to_owned())));
+}
+
+#[test]
+fn saving_a_changed_group_marks_the_relative_place_its_unchanged_member_actually_gets() {
+    let legacy = open_bytes(group_with_position_formulas().bytes());
+    let first = diacraft_odg::write_with(&legacy.doc, None, &Default::default()).unwrap().bytes;
+    let mut drawing = open_bytes(first);
+    let page = Arc::make_mut(drawing.doc.pages.get_mut(0).unwrap());
+    let group = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+    let anchor = Arc::make_mut(group.children.get_mut(0).unwrap());
+    crate::write_core::set_num(anchor, "PinX", 0.75);
+    // The group's native left edge moves right by a quarter inch even though this other member did not move on the page.
+    let saved = real(&drawing.doc, &drawing.bytes, &drawing.index).unwrap();
+    assert!(saved.notes.iter().any(|n| matches!(n, diacraft_odg::SaveNote::GroupFrameNotKept { .. })));
+    assert_eq!(member_pin(&saved.bytes, "PinX"), (2.25, Some("Width*2.5".to_owned())));
+    assert_eq!(read(&saved.bytes, &Limits::default()).unwrap().1.warned("diacraft_stale"), 0);
+}
+
+#[test]
+fn a_grouped_lines_changed_native_end_releases_only_its_own_formula() {
+    let style = r#"<style:style style:name="seg" style:family="graphic"><style:graphic-properties diacraft:version="1" diacraft:id="7" diacraft:cells="&lt;Sheet>&lt;Cell N=&quot;BeginX&quot; F=&quot;GUARD(2 in)&quot; V=&quot;4&quot; U=&quot;IN&quot;/>&lt;Cell N=&quot;EndX&quot; F=&quot;GUARD(3 in)&quot; V=&quot;5&quot; U=&quot;IN&quot;/>&lt;/Sheet>"/></style:style>"#;
+    let shapes = r#"<draw:g><draw:rect svg:x="2in" svg:y="2in" svg:width="1in" svg:height="1in"/><draw:line draw:style-name="seg" svg:x1="4in" svg:y1="2.5in" svg:x2="5in" svg:y2="2.5in"/></draw:g>"#;
+    let doc = Drawing::a4().auto(style).page(shapes).read().0;
+    let marked = diacraft_odg::write_with(&doc, None, &Default::default()).unwrap().bytes;
+    let changed = edited(&marked, |s| {
+        assert!(s.contains(r#"svg:x1="4in""#), "{s}");
+        s.replace(r#"svg:x1="4in""#, r#"svg:x1="4.25in""#)
+    });
+    assert_eq!(member_pin(&marked, "BeginX"), (2.0, Some("GUARD(2 in)".to_owned())));
+    assert_eq!(member_pin(&changed, "BeginX"), (2.25, None));
+    assert_eq!(member_pin(&changed, "EndX"), (3.0, Some("GUARD(3 in)".to_owned())));
+}
+
+#[test]
+fn an_edited_formula_on_a_flat_group_member_records_its_written_position() {
+    let flat = crate::flat::Flat::of(&group_with_position_formulas()).bytes();
+    let mut o = open_bytes(flat);
+    let page = Arc::make_mut(o.doc.pages.get_mut(0).unwrap());
+    let group = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+    let member = Arc::make_mut(group.children.get_mut(1).unwrap());
+    let sheet = Arc::make_mut(&mut member.sheet);
+    sheet.cells.get_mut("PinX").unwrap().formula = Cell::with_formula("Width+1.5 in", None).formula;
+    let saved = real(&o.doc, &o.bytes, &o.index).unwrap();
+    let text = String::from_utf8(saved.bytes).unwrap();
+    assert!(text.contains("member-positions="));
+    assert_eq!(member_pin(text.as_bytes(), "PinX"), (2.5, Some("Width+1.5 in".into())));
+    let changed = text.replace(r#"svg:x="4in""#, r#"svg:x="4.5in""#);
+    assert_eq!(member_pin(changed.as_bytes(), "PinX"), (3.0, None));
+}
+
+#[test]
+fn repeated_saves_use_the_group_marks_of_the_current_bytes() {
+    let legacy = open_bytes(group_with_position_formulas().bytes());
+    let marked = diacraft_odg::write_with(&legacy.doc, None, &Default::default()).unwrap().bytes;
+    let mut drawing = open_bytes(marked);
+    for (anchor, want) in [(0.75, 2.25), (1.0, 2.0)] {
+        let page = Arc::make_mut(drawing.doc.pages.get_mut(0).unwrap());
+        let group = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+        let moved = Arc::make_mut(group.children.get_mut(0).unwrap());
+        crate::write_core::set_num(moved, "PinX", anchor);
+        let saved = real(&drawing.doc, &drawing.bytes, &drawing.index).unwrap();
+        assert_eq!(member_pin(&saved.bytes, "PinX"), (want, Some("Width*2.5".into())));
+        assert_eq!(read(&saved.bytes, &Limits::default()).unwrap().1.warned("diacraft_stale"), 0);
+        drawing.bytes = saved.bytes;
+        drawing.index = saved.index;
+    }
+}
+
+/// Two real owners of ID 7 on separate pages. A repeated ID on one page would be read as a copy.
+fn position_owners(shared: bool) -> Drawing {
+    let mut file = group_with_position_formulas();
+    file.auto = file.auto.replace(
+        "diacraft:id=",
+        r#"xmlns:q="urn:example:unknown" q:untouched="style payload" diacraft:member-positions="1 2.5 0.5 - - - -" diacraft:id="#,
+    );
+    let mut second = file.pages.replace("page1", "page2");
+    if !shared {
+        file.auto.push_str(&file.auto.replace(r#"style:name="pos""#, r#"style:name="other""#));
+        second = second.replace(r#"draw:style-name="pos""#, r#"draw:style-name="other""#);
+    }
+    file.pages.push_str(&second);
+    file
+}
+
+#[test]
+fn refreshing_a_shared_position_style_preserves_its_unselected_owner() {
+    for shared in [true, false] {
+        let file = position_owners(shared);
+        let mut drawing = open_bytes(file.bytes());
+        let mut previous_style = None;
+        for want_x in [2.25, 2.0] {
+            let page = Arc::make_mut(drawing.doc.pages.get_mut(0).unwrap());
+            let group = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+            // On reopening, the left anchor is again at 0.5 in the reconstructed group.
+            crate::write_core::set_num(Arc::make_mut(group.children.get_mut(0).unwrap()), "PinX", 0.75);
+            let saved = real(&drawing.doc, &drawing.bytes, &drawing.index).unwrap();
+            let content = part(&saved.bytes, "content.xml");
+            assert_eq!(content.matches(r#"q:untouched="style payload""#).count(), 2, "the private copy and its original keep the unknown attribute");
+            let (reopened, report) = read(&saved.bytes, &Limits::default()).unwrap();
+            assert_eq!(report.warned("diacraft_stale"), 0);
+            let styles: Vec<_> = reopened
+                .pages
+                .iter()
+                .zip([want_x, 2.5])
+                .map(|(page, want)| {
+                    let member = page.shapes.get(0).unwrap().children.get(1).unwrap();
+                    assert_eq!(member.id, 7);
+                    let pin = member.sheet.cell("PinX").unwrap();
+                    assert_eq!(pin.value.as_ref().unwrap().number(), Some(want));
+                    assert_eq!(pin.formula.text(), Some("Width*2.5"), "page {}", page.name);
+                    assert_eq!(member.sheet.cell("PinY").unwrap().formula.text(), Some("Height*0.5"));
+                    member.ext.get().unwrap().odf.style_name.as_deref().unwrap().to_owned()
+                })
+                .collect();
+            assert_eq!(styles[1], if shared { "pos" } else { "other" });
+            assert_eq!(styles[0] == "pos", !shared);
+            if let Some(previous) = &previous_style {
+                assert_eq!(previous, &styles[0], "a subsequent save reuses the member's private style");
+            }
+            previous_style = Some(styles[0].clone());
+            // Both positions stay independently judgeable after a split. Change X on page one and Y on page two.
+            let edited = edited(&saved.bytes, |xml| {
+                let (p1, p2) = xml.split_once(r#"<draw:page draw:name="page2""#).unwrap();
+                let p1 = p1.replace(r#"svg:x="4in""#, r#"svg:x="4.5in""#);
+                let p2 = p2.replace(r#"svg:x="4in" svg:y="2in""#, r#"svg:x="4in" svg:y="1.75in""#);
+                format!(r#"{p1}<draw:page draw:name="page2"{p2}"#)
+            });
+            let (outside, report) = read(&edited, &Limits::default()).unwrap();
+            assert_eq!(report.warned("diacraft_stale"), 2);
+            for (p, fx, fy) in [(0, None, Some("Height*0.5")), (1, Some("Width*2.5"), None)] {
+                let member = outside.pages.get(p).unwrap().shapes.get(0).unwrap().children.get(1).unwrap();
+                assert_eq!(member.sheet.cell("PinX").unwrap().formula.text(), fx);
+                assert_eq!(member.sheet.cell("PinY").unwrap().formula.text(), fy);
+            }
+            drawing = open_bytes(saved.bytes);
+        }
+    }
+}

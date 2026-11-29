@@ -369,7 +369,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 1),
         id: "uml-sequence.lifeline",
-        name: "Lifeline",
+        name: super::names::master("uml-sequence.lifeline"),
         width: 1.2,
         height: 3.0,
         outline: Outline::Group { members: &LIFELINE_MEMBERS, text: TextBox::FULL },
@@ -379,7 +379,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 2),
         id: "uml-sequence.actor-lifeline",
-        name: "Actor Lifeline",
+        name: super::names::master("uml-sequence.actor-lifeline"),
         width: 1.0,
         height: 3.0,
         outline: Outline::Group { members: &ACTOR_MEMBERS, text: TextBox::FULL },
@@ -389,7 +389,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 3),
         id: "uml-sequence.activation",
-        name: "Activation",
+        name: super::names::master("uml-sequence.activation"),
         width: 0.16,
         height: 1.0,
         outline: Outline::Paths { paths: &RECT_PATH, text: BESIDE },
@@ -399,7 +399,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 4),
         id: "uml-sequence.fragment",
-        name: "Combined Fragment",
+        name: super::names::master("uml-sequence.fragment"),
         width: 3.0,
         height: 1.6,
         outline: Outline::Group { members: &FRAGMENT_MEMBERS, text: TextBox::FULL },
@@ -409,7 +409,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 5),
         id: "uml-sequence.destruction",
-        name: "Destruction",
+        name: super::names::master("uml-sequence.destruction"),
         width: 0.3,
         height: 0.3,
         outline: Outline::Paths { paths: &CROSS_PATHS, text: LABEL_WIDE },
@@ -419,7 +419,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 6),
         id: "uml-sequence.operand-separator",
-        name: "Operand Separator",
+        name: super::names::master("uml-sequence.operand-separator"),
         width: 3.0,
         height: 0.25,
         outline: Outline::Paths { paths: &RULE_PATH, text: GUARD_LEFT },
@@ -429,7 +429,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 7),
         id: "uml-sequence.interaction-use",
-        name: "Interaction Use",
+        name: super::names::master("uml-sequence.interaction-use"),
         width: 2.4,
         height: 0.8,
         outline: Outline::Group { members: &INTERACTION_MEMBERS, text: TextBox::FULL },
@@ -439,7 +439,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 8),
         id: "uml-sequence.note",
-        name: "Note",
+        name: super::names::master("uml-sequence.note"),
         width: 1.4,
         height: 0.8,
         outline: Outline::Code { build: kit::note, text: TextBox::FULL },
@@ -449,7 +449,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 9),
         id: "uml-sequence.message",
-        name: "Message",
+        name: super::names::master("uml-sequence.message"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(CALL),
@@ -459,7 +459,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 10),
         id: "uml-sequence.async-message",
-        name: "Asynchronous Message",
+        name: super::names::master("uml-sequence.async-message"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(SIGNAL),
@@ -469,7 +469,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 11),
         id: "uml-sequence.reply-message",
-        name: "Reply Message",
+        name: super::names::master("uml-sequence.reply-message"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(DASHED_OPEN),
@@ -479,7 +479,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 12),
         id: "uml-sequence.create-message",
-        name: "Create Message",
+        name: super::names::master("uml-sequence.create-message"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(DASHED_OPEN),
@@ -489,7 +489,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 13),
         id: "uml-sequence.self-message",
-        name: "Self Message",
+        name: super::names::master("uml-sequence.self-message"),
         width: 0.6,
         height: 0.0,
         outline: Outline::Fixed1D { look: ConnectorLook::plain(LineEnd::None, LineEnd::Number(4)), paths: &LOOP_PATH },
@@ -499,7 +499,7 @@ pub(super) static MASTERS: [MasterSpec; 14] = [
     MasterSpec {
         identity: (SERIES, 14),
         id: "uml-sequence.note-link",
-        name: "Note Link",
+        name: super::names::master("uml-sequence.note-link"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(NOTE_LINK),

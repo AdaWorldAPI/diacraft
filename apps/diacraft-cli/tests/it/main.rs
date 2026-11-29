@@ -8,6 +8,7 @@
 mod allocator;
 mod check_before;
 mod convert;
+mod drawio;
 mod export;
 mod mcp;
 mod mcp_roots;

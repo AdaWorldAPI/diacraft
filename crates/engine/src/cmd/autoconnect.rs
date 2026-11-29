@@ -293,7 +293,7 @@ fn autoconnect(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(made)
     })?;
     // Every `ID` the command gave, the members of a group master's instance included, is above the next shape's.
-    let highest = s.document().and_then(|doc| draw::page_stats(doc, page)).map_or(made.connector.id, |(highest, _)| highest);
+    let highest = s.page_stats(page).map_or(made.connector.id, |(highest, _)| highest);
     s.note_id(page, highest.max(made.connector.id).max(made.shape));
     let (width, height, name) = {
         let doc = s.document().ok_or_else(|| failed(ID, "no document open"))?;

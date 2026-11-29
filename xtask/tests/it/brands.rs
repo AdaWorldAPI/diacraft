@@ -3,8 +3,8 @@
 //! `tests/`, which the scanner skips.
 
 use xtask::brands::{
-    BANNED_NAMES, DENY, Hit, Kind, MARK_ABOVE, NAME_EXCEPTIONS, PRODUCT_USES, SITE_PAGE_NAMES, TRADEMARK, allowed_in, denied_in, is_site_page,
-    kind_of, run, scan, scan_names, scan_text, scan_text_with, stale_uses,
+    BANNED_NAMES, COMPARED_NAMES, COMPARISON_FILES, DENY, Hit, Kind, MARK_ABOVE, NAME_EXCEPTIONS, PRODUCT_USES, SITE_PAGE_NAMES, TRADEMARK,
+    allowed_in, denied_in, is_site_page, kind_of, run, scan, scan_names, scan_text, scan_text_with, stale_uses,
 };
 
 fn hits(path: &str, text: &str) -> Vec<(usize, &'static str)> {
@@ -14,8 +14,8 @@ fn hits(path: &str, text: &str) -> Vec<(usize, &'static str)> {
 const RUST: &str = "crates/engine/src/cmd/file.rs";
 
 #[test]
-fn the_deny_list_is_microsoft_visio_and_lucid() {
-    assert_eq!(DENY, ["microsoft", "visio", "lucidchart", "lucid"]);
+fn the_deny_list_is_the_vendors_and_the_names_of_the_tool_the_site_compares() {
+    assert_eq!(DENY, ["microsoft", "visio", "lucidchart", "lucid", "draw.io", "diagrams.net"]);
 }
 
 #[test]
@@ -531,7 +531,7 @@ fn the_trademark_line_passes_where_it_is_listed_and_nowhere_else() {
     assert!(TRADEMARK.contains("Visio") && TRADEMARK.contains("Microsoft"));
     assert!(hits(ABOUT, &format!("pub const TRADEMARK: &str = \"{TRADEMARK}\";\n")).is_empty());
     assert_eq!(hits(ABOUT, "const MADE: &str = \"Made by Microsoft\";\n"), [(1, "microsoft")]);
-    assert_eq!(hits(RUST, &format!("const T: &str = \"{TRADEMARK}\";\n")), [(1, "microsoft"), (1, "visio")]);
+    assert_eq!(hits(RUST, &format!("const T: &str = \"{TRADEMARK}\";\n")), [(1, "microsoft"), (1, "visio"), (1, "draw.io")]);
     for page in ["site/index.html", "site/privacy.html", "site/guides/agents.html", "site/404.html"] {
         assert!(hits(page, &format!("<footer><p class=\"legal\">{TRADEMARK}</p></footer>\n")).is_empty(), "{page}");
         // A page may name the product anywhere (the site's pages, below), and the company only in the notice.
@@ -541,8 +541,9 @@ fn the_trademark_line_passes_where_it_is_listed_and_nowhere_else() {
 
 /// The notice (owner, 2026-11-23: "a note about the OASIS OpenDocument format and that we are not affiliated with OASIS, LibreOffice or OpenOffice"): its first sentence is the one it has always
 /// had (the allowed use of the product's name); it says that OpenDocument Format is an OASIS Standard, whose marks LibreOffice and OpenOffice are, whose marks ArchiMate (owner, 2026-11-25: the
-/// architecture page names it, and the notice says whose it is), UML and BPMN are (that page names them too), whose mark draw.io is (0.2.4: the public text says the files DiaCraft
-/// writes are being tested by opening them in draw.io), and that DiaCraft is not affiliated with or endorsed by the seven owners. The text
+/// architecture page names it, and the notice says whose it is), UML and BPMN are (that page names them too), that draw.io is a registered trademark of draw.io Ltd (0.2.4: the public
+/// text says the files DiaCraft writes are being tested by opening them in draw.io; owner, 2026-11-26: the Open dialog names draw.io diagrams, and the notice says whose mark
+/// the name is), and that DiaCraft is not affiliated with or endorsed by the seven owners. The text
 /// is one paragraph, in NOTICE, the About box and every page's footer (`the_tree_holds_every_use_the_list_names` holds each place to it).
 #[test]
 fn the_notice_keeps_its_first_sentence_and_names_the_owners_of_the_other_marks() {
@@ -554,8 +555,7 @@ fn the_notice_keeps_its_first_sentence_and_names_the_owners_of_the_other_marks()
         "ArchiMate is a registered trademark of The Open Group.",
         "UML and BPMN are trademarks of the Object Management Group.",
         "draw.io is a registered trademark of draw.io Ltd.",
-        "DiaCraft is not affiliated with or endorsed by Microsoft, OASIS, The Document Foundation, The Apache Software Foundation, The Open Group, the Object Management Group or draw.io \
-         Ltd.",
+        "DiaCraft is not affiliated with or endorsed by Microsoft, OASIS, The Document Foundation, The Apache Software Foundation, The Open Group, the Object Management Group or draw.io Ltd.",
     ] {
         assert!(TRADEMARK.contains(sentence), "{sentence}");
     }
@@ -566,10 +566,9 @@ fn the_notice_keeps_its_first_sentence_and_names_the_owners_of_the_other_marks()
         "it ends with who it is not affiliated with"
     );
     assert!(!TRADEMARK.contains('\n') && TRADEMARK.is_ascii(), "one line of plain text, which the allowlist keeps whole");
-    // Only the first and the last sentence hold a name of the deny list, and both are inside the allowed text; the others hold none, so they pass in a Rust literal anywhere.
+    // Only the first, the draw.io sentence and the last hold a name of the deny list, and all are inside the allowed text; the others hold none, so they pass in a Rust literal anywhere.
     let others = "OpenDocument Format (ODF) is an OASIS Standard. LibreOffice is a registered trademark of The Document Foundation. OpenOffice and Apache OpenOffice are registered \
-                  trademarks of The Apache Software Foundation. ArchiMate is a registered trademark of The Open Group. UML and BPMN are trademarks of the Object Management Group. \
-                  draw.io is a registered trademark of draw.io Ltd.";
+                  trademarks of The Apache Software Foundation. ArchiMate is a registered trademark of The Open Group. UML and BPMN are trademarks of the Object Management Group.";
     assert!(TRADEMARK.contains(others));
     assert!(hits(RUST, &format!("const T: &str = \"{others}\";\n")).is_empty());
     // The first sentence of the notice alone is not the allowed text: the use is the whole notice, in the files it is listed for.
@@ -615,11 +614,15 @@ fn product() -> String {
 fn a_site_page_may_name_the_product_anywhere_and_no_other_file_may() {
     let name = product();
     let [company, product_term] = [DENY[0], DENY[1]];
-    assert_eq!(SITE_PAGE_NAMES, [product_term], "the product's name, and no other");
+    assert_eq!(
+        SITE_PAGE_NAMES,
+        [product_term, "draw.io"],
+        "the product's name and the name of the tool the comparison page sets DiaCraft beside, and no other"
+    );
     let free = format!("<h1>A free {name} alternative</h1>\n<p>Open {} files on Linux. {} for Mac.</p>\n", name.to_lowercase(), name.to_uppercase());
     for page in ["site/index.html", "site/vsdx-editor.html", "site/guides/file-formats.html", "site/guides/index.html", "site/404.html"] {
         assert!(is_site_page(page), "{page}");
-        assert_eq!(denied_in(page), [company, "lucidchart", "lucid"], "{page}");
+        assert_eq!(denied_in(page), [company, "lucidchart", "lucid", "diagrams.net"], "{page}");
         assert!(hits(page, &free).is_empty(), "{page}");
         assert_eq!(hits(page, &format!("<p>{name} by Microsoft, or Lucidchart</p>\n")), [(1, company), (1, "lucidchart")], "{page}");
         // The notice, which names the company, passes on a page the gate lists, and only there.
@@ -661,6 +664,86 @@ fn the_sites_pages_name_the_product_and_pass() {
         assert!(outside_notice.contains(&name), "{page} does not name the product outside its notice");
         assert!(hits(page, &text).is_empty(), "{page}");
     }
+}
+
+// ---------- draw.io (owner, 2026-11-26: the Open dialog's filter names draw.io diagrams, once the terms of the name were read) ----------
+
+/// The name of the tool whose diagrams DiaCraft opens is a hit in a string of the program, in any case, as a whole word with its dot: its extension (`drawio`, `.dio`), and a word that
+/// only ends the same way, are none.
+#[test]
+fn draw_io_is_a_hit_in_a_string_of_the_program_and_its_extension_is_not() {
+    assert_eq!(hits(RUST, "const L: &str = \"Open a draw.io diagram\";\n"), [(1, "draw.io")]);
+    // The upper case is made at run time from the scanner's own name: a citation-shaped literal would be taken out of this test by the
+    // export's strip, and the published tree would scan an empty string instead.
+    let name = DENY[4];
+    assert_eq!(name, "draw.io");
+    assert_eq!(hits(RUST, &format!("const L: &str = \"{}\";\n", name.to_uppercase())), [(1, "draw.io")]);
+    assert_eq!(hits(RUST, "const L: &str = \"the host app.diagrams.net\";\n"), [(1, "diagrams.net")]);
+    assert!(hits(RUST, "const L: &str = \"flow.drawio, a .dio file, drawio, withdraw.io\";\n").is_empty());
+    // A comment is not a literal.
+    assert!(hits(RUST, "// reads draw.io files\nfn f() {}\n").is_empty());
+}
+
+/// A name with a dot in it is one word, in the repository's check of names and in the site's (`has_word`): beside a letter or a digit it is no hit, and beside anything else it is.
+#[test]
+fn a_name_with_a_dot_is_one_whole_word() {
+    for (text, found) in [
+        ("draw.io", true),
+        ("a draw.io file", true),
+        ("(draw.io)", true),
+        ("draw.io-style", true),
+        ("draw.io, diagrams.net", true),
+        ("withdraw.io", false),
+        ("draw.iota", false),
+        ("drawio", false),
+        ("draw io", false),
+        ("draw.ios", false),
+        ("", false),
+    ] {
+        assert_eq!(xtask::brands::has_word(text, "draw.io"), found, "{text:?}");
+    }
+    assert!(
+        xtask::brands::has_word("a lucid b", "lucid")
+            && !xtask::brands::has_word("lucidity", "lucid")
+            && !xtask::brands::has_word("translucid", "lucid")
+    );
+}
+
+/// The label of the Open dialog's filter is a use the owner allows in the dialog's file and nowhere else, and so are the words of `file.open`'s params doc that say what it opens, in the
+/// engine's file commands: a literal that names the tool anywhere else, or beside the label in the same file, is a hit.
+#[test]
+fn the_label_of_the_open_filter_and_the_params_doc_are_uses_in_their_own_files_only() {
+    let (dialog, commands) = ("apps/diacraft/src/dialogs.rs", RUST);
+    let label = "draw.io diagrams (*.drawio, *.dio)";
+    let doc = "a draw.io diagram (.drawio or .dio";
+    assert!(PRODUCT_USES.contains(&(dialog, label)) && PRODUCT_USES.contains(&(commands, doc)));
+    assert!(hits(dialog, &format!("const L: &str = \"{label}\";\n")).is_empty());
+    assert_eq!(hits(dialog, &format!("const L: &str = \"{label} and draw.io\";\n")), [(1, "draw.io")], "a second mention is a hit");
+    assert_eq!(hits("apps/diacraft/src/other.rs", &format!("const L: &str = \"{label}\";\n")), [(1, "draw.io")]);
+    assert!(hits(commands, &format!("const D: &str = \"or {doc}, and any file whose bytes are one\";\n")).is_empty());
+    assert_eq!(hits(dialog, &format!("const D: &str = \"or {doc}\";\n")), [(1, "draw.io")], "the params doc's words are the engine's use only");
+}
+
+/// A page of the site names the tool the comparison sets DiaCraft beside anywhere, and so do the comparison's own data and program; no other file does, and the other name of the tool is no
+/// more allowed in them than in any file.
+#[test]
+fn a_page_and_the_comparisons_files_may_name_draw_io_and_no_other_file_may() {
+    for page in ["site/index.html", "site/feature-comparison.html", "site/guides/index.html"] {
+        assert!(!denied_in(page).contains(&"draw.io") && denied_in(page).contains(&"diagrams.net"), "{page}");
+        assert!(hits(page, "<p>Opens draw.io files</p>\n").is_empty(), "{page}");
+        assert_eq!(hits(page, "<p>app.diagrams.net</p>\n"), [(1, "diagrams.net")], "{page}");
+    }
+    assert_eq!(COMPARED_NAMES, ["draw.io"], "the tool the comparison names, and no other");
+    for file in COMPARISON_FILES {
+        assert!(kind_of(file).is_some(), "{file} is scanned");
+        assert!(!denied_in(file).contains(&"draw.io") && denied_in(file).len() == DENY.len() - 1, "{file}");
+    }
+    assert!(hits("docs/parity-matrix.toml", "note = \"draw.io Desktop for Linux\"\n").is_empty());
+    assert!(hits("xtask/src/site/compare.rs", "const L: &str = \"draw.io\";\n").is_empty());
+    assert_eq!(hits("docs/other.toml", "note = \"draw.io Desktop for Linux\"\n"), [(1, "draw.io")]);
+    assert_eq!(hits("xtask/src/site/other.rs", "const L: &str = \"draw.io\";\n"), [(1, "draw.io")]);
+    assert_eq!(hits("site/styles.css", "/* draw.io */\n"), [(1, "draw.io")], "a page may, the site's style may not");
+    assert_eq!(hits("docs/parity-matrix.toml", &format!("note = \"{}\"\n", product())), [(1, DENY[1])], "the comparison's files name no other tool");
 }
 
 /// An entry whose file is there and does not hold its text is stale, and fails the gate; one whose file is not there is not.

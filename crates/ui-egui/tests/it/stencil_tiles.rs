@@ -21,6 +21,11 @@ use crate::support::{Rest, TempDir, Window, elements_named, run_command};
 /// The content type of a stencil.
 const CT_STENCIL: &str = "application/vnd.ms-visio.stencil.main+xml"; // brand-ok: a content type the format defines
 
+/// [`CT_STENCIL`] for the pane's tests: the line above is the one the public export allows.
+pub(crate) fn stencil_content_type() -> &'static str {
+    CT_STENCIL
+}
+
 /// How much of a tile's side its figure takes, and how much of that the figure leaves free all round: the window's own numbers (`shapes_window.rs`).
 const FIGURE_SHARE: f32 = 0.6;
 const FIGURE_MARGIN: f32 = 0.12;
@@ -39,6 +44,8 @@ struct Pixels {
     px: Vec<[f32; 4]>,
     fill: [f32; 3],
     ink: [f32; 3],
+    /// Pixels to a point of the frame this region was read from.
+    ppp: f32,
 }
 
 fn rgb(c: egui::Color32) -> [f32; 3] {
@@ -52,7 +59,7 @@ fn pixels(w: &Window, region: Rect) -> Pixels {
     let tokens = Tokens::get(&w.ctx);
     let (fill, ink) = (rgb(tokens.panel_header_fill), rgb(tokens.stencil_ink));
     let (width, height) = ((region.width() * ppp).ceil() as usize, (region.height() * ppp).ceil() as usize);
-    let mut out = Pixels { origin: region.min, width, height, px: vec![[fill[0], fill[1], fill[2], 1.0]; width * height], fill, ink };
+    let mut out = Pixels { origin: region.min, width, height, px: vec![[fill[0], fill[1], fill[2], 1.0]; width * height], fill, ink, ppp };
     for ClippedPrimitive { clip_rect, primitive } in w.ctx.tessellate(output.shapes.clone(), ppp) {
         let Primitive::Mesh(mesh) = primitive else { continue };
         let clip = clip_rect.intersect(region);
@@ -120,12 +127,12 @@ impl Pixels {
 
     /// The coverage of the pixel `p` is in and of every pixel whose centre is within `reach` points of `p`.
     fn near(&self, p: Pos2, reach: f32) -> Vec<f32> {
-        let (cx, cy) = (((p.x - self.origin.x) * PPP).floor() as isize, ((p.y - self.origin.y) * PPP).floor() as isize);
-        let r = (reach * PPP).ceil() as isize + 1;
+        let (cx, cy) = (((p.x - self.origin.x) * self.ppp).floor() as isize, ((p.y - self.origin.y) * self.ppp).floor() as isize);
+        let r = (reach * self.ppp).ceil() as isize + 1;
         let mut found = Vec::new();
         for j in cy - r..=cy + r {
             for i in cx - r..=cx + r {
-                let centre = self.origin + vec2((i as f32 + 0.5) / PPP, (j as f32 + 0.5) / PPP);
+                let centre = self.origin + vec2((i as f32 + 0.5) / self.ppp, (j as f32 + 0.5) / self.ppp);
                 if let (Ok(i), Ok(j)) = (usize::try_from(i), usize::try_from(j))
                     && i < self.width
                     && j < self.height
@@ -153,6 +160,33 @@ impl Pixels {
         self.near(p, 0.0).into_iter().fold(0.0, f32::max) <= 0.2
     }
 
+    /// How many pixels of the region have ink in them.
+    fn inked_pixels(&self) -> usize {
+        let mut count = 0;
+        for j in 0..self.height {
+            for i in 0..self.width {
+                if self.coverage(i, j) >= 0.55 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// How many pixels of the region are not the bare card: more than the 0.2 a [`Pixels::bare`] probe allows. The stroke of a sharp corner's
+    /// miter is a hair's width where it leaves the card, so the probe counts any ink at all and not only a solid pixel.
+    fn touched_pixels(&self) -> usize {
+        let mut count = 0;
+        for j in 0..self.height {
+            for i in 0..self.width {
+                if self.coverage(i, j) > 0.2 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
     /// Filled with ink: every pixel within 0.6 of a point of `p`.
     fn solid(&self, p: Pos2) -> bool {
         self.near(p, 0.6).into_iter().fold(1.0, f32::min) >= 0.8
@@ -169,6 +203,7 @@ impl Pixels {
             px: vec![[0.5, 0.5, 0.5, 1.0]; cw * columns * ch * rows],
             fill: [0.0; 3],
             ink: [1.0; 3],
+            ppp: PPP,
         };
         for (n, card) in cards.iter().enumerate() {
             let (x0, y0) = ((n % columns) * cw, (n / columns) * ch);
@@ -196,8 +231,8 @@ impl Pixels {
 
     /// The lengths of the runs of ink along the row of pixels through `from`, to `to`: a stroke between two rows is the more covered of the two.
     fn runs(&self, from: Pos2, to: Pos2) -> Vec<usize> {
-        let row = ((from.y - self.origin.y) * PPP) as usize;
-        let (first, last) = (((from.x - self.origin.x) * PPP) as usize, ((to.x - self.origin.x) * PPP) as usize);
+        let row = ((from.y - self.origin.y) * self.ppp) as usize;
+        let (first, last) = (((from.x - self.origin.x) * self.ppp) as usize, ((to.x - self.origin.x) * self.ppp) as usize);
         let mut runs = Vec::new();
         let mut run = 0;
         for i in first..=last {
@@ -234,11 +269,22 @@ fn on_tile(tile: Rect, aspect: (f64, f64), p: (f64, f64)) -> Pos2 {
     pos2(origin.x + (p.0 * scale) as f32, origin.y - (p.1 * scale) as f32)
 }
 
-/// The window's own drawing at two pixels to a point, light, at rest.
-fn at_two_pixels(mut w: Window) -> Window {
-    w.set_pixels_per_point(PPP);
+/// The window's own drawing at `ppp` pixels to a point, light, at rest.
+fn at_scale(mut w: Window, ppp: f32) -> Window {
+    w.set_pixels_per_point(ppp);
+    w.step();
+    // Tall enough that the gallery, under the stencil titles, shows its first rows whole.
+    w.set_size(vec2(640.0, 900.0));
+    w.step();
+    // The pointer goes off the pane, so that no tooltip of a menu or a tile lies over a card.
+    crate::support::move_to(&mut w, pos2(600.0, 650.0));
     w.rest();
     w
+}
+
+/// The window's own drawing at two pixels to a point, light, at rest.
+fn at_two_pixels(w: Window) -> Window {
+    at_scale(w, PPP)
 }
 
 /// A window whose Shapes window lists one stencil with one connector master, **the engine's Data Flow line** with the ends and the pattern the list gives it.
@@ -260,6 +306,99 @@ fn card(w: &Window, name: &str) -> (Pixels, Rect) {
         pixels.write_png(&file);
     }
     (pixels, tile)
+}
+
+// ---- sharp masters ------------------------------------------------------------------------------------------------------------------------
+
+/// A shape `w` by `h` whose one geometry section is the closed polygon `points` (local coordinates, the first point repeated at the end), with a fill
+/// and a line so that the page paints it.
+fn polygon_cells(points: &[(f64, f64)], w: f64, h: f64) -> String {
+    let rows: String = points
+        .iter()
+        .enumerate()
+        .map(|(n, (x, y))| {
+            format!(r#"<Row T="{}" IX="{}"><Cell N="X" V="{x}"/><Cell N="Y" V="{y}"/></Row>"#, if n == 0 { "MoveTo" } else { "LineTo" }, n + 1)
+        })
+        .collect();
+    format!(
+        r#"<Cell N="PinX" V="{px}"/><Cell N="PinY" V="{py}"/><Cell N="Width" V="{w}"/><Cell N="Height" V="{h}"/>
+<Cell N="LocPinX" V="{lx}" F="Width*0.5"/><Cell N="LocPinY" V="{ly}" F="Height*0.5"/>
+<Section N="Geometry" IX="0"><Cell N="NoFill" V="0"/>{rows}</Section>"#,
+        px = w / 2.0,
+        py = h / 2.0,
+        lx = w / 2.0,
+        ly = h / 2.0
+    )
+}
+
+/// A file whose first master is a box and whose second is a needle (a closed contour 1 long and 0.02 high, its apex at the left end). At the
+/// needle's apex its two sides meet at about 1.1 degrees, and the stroke's miter there runs on far past the figure's box, into the card beside it.
+fn sharp_window(ppp: f32) -> (Window, TempDir) {
+    let needle = [(1.0, 0.0), (0.0, 0.01), (1.0, 0.02), (1.0, 0.0)];
+    let masters = vec![
+        MasterSpec::new(1, "Zag Box").shapes(&shape(6, &member_cells(0.0, 0.0, 1.0, 1.0))),
+        MasterSpec::new(2, "Zag Needle").shapes(&shape(5, &polygon_cells(&needle, 1.0, 0.02))),
+    ];
+    let dir = TempDir::new("stencil-tiles-sharp");
+    let path = stencil_file(&dir, masters);
+    let mut w = stencil_window(path);
+    open_from_the_flyout(&mut w);
+    (at_scale(w, ppp), dir)
+}
+
+/// The regions beside the needle's card must have no ink at all: the gutter between the two cards, and the margin of the box's card nearest the
+/// needle. The needle is drawn after the box, so a stroke that left the needle's card would lie over the box rather than under its fill. A lost
+/// probe is put in `failures`, so that one run says every place the artwork left its card.
+fn check_inside_its_card(w: &Window, ppp: f32, where_: &str, failures: &mut Vec<String>) {
+    let (needle_ink, needle_card) = card(w, "Zag Needle");
+    let (box_ink, box_card) = card(w, "Zag Box");
+    if box_card.right() >= needle_card.left() {
+        failures.push(format!("{ppp}: {where_}: the box's card is not to the left of the needle's: {box_card:?} {needle_card:?}"));
+        return;
+    }
+    if needle_ink.inked_pixels() <= 25 {
+        failures.push(format!("{ppp}: {where_}: the needle is not drawn inside its card: {}", needle_ink.inked_pixels()));
+    }
+    if box_ink.inked_pixels() <= 25 {
+        failures.push(format!("{ppp}: {where_}: the box beside it does not draw its own outline: {}", box_ink.inked_pixels()));
+    }
+    let gutter = Rect::from_min_max(pos2(box_card.right() + 1.0, box_card.top() + 2.0), pos2(needle_card.left() - 1.0, box_card.bottom() - 2.0));
+    let gutter_ink = pixels(w, gutter).touched_pixels();
+    if gutter_ink != 0 {
+        failures.push(format!("{ppp}: {where_}: {gutter_ink} pixels of ink reach the gutter between the cards"));
+    }
+    let margin = Rect::from_min_max(pos2(box_card.right() - 18.0, box_card.top() + 2.0), pos2(box_card.right() - 1.0, box_card.bottom() - 2.0));
+    let margin_ink = pixels(w, margin).touched_pixels();
+    if margin_ink != 0 {
+        failures.push(format!("{ppp}: {where_}: {margin_ink} pixels of ink reach the card beside the needle"));
+    }
+    if let Some(dir) = std::env::var_os("STENCIL_TILES_DUMP") {
+        let dir = PathBuf::from(dir);
+        let row = Rect::from_min_max(pos2(box_card.left() - 12.0, box_card.top() - 12.0), pos2(needle_card.right() + 12.0, box_card.bottom() + 12.0));
+        pixels(w, row).write_png(&dir.join(format!("tile-art-clip-{ppp}-{}.png", where_.replace(' ', "-"))));
+    }
+}
+
+/// A master whose outline turns very sharply is drawn inside its card: its stroke's miter does not run out of the card, over the gallery's padding,
+/// the gutter or the card beside it, in the file's listing and in a search result, at 100% and at 125% display scaling. The box master beside it
+/// is the control: its own artwork still draws, so a blank region is the clip and not a blank gallery.
+#[test]
+fn a_sharp_master_tile_keeps_its_artwork_inside_its_card() {
+    let mut failures = Vec::new();
+    for ppp in [1.0, 1.25] {
+        let (mut w, _dir) = sharp_window(ppp);
+
+        // The file's own listing.
+        assert_eq!(w.state().tile_art(Some("file-1"), "1"), Some("outline"), "{ppp}: the box's own outline");
+        assert_eq!(w.state().tile_art(Some("file-1"), "2"), Some("outline"), "{ppp}: the needle's own outline");
+        check_inside_its_card(&w, ppp, "the listing", &mut failures);
+
+        // The search results: the same two masters under the file's name.
+        run_command(&mut w, "shapes.search", json!({"text": "zag"}));
+        check_inside_its_card(&w, ppp, "the search", &mut failures);
+        assert_eq!(w.state().ui_panics(), 0, "{ppp}: no frame panics");
+    }
+    assert!(failures.is_empty(), "the sharp master's artwork was not kept inside its card:\n{}", failures.join("\n"));
 }
 
 // ---- connectors ----------------------------------------------------------------------------------------------------------------------------

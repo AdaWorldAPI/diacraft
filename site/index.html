@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Free diagram software and Visio alternative · DiaCraft</title>
-  <meta name="description" content="Free, open-source diagram software for flowcharts and architecture diagrams. Open, edit and save Visio and OpenDocument files on Linux, Mac and Windows." />
+  <title>Free diagram software for Visio and draw.io files · DiaCraft</title>
+  <meta name="description" content="Free, open-source diagram software for flowcharts and architecture diagrams. Edit and convert Visio, draw.io and OpenDocument files on Linux, Mac and Windows." />
   <link rel="canonical" href="https://diacraft.dev/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="DiaCraft" />
-  <meta property="og:title" content="Free diagram software and Visio alternative · DiaCraft" />
-  <meta property="og:description" content="Free, open-source diagram software for flowcharts and architecture diagrams. Open, edit and save Visio and OpenDocument files on Linux, Mac and Windows." />
+  <meta property="og:title" content="Free diagram software for Visio and draw.io files · DiaCraft" />
+  <meta property="og:description" content="Free, open-source diagram software for flowcharts and architecture diagrams. Edit and convert Visio, draw.io and OpenDocument files on Linux, Mac and Windows." />
   <meta property="og:url" content="https://diacraft.dev/" />
   <meta property="og:image" content="https://diacraft.dev/assets/social.jpg" />
   <meta property="og:image:alt" content="DiaCraft diagramming software, illustrated with an octopus connecting shapes." />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Free diagram software and Visio alternative · DiaCraft" />
-  <meta name="twitter:description" content="Free, open-source diagram software for flowcharts and architecture diagrams. Open, edit and save Visio and OpenDocument files on Linux, Mac and Windows." />
+  <meta name="twitter:title" content="Free diagram software for Visio and draw.io files · DiaCraft" />
+  <meta name="twitter:description" content="Free, open-source diagram software for flowcharts and architecture diagrams. Edit and convert Visio, draw.io and OpenDocument files on Linux, Mac and Windows." />
   <meta name="twitter:image" content="https://diacraft.dev/assets/social.jpg" />
   <meta name="twitter:image:alt" content="DiaCraft diagramming software, illustrated with an octopus connecting shapes." />
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#efe9dc" />
@@ -33,8 +33,8 @@
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
       "applicationCategory": "DesignApplication",
-      "description": "Free, open-source diagram software for flowcharts and architecture diagrams. Open, edit and save Visio and OpenDocument files on Linux, Mac and Windows.",
-      "downloadUrl": "https://github.com/intergrado/diacraft/releases/tag/v0.2.4",
+      "description": "Free, open-source diagram software for flowcharts and architecture diagrams. Edit and convert Visio, draw.io and OpenDocument files on Linux, Mac and Windows.",
+      "downloadUrl": "https://github.com/intergrado/diacraft/releases/tag/v0.2.5",
       "image": "https://diacraft.dev/assets/social.jpg",
       "license": [
         "https://github.com/intergrado/diacraft/blob/HEAD/LICENSE-MIT",
@@ -50,7 +50,7 @@
       "sameAs": [
         "https://github.com/intergrado/diacraft"
       ],
-      "softwareVersion": "0.2.4",
+      "softwareVersion": "0.2.5",
       "url": "https://diacraft.dev/"
     }
   </script>
@@ -95,14 +95,15 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <p class="label label-wire">Free, open-source diagram software</p>
-          <h1 id="promise">Open, edit and convert <em>Visio and OpenDocument drawings.</em></h1>
-          <p class="lede">Draw <a href="/flowcharts.html">flowcharts</a>, <a href="/org-charts.html">org charts</a> and <a href="/architecture-diagrams.html">architecture diagrams</a>, or bring the files you already have. DiaCraft saves each drawing back as the type it came in, or converts it to another, in the window or from the command line. OpenDocument is the format of LibreOffice Draw and OpenOffice.</p>
+          <h1 id="promise">Open, edit and convert <em>Visio, draw.io and OpenDocument drawings.</em></h1>
+          <p class="lede">Draw <a href="/flowcharts.html">flowcharts</a>, <a href="/org-charts.html">org charts</a> and <a href="/architecture-diagrams.html">architecture diagrams</a>, or bring the files you already have. Open drawings from Visio, draw.io, LibreOffice Draw and DiaCraft. Convert and save editable files you can use in all four apps. OpenDocument is the format of LibreOffice Draw and OpenOffice.</p>
           <div class="actions"><a class="btn" href="/#download">Download DiaCraft <span class="arrow arrow-down" aria-hidden="true"></span></a><a data-app="" href="https://diacraft.app/" class="btn btn-ghost">Open DiaCraft in your browser <span class="arrow" aria-hidden="true"></span></a></div>
           <p class="hero-note"><span>Linux · Windows · macOS · Browser</span><a class="text-link" href="/#tour">Watch the tour <span class="arrow arrow-down" aria-hidden="true"></span></a><a class="text-link" href="/guides/getting-started.html">Getting started <span class="arrow" aria-hidden="true"></span></a></p>
         </div>
         <figure class="flow">
           <ul class="flow-in" aria-label="DiaCraft opens">
             <li><span class="node"><code>.vsdx</code></span></li>
+            <li><span class="node"><code>.drawio</code></span></li>
             <li><span class="node"><code>.odg</code></span></li>
             <li><span class="node"><code>.diacraft</code></span></li>
           </ul>
@@ -118,7 +119,7 @@
             <li><span class="node"><span class="label">Save as</span><code>.diacraft</code><code>.vsdx</code><code>.odg</code></span></li>
             <li><span class="node"><span class="label">Export a page</span><code>PNG</code><code>SVG</code><code>PDF</code></span></li>
           </ul>
-          <figcaption class="visually-hidden">Drawings of three kinds go into the editor. It saves a drawing as one of the three, or exports a page as a picture or a PDF.</figcaption>
+          <figcaption class="visually-hidden">Drawings from Visio, draw.io, LibreOffice Draw and DiaCraft go into the editor. It saves a drawing as a DiaCraft, Visio or OpenDocument file, or exports a page as a picture or a PDF.</figcaption>
         </figure>
       </div>
     </section>
@@ -147,9 +148,9 @@
         <div class="section-head head-split">
           <div>
             <p class="label label-wire">Formats</p>
-            <h2 id="formats-title">One drawing, <em>three files.</em></h2>
+            <h2 id="formats-title">One drawing, <em>four file types.</em></h2>
           </div>
-          <p>Save keeps a drawing in the format it arrived in. Save As writes it as another type, and <code>diacraft-cli convert</code> does the same from a terminal.</p>
+          <p>Save keeps a Visio, OpenDocument or DiaCraft file in its own format. Save As writes any drawing, a draw.io diagram too, as another type, and <code>diacraft-cli convert</code> does the same from a terminal.</p>
         </div>
         <div class="convert">
           <figure class="triptych">
@@ -167,11 +168,12 @@
                 <img class="sheet-paper" src="/assets/hashed/sheet-odg.9ecf47ac76cb.webp" alt="The Release column, from the .odg file: Mark changes and Share, with the connectors that reach them from the second sheet." width="528" height="1011" loading="lazy" />
               </li>
             </ol>
-            <figcaption>The drawing in the window above, saved as three files: Save As wrote the <code>.vsdx</code>, and <code>diacraft-cli convert</code> made the <code>.odg</code> from it. DiaCraft draws the same picture from each, so every sheet here is cut from a different file.</figcaption>
+            <figcaption>Save As wrote the <code>.vsdx</code> file shown here from the drawing in the window above, and <code>diacraft-cli convert</code> made the <code>.odg</code> from it. DiaCraft draws the same picture from each, so every sheet here is cut from a different file.</figcaption>
           </figure>
           <div class="ledger">
             <dl class="format-list">
               <div><dt>Open &amp; save</dt><dd>Visio drawings, stencils and templates (<code>.vsdx</code>, <code>.vsdm</code>, <code>.vssx</code>, <code>.vssm</code>, <code>.vstx</code>, <code>.vstm</code>), OpenDocument (<code>.odg</code>, <code>.otg</code>), and native <code>.diacraft</code> files.</dd></div>
+              <div><dt>Import</dt><dd>Open plain or compressed draw.io diagrams (<code>.drawio</code>, <code>.dio</code>) as new drawings. Save an editable copy in a supported drawing format.</dd></div>
               <div><dt>Convert</dt><dd>Save a drawing of one family as a type of another. Where the new type cannot hold part of a drawing, the save tells you what, in words.</dd></div>
               <div><dt>Export a page</dt><dd>Choose PNG for a raster image, SVG for scalable artwork, or PDF for sharing.</dd></div>
               <div><dt>Print</dt><dd>Preview the sheets, choose the pages you need, then send the drawing to your system printer.</dd></div>
@@ -219,7 +221,11 @@
           </li>
           <li class="extra">
             <div class="doodle doodle-tab" aria-hidden="true"><i></i><i></i></div>
-            <div><h3>Runs in your browser</h3><p>Nothing to install: a current desktop browser runs the editor in a tab, opens your <code>.vsdx</code> and <code>.odg</code> files and keeps your drawing on your computer.</p><a class="text-link" href="/browser.html">What it needs and what it <span class="nowrap">keeps <span class="arrow" aria-hidden="true"></span></span></a></div>
+            <div><h3>Runs in your browser</h3><p>Nothing to install: a current desktop browser runs the editor in a tab, opens your <code>.vsdx</code>, <code>.drawio</code> and <code>.odg</code> files and keeps your drawing on your computer.</p><a class="text-link" href="/browser.html">What it needs and what it <span class="nowrap">keeps <span class="arrow" aria-hidden="true"></span></span></a></div>
+          </li>
+          <li class="extra">
+            <div class="doodle doodle-points" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div><h3>Double the connection points</h3><p>DiaCraft can double the connection points on a shape in one step. Press Ctrl+Alt+K (Command+Option+K on a Mac), or choose Double Connection Points, to add a point in the middle of each gap along its edges. Glued connectors stay put, and Halve Connection Points (Ctrl+Alt+Shift+K) takes the newest points away again.</p></div>
           </li>
         </ul>
       </div>
@@ -237,12 +243,12 @@
           <div class="console-col">
             <figure class="console">
               <figcaption class="console-bar">Terminal</figcaption>
-              <pre class="term"><code><i>$ </i><b>diacraft-cli</b> convert review.vsdx <span class="nowrap">--out</span> review.odg
-<span class="out">{"bytes":13125,"carried":{"classes":["window settings", …</span>
-<i>$ </i><b>diacraft-cli</b> export review.odg <span class="nowrap">--out</span> review.png <span class="nowrap">--dpi</span> 144
-<span class="out">{"bytes":63748,"format":"png","height":1224,"out":"review.png","page":{"id":1,"name":"Page-1"},"skipped":[],"width":1584}</span><span class="more">
-<i>$ </i><b>diacraft-cli</b> export review.odg <span class="nowrap">--out</span> review.pdf
-<span class="out">{"bytes":21518,"format":"pdf","height":612,"out":"review.pdf","page":{"id":1,"name":"Page-1"},"skipped":[{"count":3,"first":"shape 10: a blurred shadow drawn hard-edged","kind":"ShadowApproximate"}],"width":792}</span></span></code></pre>
+              <pre class="term"><code><i>$ </i><b>diacraft-cli</b> convert review.vsdx <span class="nowrap">--out</span> review.diacraft
+<span class="out">{"bytes":20619,"carried":{"classes":[], …</span>
+<i>$ </i><b>diacraft-cli</b> export review.diacraft <span class="nowrap">--out</span> review.png <span class="nowrap">--dpi</span> 144
+<span class="out">{"bytes":63738,"format":"png","height":1224,"out":"review.png","page":{"id":1,"name":"Page-1"},"skipped":[],"width":1584}</span><span class="more">
+<i>$ </i><b>diacraft-cli</b> export review.diacraft <span class="nowrap">--out</span> review.svg <span class="nowrap">--page</span> 1
+<span class="out">{"bytes":17035,"format":"svg","height":816,"out":"review.svg","page":{"id":1,"name":"Page-1"},"skipped":[],"width":1056}</span></span></code></pre>
             </figure>
             <h3>From the command line</h3>
             <p>Write an editable drawing with <code>convert</code>, or a picture of one page with <code>export</code>. Both work without opening a window, and each prints a line of JSON that says what it wrote.</p>
@@ -298,7 +304,7 @@
             </div>
             <div class="get-note">
               <p>Each download holds the app and the command line tool. The release page lists every version, with a SHA256SUMS.txt file to check them. <a href="/changelog.html">Read the changelog</a>.</p>
-              <p class="release-state" data-release-version="">0.2.4, released 28 November 2026</p>
+              <p class="release-state" data-release-version="">0.2.5, released 29 November 2026</p>
             </div>
           </div>
           <div class="platforms">
@@ -310,11 +316,11 @@
                 <div><dt>Install</dt><dd>Make the AppImage executable and run it, install the .deb on Debian and Ubuntu, or install the .rpm on Fedora. The archive has an install.sh that adds DiaCraft to your application menu.</dd></div>
               </dl>
               <div class="get-main">
-                <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-x86_64.AppImage" data-download="linux-x86_64-appimage" data-asset="diacraft-{version}-linux-x86_64.AppImage" class="btn" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as an AppImage">Download .AppImage <span class="arrow arrow-out" aria-hidden="true"></span></a>
+                <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-x86_64.AppImage" data-download="linux-x86_64-appimage" data-asset="diacraft-{version}-linux-x86_64.AppImage" class="btn" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as an AppImage">Download .AppImage <span class="arrow arrow-out" aria-hidden="true"></span></a>
               </div>
               <dl class="cpus" aria-label="All Linux downloads">
-                <div><dt>Intel/AMD (x64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-x86_64.AppImage" data-download="linux-x86_64-appimage" data-asset="diacraft-{version}-linux-x86_64.AppImage" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as an AppImage">.AppImage</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-x86_64.deb" data-download="linux-x86_64-deb" data-asset="diacraft-{version}-linux-x86_64.deb" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as a .deb package">.deb</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-x86_64.rpm" data-download="linux-x86_64-rpm" data-asset="diacraft-{version}-linux-x86_64.rpm" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as a .rpm package">.rpm</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-x86_64.tar.gz" data-download="linux-x86_64-targz" data-asset="diacraft-{version}-linux-x86_64.tar.gz" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as a .tar.gz archive">.tar.gz</a></dd></div>
-                <div><dt>ARM64</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-aarch64.AppImage" data-download="linux-arm64-appimage" data-asset="diacraft-{version}-linux-aarch64.AppImage" aria-label="Download DiaCraft for Linux, ARM64, as an AppImage">.AppImage</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-aarch64.deb" data-download="linux-arm64-deb" data-asset="diacraft-{version}-linux-aarch64.deb" aria-label="Download DiaCraft for Linux, ARM64, as a .deb package">.deb</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-aarch64.rpm" data-download="linux-arm64-rpm" data-asset="diacraft-{version}-linux-aarch64.rpm" aria-label="Download DiaCraft for Linux, ARM64, as a .rpm package">.rpm</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-linux-aarch64.tar.gz" data-download="linux-arm64-targz" data-asset="diacraft-{version}-linux-aarch64.tar.gz" aria-label="Download DiaCraft for Linux, ARM64, as a .tar.gz archive">.tar.gz</a></dd></div>
+                <div><dt>Intel/AMD (x64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-x86_64.AppImage" data-download="linux-x86_64-appimage" data-asset="diacraft-{version}-linux-x86_64.AppImage" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as an AppImage">.AppImage</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-x86_64.deb" data-download="linux-x86_64-deb" data-asset="diacraft-{version}-linux-x86_64.deb" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as a .deb package">.deb</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-x86_64.rpm" data-download="linux-x86_64-rpm" data-asset="diacraft-{version}-linux-x86_64.rpm" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as a .rpm package">.rpm</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-x86_64.tar.gz" data-download="linux-x86_64-targz" data-asset="diacraft-{version}-linux-x86_64.tar.gz" aria-label="Download DiaCraft for Linux, Intel/AMD (x64), as a .tar.gz archive">.tar.gz</a></dd></div>
+                <div><dt>ARM64</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-aarch64.AppImage" data-download="linux-arm64-appimage" data-asset="diacraft-{version}-linux-aarch64.AppImage" aria-label="Download DiaCraft for Linux, ARM64, as an AppImage">.AppImage</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-aarch64.deb" data-download="linux-arm64-deb" data-asset="diacraft-{version}-linux-aarch64.deb" aria-label="Download DiaCraft for Linux, ARM64, as a .deb package">.deb</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-aarch64.rpm" data-download="linux-arm64-rpm" data-asset="diacraft-{version}-linux-aarch64.rpm" aria-label="Download DiaCraft for Linux, ARM64, as a .rpm package">.rpm</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-linux-aarch64.tar.gz" data-download="linux-arm64-targz" data-asset="diacraft-{version}-linux-aarch64.tar.gz" aria-label="Download DiaCraft for Linux, ARM64, as a .tar.gz archive">.tar.gz</a></dd></div>
               </dl>
             </div>
             <div class="platform">
@@ -325,11 +331,11 @@
                 <div><dt>Install</dt><dd>Run the installer. It installs for you alone and needs no administrator rights. The download is not signed yet, so Windows may ask you to confirm the first time. Or unpack the zip and double-click diacraft.exe.</dd></div>
               </dl>
               <div class="get-main">
-                <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-windows-x64.msi" data-download="windows-x86_64-msi" data-asset="diacraft-{version}-windows-x64.msi" class="btn" aria-label="Download DiaCraft for Windows, Intel/AMD (x64), as an installer">Download .msi <span class="arrow arrow-out" aria-hidden="true"></span></a>
+                <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-windows-x64.msi" data-download="windows-x86_64-msi" data-asset="diacraft-{version}-windows-x64.msi" class="btn" aria-label="Download DiaCraft for Windows, Intel/AMD (x64), as an installer">Download .msi <span class="arrow arrow-out" aria-hidden="true"></span></a>
               </div>
               <dl class="cpus" aria-label="All Windows downloads">
-                <div><dt>Intel/AMD (x64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-windows-x64.msi" data-download="windows-x86_64-msi" data-asset="diacraft-{version}-windows-x64.msi" aria-label="Download DiaCraft for Windows, Intel/AMD (x64), as an installer">.msi</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-windows-x64-portable.zip" data-download="windows-x86_64-zip" data-asset="diacraft-{version}-windows-x64-portable.zip" aria-label="Download DiaCraft for Windows, Intel/AMD (x64), as a .zip archive">.zip</a></dd></div>
-                <div><dt>ARM64</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-windows-arm64.msi" data-download="windows-arm64-msi" data-asset="diacraft-{version}-windows-arm64.msi" aria-label="Download DiaCraft for Windows, ARM64, as an installer">.msi</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-windows-arm64-portable.zip" data-download="windows-arm64-zip" data-asset="diacraft-{version}-windows-arm64-portable.zip" aria-label="Download DiaCraft for Windows, ARM64, as a .zip archive">.zip</a></dd></div>
+                <div><dt>Intel/AMD (x64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-windows-x64.msi" data-download="windows-x86_64-msi" data-asset="diacraft-{version}-windows-x64.msi" aria-label="Download DiaCraft for Windows, Intel/AMD (x64), as an installer">.msi</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-windows-x64-portable.zip" data-download="windows-x86_64-zip" data-asset="diacraft-{version}-windows-x64-portable.zip" aria-label="Download DiaCraft for Windows, Intel/AMD (x64), as a .zip archive">.zip</a></dd></div>
+                <div><dt>ARM64</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-windows-arm64.msi" data-download="windows-arm64-msi" data-asset="diacraft-{version}-windows-arm64.msi" aria-label="Download DiaCraft for Windows, ARM64, as an installer">.msi</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-windows-arm64-portable.zip" data-download="windows-arm64-zip" data-asset="diacraft-{version}-windows-arm64-portable.zip" aria-label="Download DiaCraft for Windows, ARM64, as a .zip archive">.zip</a></dd></div>
               </dl>
             </div>
             <div class="platform">
@@ -340,11 +346,11 @@
                 <div><dt>Install</dt><dd>Open the disk image and drag DiaCraft.app onto Applications. The download is not signed yet, so macOS asks you to confirm the first time.</dd></div>
               </dl>
               <div class="get-main">
-                <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-macos-arm64.dmg" data-download="macos-arm64-dmg" data-asset="diacraft-{version}-macos-arm64.dmg" class="btn" aria-label="Download DiaCraft for macOS, Apple silicon (ARM64), as a disk image">Download .dmg <span class="arrow arrow-out" aria-hidden="true"></span></a>
+                <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-macos-arm64.dmg" data-download="macos-arm64-dmg" data-asset="diacraft-{version}-macos-arm64.dmg" class="btn" aria-label="Download DiaCraft for macOS, Apple silicon (ARM64), as a disk image">Download .dmg <span class="arrow arrow-out" aria-hidden="true"></span></a>
               </div>
               <dl class="cpus" aria-label="All macOS downloads">
-                <div><dt>Apple silicon (ARM64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-macos-arm64.dmg" data-download="macos-arm64-dmg" data-asset="diacraft-{version}-macos-arm64.dmg" aria-label="Download DiaCraft for macOS, Apple silicon (ARM64), as a disk image">.dmg</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-macos-arm64.zip" data-download="macos-arm64-zip" data-asset="diacraft-{version}-macos-arm64.zip" aria-label="Download DiaCraft for macOS, Apple silicon (ARM64), as a .zip archive">.zip</a></dd></div>
-                <div><dt>Intel (x64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-macos-x86_64.dmg" data-download="macos-x86_64-dmg" data-asset="diacraft-{version}-macos-x86_64.dmg" aria-label="Download DiaCraft for macOS, Intel (x64), as a disk image">.dmg</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.4/diacraft-0.2.4-macos-x86_64.zip" data-download="macos-x86_64-zip" data-asset="diacraft-{version}-macos-x86_64.zip" aria-label="Download DiaCraft for macOS, Intel (x64), as a .zip archive">.zip</a></dd></div>
+                <div><dt>Apple silicon (ARM64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-macos-arm64.dmg" data-download="macos-arm64-dmg" data-asset="diacraft-{version}-macos-arm64.dmg" aria-label="Download DiaCraft for macOS, Apple silicon (ARM64), as a disk image">.dmg</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-macos-arm64.zip" data-download="macos-arm64-zip" data-asset="diacraft-{version}-macos-arm64.zip" aria-label="Download DiaCraft for macOS, Apple silicon (ARM64), as a .zip archive">.zip</a></dd></div>
+                <div><dt>Intel (x64)</dt><dd><a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-macos-x86_64.dmg" data-download="macos-x86_64-dmg" data-asset="diacraft-{version}-macos-x86_64.dmg" aria-label="Download DiaCraft for macOS, Intel (x64), as a disk image">.dmg</a> <a data-repo="/releases/download" href="https://github.com/intergrado/diacraft/releases/download/v0.2.5/diacraft-0.2.5-macos-x86_64.zip" data-download="macos-x86_64-zip" data-asset="diacraft-{version}-macos-x86_64.zip" aria-label="Download DiaCraft for macOS, Intel (x64), as a .zip archive">.zip</a></dd></div>
               </dl>
             </div>
           </div>
@@ -366,7 +372,7 @@
         </div>
         <nav class="route" aria-label="Drawing guides">
           <a class="stop" href="/guides/getting-started.html"><span class="stop-name">Draw your first diagram</span><span class="stop-text">Make a two-step review process: label each step, join the steps, then move one to see how the connector follows.</span><span class="stop-go">Start here <span class="arrow" aria-hidden="true"></span></span></a>
-          <a class="stop" href="/guides/file-formats.html"><span class="stop-name">Open and save drawing files</span><span class="stop-text">Open a drawing, make your changes, then choose Save to keep using its current format.</span><span class="stop-go">Read <span class="arrow" aria-hidden="true"></span></span></a>
+          <a class="stop" href="/guides/file-formats.html"><span class="stop-name">Open and save drawing files</span><span class="stop-text">Open VSDX, draw.io and OpenDocument files and choose a format for your drawing.</span><span class="stop-go">Read <span class="arrow" aria-hidden="true"></span></span></a>
           <a class="stop" href="/guides/native-format.html"><span class="stop-name">Work with .diacraft files</span><span class="stop-text">A new drawing defaults to .diacraft the first time you save. Reopen it to edit its pages, shapes, labels and connections.</span><span class="stop-go">Read <span class="arrow" aria-hidden="true"></span></span></a>
           <a class="stop" href="/guides/command-line.html"><span class="stop-name">Convert drawings from the command line</span><span class="stop-text">Write an editable drawing, or make a picture of one page, without opening a window.</span><span class="stop-go">Read <span class="arrow" aria-hidden="true"></span></span></a>
           <a class="stop" href="/guides/agents.html"><span class="stop-name">Draw with an AI agent</span><span class="stop-text">Connect an MCP client, and an agent can create a diagram or edit the drawing you see on screen.</span><span class="stop-go">Read <span class="arrow" aria-hidden="true"></span></span></a>
@@ -383,9 +389,9 @@
           <details open="open"><summary>What should I save a new drawing as?</summary><p>Use the default <code>.diacraft</code> format to keep an editable drawing. When you open an existing <code>.vsdx</code> or <code>.odg</code>, Save writes back to that format. <a href="/guides/native-format.html">Explore the native format</a>.</p></details>
           <details><summary>Is DiaCraft a free alternative to Visio?</summary><p>It is free and open source, and it opens, edits and saves <code>.vsdx</code> files on Linux, macOS and Windows and in a browser. It is an early release: many controls of the window do not work yet, and the older <code>.vsd</code> and <code>.vdx</code> files do not open. <a href="/vsdx-editor.html">What works with Visio files today</a></p></details>
           <details><summary>Can I export just one page?</summary><p>Yes. Export a page from the window, or choose it by number with <code>diacraft-cli export</code>. <a href="/guides/command-line.html">See command-line examples</a>.</p></details>
-          <details><summary>Can I try DiaCraft without installing it?</summary><p>Yes. <a data-app="" href="https://diacraft.app/">Open DiaCraft in your browser</a> to draw in a tab. It opens and saves <code>.diacraft</code>, <code>.vsdx</code> and <code>.odg</code> files on your computer and exports PNG, SVG and PDF, and it sends nothing anywhere. Very large drawings, your own fonts and printing are for the desktop app. <a href="/browser.html">What the browser version needs and what it keeps</a></p></details>
+          <details><summary>Can I try DiaCraft without installing it?</summary><p>Yes. <a data-app="" href="https://diacraft.app/">Open DiaCraft in your browser</a> to draw in a tab. It opens <code>.vsdx</code>, <code>.drawio</code>, <code>.odg</code> and <code>.diacraft</code> files, saves editable drawings on your computer and exports PNG, SVG and PDF, and it sends nothing anywhere. Very large drawings, your own fonts and printing are for the desktop app. <a href="/browser.html">What the browser version needs and what it keeps</a></p></details>
           <details><summary>Does DiaCraft run macros in a drawing?</summary><p>No. A macro-enabled package can carry its macro project when saved in a macro-enabled type. DiaCraft never executes that project.</p></details>
-          <details><summary>How is DiaCraft made?</summary><p>AI coding agents write most of the code and documentation, and a human maintainer decides what is built, in what order, and what ships. The agents work from public documentation and public sample files only, never by taking Visio apart, under strict rules: no <code>unsafe</code> code, fuzzed file readers, more than 260 Kani proofs and more than 12,000 tests that pass before anything is pushed. The files DiaCraft writes are being tested by opening them in Visio, LibreOffice Draw and draw.io. <a data-repo="/blob/HEAD/AGENTS.md" href="https://github.com/intergrado/diacraft/blob/HEAD/AGENTS.md">Read the rules the agents follow</a></p></details>
+          <details><summary>How is DiaCraft made?</summary><p>AI coding agents write most of the code and documentation, and a human maintainer decides what is built, in what order, and what ships. The agents work from public documentation and public sample files only, never by taking Visio apart, under strict rules: no <code>unsafe</code> code, fuzzed file readers, more than 260 Kani proofs and more than 12,000 tests that pass before anything is pushed. The files DiaCraft writes are being tested by opening them in Visio, draw.io and LibreOffice Draw. <a data-repo="/blob/HEAD/AGENTS.md" href="https://github.com/intergrado/diacraft/blob/HEAD/AGENTS.md">Read the rules the agents follow</a></p></details>
         </section>
         <section class="community" id="contribute" aria-labelledby="community-title">
           <p class="label label-wire">Open source</p>

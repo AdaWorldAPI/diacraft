@@ -10,6 +10,10 @@ publish = false
 [lints]
 workspace = true
 
+# The bounded copy proofs replace formatting of refusal messages, after the real budget check.
+[package.metadata.kani.flags]
+unstable = ["stubbing"]
+
 [dependencies]
 diacraft-calc = { workspace = true }
 diacraft-geom = { workspace = true }
@@ -34,9 +38,7 @@ diacraft-odg = { workspace = true }
 diacraft-native = { workspace = true }
 # What the model holds, counted (`model_guard`): an edit that would make a drawing hold more than an open takes is refused in words.
 diacraft-sheetxml = { workspace = true }
-# draw.io files (layer 3, a file format, as `odg` and `native` are): the engine will open them (`file.open`) with this reader. It is declared here, where its user is, so that the workspace's
-# entry for the crate is used (cargo warns of an entry that no member uses, on every command); nothing in the engine calls it yet, and `src/lib.rs` names it (`use ... as _`) so that cargo does
-# not report the dependency as unused.
+# draw.io files: `file.open` reads one by its bytes and opens it as a new drawing (`drawiofile`). Layer 3, a file format, as `odg` and `native` are.
 diacraft-mxfile = { workspace = true }
 # The object snaps (`snap/osnap.rs`) work on kurbo paths, which the geometry crate builds a shape's rows into.
 kurbo = { workspace = true }

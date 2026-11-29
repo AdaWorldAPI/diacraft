@@ -86,6 +86,11 @@ impl DiacraftApp {
     /// Whether a card that must be answered is on the screen, or a file is being read: the window takes no edits from the keys or the
     /// pointer meanwhile (L6 and L7 of the M3 review).
     pub fn is_modal_open(&self) -> bool {
+        self.ui.splash.is_some() || self.modal_besides_splash()
+    }
+
+    /// The startup splash lets a file load behind it. Other modal work must finish first.
+    pub(crate) fn modal_besides_splash(&self) -> bool {
         self.saving.asking.is_some()
             || self.saving.replacing.is_some()
             || self.saving.changed.is_some()
@@ -113,7 +118,6 @@ impl DiacraftApp {
             || self.ui.insert.symbol.is_some()
             || self.sheet_card_open()
             || self.ui.licenses.is_some()
-            || self.ui.splash.is_some()
     }
 
     /// Whether the question about replacing a file that is there (a name the window gave a file type to) is on the screen.

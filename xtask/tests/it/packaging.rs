@@ -256,3 +256,75 @@ fn both_linux_cpus_are_built_on_the_oldest_image_and_every_text_says_one_glibc()
         assert!(!text.contains("2.39"), "{rel} says no other glibc");
     }
 }
+
+/// Check the MIME definition and each of its icons at their installed paths inside a package.
+pub(crate) fn assert_document_files(paths: &[&str], share: &str) {
+    assert!(paths.contains(&format!("{share}/mime/packages/app.diacraft.xml").as_str()));
+    for ext in ["diacraft", "vsdx", "vssx", "vstx", "odg"] {
+        for size in [48, 128] {
+            let icon = format!("{share}/icons/hicolor/{size}x{size}/mimetypes/app.diacraft-{ext}.png");
+            assert!(paths.contains(&icon.as_str()), "missing {icon}");
+        }
+    }
+}
+
+#[test]
+fn tar_install_and_uninstall_own_only_the_packaged_document_resources() {
+    let dir = TempDir::new("package-document-icons");
+    programs(&dir, &elf(0x3e), &elf(0x3e), "");
+    let out = dir.path().join("out");
+    let made = package("linux", &out, &dir.path().join("bin"));
+    assert!(made.status.success(), "{}", say(&made));
+    let base = "diacraft-dev-test-linux-x86_64";
+    let unpack = Command::new("tar").arg("-xzf").arg(out.join(format!("{base}.tar.gz"))).arg("-C").arg(&out).output().unwrap();
+    assert!(unpack.status.success(), "{}", say(&unpack));
+    let prefix = dir.path().join("local prefix");
+    let share = prefix.join("share");
+    let script = out.join(base).join("install.sh");
+    let install = |args: &[&str]| {
+        let result = Command::new(&script).args(args).env("PREFIX", &prefix).env("XDG_DATA_HOME", &share).output().unwrap();
+        assert!(result.status.success(), "{}", say(&result));
+    };
+    install(&[]);
+    let definition = "mime/packages/app.diacraft.xml";
+    let source = xtask::root().join("packaging/linux/documents");
+    assert_eq!(std::fs::read(share.join(definition)).unwrap(), std::fs::read(source.join(definition)).unwrap());
+    let mut icons = Vec::new();
+    for size in [48, 128] {
+        for ext in ["diacraft", "vsdx", "vssx", "vstx", "odg"] {
+            let file = format!("icons/hicolor/{size}x{size}/mimetypes/app.diacraft-{ext}.png");
+            assert_eq!(std::fs::read(share.join(&file)).unwrap(), std::fs::read(source.join(&file)).unwrap());
+            icons.push(file);
+        }
+    }
+    let entry = std::fs::read_to_string(share.join("applications/app.diacraft.desktop")).unwrap();
+    assert!(entry.lines().any(|line| line == format!("Exec=\"{}/bin/diacraft\" -- %f", prefix.display())));
+    let advertised: Vec<_> = entry.lines().find_map(|line| line.strip_prefix("MimeType=")).unwrap().split_terminator(';').collect();
+    let xml = std::fs::read_to_string(share.join(definition)).unwrap();
+    let db = roxmltree::Document::parse(&xml).unwrap();
+    // The three packaged XML formats already have file types in shared-mime-info.
+    let associations = [
+        ("diacraft", "application/x-diacraft"),
+        ("vsdx", "application/vnd.ms-visio.drawing.main+xml"),
+        ("vssx", "application/vnd.ms-visio.stencil.main+xml"),
+        ("vstx", "application/vnd.ms-visio.template.main+xml"),
+        ("odg", "application/vnd.oasis.opendocument.graphics"),
+    ];
+    assert_eq!(advertised.len(), associations.len());
+    assert_eq!(db.descendants().filter(|n| n.has_tag_name("glob")).count(), associations.len());
+    for (ext, mime) in associations {
+        let pattern = format!("*.{ext}");
+        let icon = format!("app.diacraft-{ext}");
+        let glob = db.descendants().find(|n| n.has_tag_name("glob") && n.attribute("pattern") == Some(&pattern)).unwrap();
+        let kind = glob.parent().unwrap();
+        assert_eq!(kind.attribute("type"), Some(mime), "{pattern} must keep its shared desktop identity");
+        assert!(advertised.contains(&mime), "launcher must handle {mime}");
+        assert!(kind.children().any(|n| n.has_tag_name("icon") && n.attribute("name") == Some(&icon)));
+    }
+    let neighbour = share.join("icons/hicolor/48x48/mimetypes/unrelated.png");
+    std::fs::write(&neighbour, b"existing icon").unwrap();
+    install(&["--uninstall"]);
+    assert!(icons.iter().all(|file| !share.join(file).exists()));
+    assert!(!share.join(definition).exists());
+    assert_eq!(std::fs::read(neighbour).unwrap(), b"existing icon");
+}

@@ -22,7 +22,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "from: object, the begin: {id, point} for a shape (point: the connection point's number from 0, optional, else the nearest, and a shape with no connection point is glued \
              to as a whole, at the place of its box nearest the other end, where a point named is refused) or {x, y} for a place in inches; \
              to: object, the end, the same way; page: whole number, optional, the id of the page (default: the first page with the shapes named, else the first page that is not a background); \
-             snap: true or {zoom, view}, optional, snap an end given as {x, y} by the document's Snap & Glue settings: onto a connection point it is glued to (snap.settings)",
+             snap: true or {zoom, scaling, view}, optional, snap an end given as {x, y} by the document's Snap & Glue settings: onto a connection point it is glued to (snap.settings)",
             has_document,
             add
         ),
@@ -33,7 +33,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             None,
             "id: whole number, the connector; end: text, begin or end; target: object, where that end goes: {id, point} or {x, y}, as connector.add's from; \
              page: whole number, optional, the id of the page (default: the first page with the connector); \
-             snap: true or {zoom, view}, optional, snap a target given as {x, y}, as connector.add's does",
+             snap: true or {zoom, scaling, view}, optional, snap a target given as {x, y}, as connector.add's does",
             has_document,
             reconnect
         ),

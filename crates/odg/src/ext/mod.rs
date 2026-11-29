@@ -13,6 +13,7 @@ pub(crate) mod body;
 pub(crate) mod docfile;
 pub(crate) mod fingerprint;
 pub(crate) mod items;
+pub(crate) mod member_positions;
 pub(crate) mod names;
 pub(crate) mod native;
 pub(crate) mod odf14;

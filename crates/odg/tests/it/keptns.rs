@@ -249,6 +249,92 @@ fn the_declarations_the_reader_adds_are_charged_as_items() {
 
 // ---------------------------------------------------------------------------------------------------------------- the styles
 
+/// The only difference is which prefix a local declaration binds. A retained declaration costs two items for the pair and one for its short text.
+#[test]
+fn a_graphic_style_namespace_is_charged_only_when_used() {
+    let fixture = |prefix| {
+        let element = format!(r#"<style:style style:name="gr1" style:family="graphic" xmlns:{prefix}="urn:inner" x:tag="on"/>"#);
+        let mut drawing = Drawing::a4().auto(&element).page(&rect("", ""));
+        drawing.ns.push_str(r#" xmlns:x="urn:outer""#);
+        drawing.bytes()
+    };
+    let used = fixture('x');
+    let unused = fixture('y');
+    let items = |bytes: &[u8]| usize::try_from(read(bytes, &Limits::default()).unwrap().1.work.items).unwrap();
+    let required = items(&used);
+    assert_eq!(required, items(&unused) + 3);
+    let tight = Limits { max_items: required - 1, ..Limits::default() };
+    assert!(matches!(read(&used, &tight), Err(OdgError::Limit { kind: diacraft_odg::LimitKind::Items, .. })));
+    assert!(read(&unused, &tight).is_ok());
+    assert!(read(&used, &Limits { max_items: required, ..tight }).is_ok());
+}
+
+/// A declaration on the drawing, or on the style (including one that shadows the drawing's), denotes the same foreign attribute and subtree after a model save.
+#[test]
+fn a_graphic_style_namespace_survives_on_its_attribute_and_child() {
+    for (scope, root, style) in [
+        ("root", r#" xmlns:x="urn:extra""#, ""),
+        ("local", "", r#" xmlns:x="urn:extra""#),
+        ("shadow", r#" xmlns:x="urn:outer""#, r#" xmlns:x="urn:extra""#),
+    ] {
+        let element = format!(
+            r#"<style:style style:name="gr1" style:family="graphic"{style} x:flag="on"><style:graphic-properties draw:fill="none" xmlns:x="urn:inner"><x:child/></style:graphic-properties><x:extra x:tag="keep"><x:detail/></x:extra></style:style>"#
+        );
+        let mut drawing = Drawing::a4().auto(&element).page(&rect("", ""));
+        drawing.ns.push_str(root);
+        let opened = crate::write_core::open(&drawing);
+        let clean = crate::write_core::real(&opened.doc, &opened.bytes, &opened.index).unwrap();
+        assert!(!clean.edited && clean.bytes == opened.bytes, "{scope}: clean save");
+
+        let (bytes, notes) = save(&crate::visit_styles::through_codec(&opened.doc));
+        let xml = content(&bytes);
+        let root = diacraft_container::xml::parse(xml.as_bytes()).unwrap();
+        let automatic = root.child("automatic-styles").unwrap();
+        let style = automatic.elements().find(|e| e.attr("style:name") == Some("gr1")).unwrap();
+        assert_eq!(style.attr("x:flag"), Some("on"), "{scope}: {style:?}, {notes:?}");
+        let binding = [style, automatic, &root].into_iter().find_map(|e| e.attr("xmlns:x"));
+        assert_eq!(binding, Some("urn:extra"), "{scope}: the style attribute");
+        let child = style.elements().find(|e| e.name == "x:extra").unwrap();
+        assert_eq!(child.attr("xmlns:x").or(binding), Some("urn:extra"), "{scope}: the child");
+        assert_eq!(child.attr("x:tag"), Some("keep"));
+        assert!(child.elements().any(|e| e.name == "x:detail"));
+        let graphic = style.child("graphic-properties").unwrap();
+        assert_eq!(graphic.attr("draw:fill"), Some("none"));
+        let nested = graphic.elements().find(|e| e.name == "x:child").unwrap();
+        assert_eq!(nested.attr("xmlns:x").or(graphic.attr("xmlns:x")).or(binding), Some("urn:inner"), "{scope}: the nested child");
+    }
+}
+
+/// One child rebinds an ODF prefix to a foreign vocabulary. Its sibling restores a prefix to ODF inside a style that uses it for a foreign attribute.
+#[test]
+fn a_graphic_style_namespace_is_resolved_on_each_property_element() {
+    let style = concat!(
+        r#"<style:style style:name="gr1" style:family="graphic" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:p="urn:outer" p:flag="keep" xmlns:x="urn:child">"#,
+        r#"<x:graphic-properties draw:fill="solid"/>"#,
+        r#"<s:text-properties xmlns:s="urn:extra" fo:font-size="9pt"><s:detail/></s:text-properties>"#,
+        r#"<p:text-properties xmlns:p="urn:oasis:names:tc:opendocument:xmlns:style:1.0" fo:font-size="14pt"/>"#,
+        "</style:style>"
+    );
+    let mut drawing = Drawing::a4().auto(style).page(&rect("", ""));
+    drawing.ns.push_str(r#" xmlns:p="urn:oasis:names:tc:opendocument:xmlns:style:1.0""#);
+    let doc = read_back(&drawing);
+    let styles = &doc.ext.get().unwrap().odf.styles;
+    let kept = &styles.iter().find(|s| &*s.family == "auto:graphic" && &*s.name == "gr1").unwrap().element;
+    assert_eq!(kept.attrs.get("xmlns:p"), Some("urn:outer"));
+    let children: Vec<_> = kept.children.iter().filter_map(|n| if let RawNode::Element(e) = n { Some(e) } else { None }).collect();
+    let inherited = children.iter().find(|e| &*e.name == "x:graphic-properties").unwrap();
+    assert_eq!(inherited.attrs.get("xmlns:x").or(kept.attrs.get("xmlns:x")), Some("urn:child"));
+    assert_eq!(inherited.attrs.get("draw:fill"), Some("solid"));
+    let foreign = children.iter().find(|e| &*e.name == "s:text-properties").expect("foreign element kept whole");
+    assert_eq!(foreign.attrs.get("xmlns:s"), Some("urn:extra"));
+    assert_eq!(foreign.attrs.get("fo:font-size"), Some("9pt"));
+    assert!(matches!(&foreign.children[..], [RawNode::Element(e)] if &*e.name == "s:detail"));
+    let standard: Vec<_> = children.iter().filter(|e| &*e.name == "p:text-properties").collect();
+    assert_eq!(standard.len(), 1, "the ordinary holder was kept once");
+    assert_eq!(standard[0].attrs.get("xmlns:p"), Some("urn:oasis:names:tc:opendocument:xmlns:style:1.0"));
+    assert_eq!(standard[0].attrs.get("fo:font-size"), Some("14pt"));
+}
+
 /// **The properties of a kept automatic style carry the declaration of the prefix of an attribute no cell reads**: the properties element declared it on its own start tag, which the model does
 /// not hold, and the model writer writes the attribute again under it.
 #[test]

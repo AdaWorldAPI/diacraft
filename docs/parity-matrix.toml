@@ -4173,7 +4173,7 @@ area = "files"
 id = "format-drawio"
 feature = "draw.io diagrams (.drawio)"
 checklist = []
-diacraft = { rule = "manual", value = "Not yet", source = "docs/file-format-parity.md", note = "the Common diagram formats row: no command opens a draw.io file, and nothing writes one" }
+diacraft = { rule = "manual", value = "Partial", source = "docs/file-format-parity.md", note = "the Common diagram formats row: .drawio and .dio files, plain or compressed, open as new drawings with their pages, layers, shapes, connectors, text and data, and DiaCraft says what it drew plainly or left out; it routes the connectors that have no waypoints itself, and draw.io's own library shapes become rectangles; pictures, page colours, inline stencils and the drawings inside .drawio.svg and .drawio.png images are not read yet; an opened diagram is saved as a .diacraft, VSDX or OpenDocument drawing, and DiaCraft never writes a draw.io file" }
 reference = { value = "Not yet", edition = "none", source = "absent", note = "no vendor page read lists draw.io files among the formats it opens or saves" }
 [row.libreoffice]
 value = "Not yet"

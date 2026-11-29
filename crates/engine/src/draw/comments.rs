@@ -87,12 +87,14 @@ pub fn shape_facts(doc: &Document, page: u32, wanted: &HashSet<u32>) -> Result<H
 
 /// What a save as an `.odg` says of the comments: **an `.odg` holds a page's comments as `office:annotation` elements** (their authors, dates, text, threads, Done marks
 /// and the shapes they are on), so most of what a drawing has of them is written. What it has no place for is told: the data a VSDX file kept beside a comment or its author (the
-/// author's resolution number, e-mail and SIP addresses, a comment's kind) and the setting that hides the markers. `None` when nothing of that is held.
+/// author's resolution number, e-mail and SIP addresses, a comment's kind but the plain one, `AutoCommentType` 0, which every comment DiaCraft makes has) and the setting that hides
+/// the markers. `None` when nothing of that is held.
 #[must_use]
 pub fn odg_words(doc: &Document) -> Option<String> {
     let comments = &doc.comments;
     // What a VSDX file kept is not prefixed (`AutoCommentType`); what an `.odg` kept is (`svg:x`).
-    let of_vsdx = comments.iter().filter(|c| c.raw.iter().any(|(name, _)| !name.contains(':'))).count();
+    let held = |(name, value): (&str, &str)| !name.contains(':') && (name, value) != ("AutoCommentType", "0");
+    let of_vsdx = comments.iter().filter(|c| c.raw.iter().any(held)).count();
     // An empty `Name` or `Initials` the file had is kept in `raw` so that a VSDX file is written as it was read: it is nothing an `.odg` lacks.
     let authors = comments.authors().filter(|a| a.raw.iter().any(|(name, _)| !matches!(name, "Name" | "Initials"))).count();
     let hidden = comments.show_tags == Some(false);

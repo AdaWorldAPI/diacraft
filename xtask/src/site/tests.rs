@@ -362,6 +362,34 @@ fn a_page_names_the_product_anywhere_and_the_company_only_in_the_trademark_line(
     site.rejects("banned name");
 }
 
+/// A page may name draw.io, the tool the comparison page sets DiaCraft beside (`xtask::brands::SITE_PAGE_NAMES`), in any case and through character references, as the
+/// name has a dot in it and is one word; the tool's other name, and the name in any file that is not a page or in a file's name, are refused as the product's name is.
+#[test]
+fn a_page_may_name_draw_io_and_nothing_else_of_it_may_be_named() {
+    let site = Fixture::new();
+    let page =
+        |body: &str| HTML.replace("<a href=\"/guides/g.html#open\">Open</a>", &format!("<a href=\"/guides/g.html#open\">Open</a><p>{body}</p>"));
+    let encoded: String = "draw.io".chars().map(|c| format!("&#{};", u32::from(c))).collect();
+    for body in
+        ["Opens draw.io files".to_owned(), "Diagrams (<code>.drawio</code>)".to_owned(), format!("<span title=\"draw.io\">{encoded} files</span>")]
+    {
+        site.write("index.html", page(&body));
+        check(&site.0, DOMAIN).unwrap();
+    }
+    // A word that only ends the same way, and the extension, are no name.
+    site.write("index.html", page("withdraw.io, a flow.drawio and a .dio file"));
+    check(&site.0, DOMAIN).unwrap();
+    // Its other name is refused in a page, and the name in a file that is no page and in a file's name.
+    site.write("index.html", page("Hosted at app.diagrams.net"));
+    site.rejects("banned name diagrams.net");
+    site.write("index.html", HTML);
+    site.write("style.css", "/* draw.io */ body {background-image:url('/paper.png')}");
+    site.rejects("banned name draw.io");
+    site.write("style.css", "body {background-image:url('/paper.png')}");
+    site.write("draw.io-alternative.html", page(""));
+    site.rejects("banned name draw.io");
+}
+
 #[test]
 fn page_budget_includes_transitive_and_responsive_assets() {
     for asset in ["large.webp", "icon.png", "paper.png", "download.js"] {

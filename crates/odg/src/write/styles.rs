@@ -20,6 +20,7 @@
 //! clone costs the style's own bytes, and the orphans are found in one walk of the styles: linear in the part, counted ([`WriteWork`]).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use diacraft_container::Work;
 use diacraft_container::xml_scan::{AttrSpan, TagKind, scan_tags, tag_attributes};
@@ -283,25 +284,88 @@ pub(crate) struct KeptRest {
     pub graphic_foreign: Vec<KeptAttr>,
     /// The children of the graphic properties element, written as they were, each with the declarations it needs.
     pub graphic_children: String,
-    /// The style's other children after the graphic properties: the paragraph and text properties it held and any other element, in the order they stood, each with the declarations it needs.
+    /// The style's other children after the properties: any element but the properties elements, in the order they stood, each with the declarations it needs.
     pub after: String,
+    /// The paragraph and the text properties the style held, in that order, which is ODF's.
+    pub properties: Vec<KeptProperties>,
+    /// The declarations of the `style:style` element, which a properties element written for a shape may rest on.
+    pub own_bound: super::kept::Bindings,
 }
+
+/// The `style:paragraph-properties` or the `style:text-properties` of a kept automatic graphic style.
+#[derive(Debug)]
+pub(crate) struct KeptProperties {
+    /// Whether it is the text properties.
+    pub text: bool,
+    /// The element as the style had it, with the declarations it needs.
+    pub written: Arc<str>,
+    /// The element as kept, when it states an attribute the cells read: it is written for the shapes that name the style, with what their cells say.
+    pub said: Option<SaidElement>,
+}
+
+/// A properties element that states an attribute the cells read.
+#[derive(Debug)]
+pub(crate) struct SaidElement {
+    /// The element as kept.
+    pub element: diacraft_doc::RawElement,
+    /// Its attributes that the cells read, in their order.
+    pub read: Vec<ReadAttribute>,
+}
+
+/// An attribute of a kept properties element that the cells read.
+#[derive(Debug)]
+pub(crate) struct ReadAttribute {
+    /// Its place among the element's attributes.
+    pub at: usize,
+    pub ns: Ns,
+    /// Its local name.
+    pub local: String,
+    /// Its value as the style had it, held here so that a shape's is decided without a walk of the element's attributes.
+    pub value: String,
+    /// The cells of row 0 that feed it.
+    pub cells: &'static [&'static str],
+}
+
+/// What an attribute the cells read is written as for a shape.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Said {
+    /// As the style had it, in the form the version written takes.
+    Stated,
+    /// With the value the shape's cells say.
+    Cells(String),
+    /// Not at all.
+    Left,
+}
+
+/// The properties elements written for shapes so far: by the style's name, whether it is the text properties, and what each attribute the cells read is written as.
+pub(crate) type SaidElements = HashMap<(String, bool, Vec<Said>), Arc<str>>;
 
 impl KeptRest {
     /// Whether it holds nothing to write.
     pub(crate) fn is_empty(&self) -> bool {
-        self.own.is_empty() && self.graphic_foreign.is_empty() && self.graphic_children.is_empty() && self.after.is_empty()
+        self.own.is_empty()
+            && self.graphic_foreign.is_empty()
+            && self.graphic_children.is_empty()
+            && self.after.is_empty()
+            && self.properties.is_empty()
     }
 
     /// The bytes it comes to as written, at the most.
     pub(crate) fn bytes(&self) -> usize {
         let attrs = self.own.iter().chain(&self.graphic_foreign).fold(0usize, |sum, a| sum.saturating_add(a.bytes()));
-        attrs.saturating_add(self.graphic_children.len()).saturating_add(self.after.len())
+        // An element written for each shape comes to about what it came to as kept.
+        let properties = self.properties.iter().fold(0usize, |sum, p| sum.saturating_add(p.written.len()));
+        attrs.saturating_add(self.graphic_children.len()).saturating_add(self.after.len()).saturating_add(properties)
     }
 }
 
-/// What an automatic graphic style written under a held name was made from: the parent, the attributes the cells write and the attributes of DiaCraft's extension.
-pub(crate) type StyleInputs = (Option<String>, Vec<Op>, Vec<(String, String)>);
+/// What a new graphic style takes of the one the file held: the attributes of its graphic properties that no cell writes, the rest of what it kept, and the text of its paragraph and text
+/// properties as written for the shape.
+pub(crate) type KeptParts<'a> = (&'a [(Ns, &'a str, &'a str)], Option<&'a KeptRest>, &'a str);
+
+/// What an automatic graphic style written under a held name was made from: the parent, the attributes the cells write, the attributes of DiaCraft's extension and its paragraph and text
+/// properties elements as written (shared, so that two alike are told by their addresses).
+pub(crate) type StyleInputs = (Option<String>, Vec<Op>, Vec<(String, String)>, Vec<Arc<str>>);
 
 /// The automatic styles of the part being edited, who names each, and what the save has done to them.
 pub(crate) struct StyleBook {
@@ -333,6 +397,8 @@ pub(crate) struct StyleBook {
     pub remainder_bound: Option<super::kept::Bindings>,
     /// What each such style kept, made once for a name and shared by every shape that names it.
     pub remainder_cache: HashMap<String, std::sync::Arc<KeptAttrs>>,
+    /// The paragraph and text properties elements written for shapes.
+    pub said_elements: SaidElements,
     /// The kept styles of the model's automatic paragraph and text families by family (`true` for text) and name (their place in `OdfDoc::styles`), and the namespaces the root of
     /// `content.xml` bound as read: made when the first such style written under its own name asks for what it kept that no cell reads, charged once.
     pub text_remainders: Option<TextRemainders>,
@@ -398,6 +464,7 @@ impl StyleBook {
             remainder_cache: HashMap::new(),
             text_remainders: None,
             held_inputs: HashMap::new(),
+            said_elements: HashMap::new(),
             tier2: HashMap::new(),
         })
     }
@@ -881,6 +948,14 @@ impl Editor<'_, '_> {
         // where the save writes the output from the model, taken out where what it writes is not known.
         let outline = self.outline_now(m, t)?;
         crate::ext::tier3::restamp(&mut t1, &was.tier2, t.natives.as_ref(), outline);
+        // An inherited style cell the save writes is judged by what it writes, so that a value another program changes afterwards stands.
+        self.work.charge_steps(d.inherited_written.len())?;
+        for name in &d.inherited_written {
+            if let Some(shown) = t1.cells.get(name).and_then(|c| c.value.clone()) {
+                let written = crate::ext::fingerprint::cell_fp(name.as_str(), Some(&diacraft_doc::Cell::constant(shown)));
+                t1.fps.insert(crate::ext::fingerprint::Key::Cell(name.as_str().to_owned()).attr(), written.text());
+            }
+        }
         let mut attrs = match crate::ext::payload::encode(&t1) {
             Ok(Some(attrs)) => attrs,
             Ok(None) => return Err(WriteError::Unsupported(super::splice::WORDS_XML_CHAR)),
@@ -1150,26 +1225,7 @@ impl Editor<'_, '_> {
         if let Some(items) = self.texts.items.get(&def.open.0) {
             return Ok(*items);
         }
-        let bytes = self.bytes.get(def.open.0..def.end).ok_or(WriteError::Mismatch("a style that is not in the part"))?;
-        self.work.charge_scan(bytes.len(), self.limits)?;
-        let (mut container, mut attributes) = (Work::default(), 0u64);
-        let mut spans: Vec<AttrSpan> = Vec::new();
-        let scanned = scan_tags(bytes, &self.limits.container.xml, &mut container, |tag| -> Result<(), WriteError> {
-            if tag.kind == TagKind::Close {
-                return Ok(());
-            }
-            spans.clear();
-            tag_attributes(bytes, tag.start, tag.end, &mut spans).ok_or(WriteError::Mismatch("a style tag the writer cannot read"))?;
-            attributes = attributes.saturating_add(spans.len() as u64);
-            Ok(())
-        });
-        match scanned {
-            Ok(()) => {}
-            Err(diacraft_container::xml_scan::ScanError::Visit(e)) => return Err(e),
-            Err(diacraft_container::xml_scan::ScanError::Xml(_)) => return Err(WriteError::Mismatch("a style the writer cannot scan")),
-        }
-        self.work.package.xml_events = self.work.package.xml_events.saturating_add(container.xml_events);
-        let items = container.xml_events.saturating_add(attributes);
+        let items = items_in_style(self.bytes, def, self.limits, self.work)?;
         self.texts.items.try_reserve(1).map_err(|_| starved("the styles of a part", self.texts.items.len()))?;
         self.texts.items.insert(def.open.0, items);
         Ok(items)
@@ -1227,7 +1283,7 @@ impl Editor<'_, '_> {
         dia: &[(String, String)],
         wrote: &mut Vec<(Ns, &'static str)>,
     ) -> Result<String, WriteError> {
-        self.new_style_with(name, parent, ops, (&[], None), dia, wrote)
+        self.new_style_with(name, parent, ops, (&[], None, ""), dia, wrote)
     }
 
     /// [`Editor::new_style`] with what the file's style kept that no cell reads, which the model writer takes from the style its shape named (it is the caller that knows the name: a name
@@ -1239,7 +1295,7 @@ impl Editor<'_, '_> {
         name: &str,
         parent: Option<&str>,
         ops: &[Op],
-        (extra, rest): (&[(Ns, &str, &str)], Option<&KeptRest>),
+        (extra, rest, properties): KeptParts<'_>,
         dia: &[(String, String)],
         wrote: &mut Vec<(Ns, &'static str)>,
     ) -> Result<String, WriteError> {
@@ -1279,6 +1335,8 @@ impl Editor<'_, '_> {
         let (foreign_declare, foreign) = self.kept_attributes(rest.map_or(&[][..], |r| &r.graphic_foreign), &inner, ops, &declare)?;
         let declare = format!("{declare}{foreign_declare}");
         let (children, after) = rest.map_or(("", ""), |r| (r.graphic_children.as_str(), r.after.as_str()));
+        self.work.charge_copy(properties.len(), self.limits)?;
+        let after = [properties, after].concat();
         // On the model path a style that says nothing has no properties element: an empty one is an element the file the shape was read from did not hold.
         if self.work.model_path && attrs.is_empty() && declare.is_empty() && extension.is_empty() && foreign.is_empty() && children.is_empty() {
             if after.is_empty() {
@@ -1286,7 +1344,7 @@ impl Editor<'_, '_> {
                 text.push_str("/>");
                 return Ok(text);
             }
-            text.push_str(after);
+            text.push_str(&after);
             text.push_str(&format!("</{}:style>", inner.style));
             return Ok(text);
         }
@@ -1296,7 +1354,7 @@ impl Editor<'_, '_> {
         } else {
             text.push_str(&format!(">{children}</{}:graphic-properties>", inner.style));
         }
-        text.push_str(after);
+        text.push_str(&after);
         text.push_str(&format!("</{}:style>", inner.style));
         Ok(text)
     }
@@ -1427,6 +1485,30 @@ impl Editor<'_, '_> {
     }
 }
 
+/// XML items charged for each byte-preserving copy of an automatic style.
+pub(crate) fn items_in_style(part: &[u8], def: &StyleDef, limits: &Limits, work: &mut WriteWork) -> Result<u64, WriteError> {
+    let bytes = part.get(def.open.0..def.end).ok_or(WriteError::Mismatch("a style that is not in the part"))?;
+    work.charge_scan(bytes.len(), limits)?;
+    let (mut container, mut attributes) = (Work::default(), 0u64);
+    let mut spans: Vec<AttrSpan> = Vec::new();
+    let scanned = scan_tags(bytes, &limits.container.xml, &mut container, |tag| -> Result<(), WriteError> {
+        if tag.kind == TagKind::Close {
+            return Ok(());
+        }
+        spans.clear();
+        tag_attributes(bytes, tag.start, tag.end, &mut spans).ok_or(WriteError::Mismatch("a style tag the writer cannot read"))?;
+        attributes = attributes.saturating_add(spans.len() as u64);
+        Ok(())
+    });
+    match scanned {
+        Ok(()) => {}
+        Err(diacraft_container::xml_scan::ScanError::Visit(e)) => return Err(e),
+        Err(diacraft_container::xml_scan::ScanError::Xml(_)) => return Err(WriteError::Mismatch("a style the writer cannot scan")),
+    }
+    work.package.xml_events = work.package.xml_events.saturating_add(container.xml_events);
+    Ok(container.xml_events.saturating_add(attributes))
+}
+
 /// The copy of the style `def` that [`Editor::clone_text_style`] made, under the name `name`: the value of `style:name` is replaced. The edits of the copy are all
 /// after the start tag, in the properties, so the place of the name in the copy is its place in the style.
 pub(crate) fn rename_copy(copy: &str, source: &[u8], def: &StyleDef, name: &str) -> Result<String, WriteError> {
@@ -1456,6 +1538,12 @@ fn follow_model(t1: &mut crate::ext::payload::Tier2, m: &diacraft_doc::Shape) {
             }
         }
     }
+    // A style cell the model holds as its own is not gone: a cell the file said the shape inherits, which a person has set since, is the shape's.
+    t1.gone.retain(|g| {
+        let Gone::Cell(name) = g else { return true };
+        let own = m.sheet.cells.get(name.as_str()).is_some_and(|c| c.formula != diacraft_doc::FormulaSlot::Inherit);
+        !own || super::stylemap::static_cell(name).is_none()
+    });
     let mut in_model: BTreeMap<(&str, Option<u32>), &Arc<diacraft_doc::Section>> = BTreeMap::new();
     for s in &m.sheet.sections {
         in_model.entry((s.name.as_str(), s.ix)).or_insert(s);
@@ -1784,6 +1872,7 @@ mod tests {
             remainder_cache: HashMap::new(),
             text_remainders: None,
             held_inputs: HashMap::new(),
+            said_elements: HashMap::new(),
             tier2: HashMap::new(),
         };
         assert_eq!(book.orphans(), [0]);

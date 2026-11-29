@@ -2,7 +2,7 @@
 //!
 //! The desktop programs carry their artwork and the licence list inside (`include_bytes!` in `branding.rs` and `licenses.rs`). The web build does not: the module is what a person
 //! waits for, and the cover (2.4 MB of PNG, which no compression makes smaller), the splash picture and the licence list are 2.8 MB of it, none of which the first frame needs. They are
-//! **files of the site beside the app**, hashed, and the page fetches them **after the first frame, or when they are first needed** (the splash picture at the start, the licence list
+//! **files of the site beside the app**, hashed, and the page fetches them **after the first frame, or when they are first needed** (the splash picture at the start, an illustration when its surface is visible, the licence list
 //! when its window opens, the cover when the File view shows it).
 //!
 //! The window sees all this as an [`AssetHost`] (`DiacraftApp::with_asset_host`), the page's side of it, and **the rest of the window is the same code**: it asks for an [`Asset`],
@@ -25,11 +25,25 @@ pub enum Asset {
     Cover,
     /// The third-party licence list (`licenses.rs`), as text: asked for when its window first opens.
     Licenses,
+    EmptyStart,
+    EmptySearch,
+    EmptyQuickShapes,
+    NoStencils,
+    ImportedFile,
 }
 
 impl Asset {
     /// Every asset.
-    pub const ALL: [Asset; 3] = [Asset::Splash, Asset::Cover, Asset::Licenses];
+    pub const ALL: [Asset; 8] = [
+        Asset::Splash,
+        Asset::Cover,
+        Asset::Licenses,
+        Asset::EmptyStart,
+        Asset::EmptySearch,
+        Asset::EmptyQuickShapes,
+        Asset::NoStencils,
+        Asset::ImportedFile,
+    ];
 
     /// The name the manifest of the web build gives it (`manifest.json` at the app's root, "assets").
     pub const fn key(self) -> &'static str {
@@ -37,6 +51,11 @@ impl Asset {
             Asset::Splash => "splash",
             Asset::Cover => "cover",
             Asset::Licenses => "licenses",
+            Asset::EmptyStart => "empty-start",
+            Asset::EmptySearch => "empty-search",
+            Asset::EmptyQuickShapes => "empty-quick-shapes",
+            Asset::NoStencils => "no-stencils",
+            Asset::ImportedFile => "imported-file",
         }
     }
 
@@ -52,6 +71,7 @@ impl Asset {
             Asset::Splash => 1 << 20,
             Asset::Cover => 8 << 20,
             Asset::Licenses => 2 << 20,
+            Asset::EmptyStart | Asset::EmptySearch | Asset::EmptyQuickShapes | Asset::NoStencils | Asset::ImportedFile => 64 << 10,
         }
     }
 
@@ -61,6 +81,7 @@ impl Asset {
             Asset::Splash => "the splash picture",
             Asset::Cover => "the cover picture",
             Asset::Licenses => "the list of third-party licences",
+            Asset::EmptyStart | Asset::EmptySearch | Asset::EmptyQuickShapes | Asset::NoStencils | Asset::ImportedFile => "the illustration",
         }
     }
 }
@@ -175,6 +196,11 @@ fn embedded(asset: Asset) -> Fetch {
         Asset::Splash => Fetch::Ready(Bytes::Static(crate::branding::SPLASH)),
         Asset::Cover => Fetch::Ready(Bytes::Static(crate::branding::COVER)),
         Asset::Licenses => Fetch::Ready(Bytes::Static(crate::licenses::TEXT.as_bytes())),
+        Asset::EmptyStart => Fetch::Ready(Bytes::Static(include_bytes!("../../../assets/illustrations/empty-start.png"))),
+        Asset::EmptySearch => Fetch::Ready(Bytes::Static(include_bytes!("../../../assets/illustrations/empty-search.png"))),
+        Asset::EmptyQuickShapes => Fetch::Ready(Bytes::Static(include_bytes!("../../../assets/illustrations/empty-quick-shapes.png"))),
+        Asset::NoStencils => Fetch::Ready(Bytes::Static(include_bytes!("../../../assets/illustrations/no-stencils.png"))),
+        Asset::ImportedFile => Fetch::Ready(Bytes::Static(include_bytes!("../../../assets/illustrations/imported-file.png"))),
     }
 }
 
@@ -196,7 +222,7 @@ mod tests {
         assert_eq!(Asset::from_key(""), None);
         assert_eq!(Asset::from_key("Splash"), None, "the manifest's keys are exact");
         let keys: Vec<_> = Asset::ALL.iter().map(|a| a.key()).collect();
-        assert_eq!(keys, ["splash", "cover", "licenses"]);
+        assert_eq!(keys, ["splash", "cover", "licenses", "empty-start", "empty-search", "empty-quick-shapes", "no-stencils", "imported-file"]);
     }
 
     #[test]

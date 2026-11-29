@@ -32,6 +32,7 @@ use crate::frame::{Flips, Frame};
 use crate::layers::LayerColour;
 use crate::limits::{MAX_GLYPHS_PER_BLOCK, MAX_LAYOUT_CACHE, MAX_OUTLINE_CACHE, WORK_PER_GLYPH};
 use crate::read::{Cx, Val};
+use crate::shape_text::ShapeText;
 use crate::skips::SkipKind;
 use crate::target::{Paint, Refused, Target, TextRun, TextSource};
 
@@ -228,15 +229,28 @@ fn block_format(cx: &Cx<'_, '_>, at: &SheetRef, height: Option<f64>) -> BlockFor
     }
 }
 
-/// The runs of a text, with the formats in force for each stretch. Characters past `MAX_BLOCK_CHARS` are cut; the number
-/// cut is returned.
-fn build_runs(cx: &Cx<'_, '_>, at: &SheetRef, text: &Text, layer: Option<&LayerColour>) -> (Vec<Run>, usize, usize) {
+/// The runs of a text, with the formats in force for each stretch, their character count and whether the block was cut.
+/// `places`, when given, takes for each character of the text's characters (its fields and markers left out, which are what an editor edits) the laid character it starts at, and
+/// one more entry for the end: where [`crate::ShapeText::chars`] comes from.
+fn build_runs(
+    cx: &Cx<'_, '_>,
+    at: &SheetRef,
+    text: &Text,
+    layer: Option<&LayerColour>,
+    max_chars: usize,
+    mut places: Option<&mut Vec<usize>>,
+) -> (Vec<Run>, usize, bool) {
     let (mut cp, mut pp, mut tp) = (0u32, 0u32, 0u32);
     let mut chars: HashMap<u32, Arc<CharFormat>> = HashMap::new();
     let mut paras: HashMap<(u32, u32), Arc<ParaFormat>> = HashMap::new();
     let mut runs = Vec::new();
-    let (mut total, mut cut) = (0usize, 0usize);
-    for part in &text.parts {
+    let mut total = 0;
+    // Allow a character, paragraph and tab marker for every character. Indentation and empty parts need a bound even though they draw nothing.
+    let max_parts = max_chars.saturating_mul(4);
+    let mut cut = text.parts.len() > max_parts;
+    // A full block of four-byte UTF-8 characters must fit. Count indentation against the input budget too.
+    let mut bytes_left = max_chars.saturating_mul(4);
+    for part in text.parts.iter().take(max_parts) {
         let body: &str = match part {
             TextPart::Cp(ix) => {
                 cp = *ix;
@@ -254,20 +268,56 @@ fn build_runs(cx: &Cx<'_, '_>, at: &SheetRef, text: &Text, layer: Option<&LayerC
             TextPart::Chars(s) => s,
             TextPart::Fld { text, .. } => text,
         };
-        // A stretch of the file's own indentation between markers draws nothing.
-        if body.contains('\n') && body.contains(' ') && body.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+        if body.is_empty() {
             continue;
         }
-        let room = MAX_BLOCK_CHARS.saturating_sub(total);
-        let n = body.chars().count();
-        let piece: String = if n > room { body.chars().take(room).collect() } else { body.to_owned() };
-        cut += n - piece.chars().count();
-        total += piece.chars().count();
-        let char_fmt = Arc::clone(chars.entry(cp).or_insert_with(|| Arc::new(char_format(cx, at, cp, layer))));
-        let para_fmt = Arc::clone(paras.entry((pp, tp)).or_insert_with(|| Arc::new(para_format(cx, at, pp, tab_stops(cx, at, tp)))));
-        runs.push(Run::new(piece, char_fmt, para_fmt));
+        let (prefix, clipped) = take_run_prefix(body, &mut bytes_left);
+        let whitespace = prefix.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+        if clipped && whitespace {
+            // The unread suffix decides whether this stretch is indentation.
+            cut = true;
+            break;
+        }
+        // A stretch of the file's own indentation between markers draws nothing.
+        let indent = whitespace && prefix.contains('\n') && prefix.contains(' ');
+        let piece: String = if indent { String::new() } else { prefix.chars().take(max_chars - total).collect() };
+        let cut_here = clipped || (!indent && piece.len() < prefix.len());
+        let taken = piece.chars().count();
+        if let Some(places) = places.as_deref_mut().filter(|_| matches!(part, TextPart::Chars(_))) {
+            let count = if indent { prefix.len() } else { taken };
+            if count > max_chars.saturating_sub(places.len()) {
+                cut = true;
+                break;
+            }
+            if indent {
+                places.resize(places.len() + count, total);
+            } else {
+                places.extend(total..total + taken);
+            }
+        }
+        if taken > 0 {
+            let char_fmt = Arc::clone(chars.entry(cp).or_insert_with(|| Arc::new(char_format(cx, at, cp, layer))));
+            let para_fmt = Arc::clone(paras.entry((pp, tp)).or_insert_with(|| Arc::new(para_format(cx, at, pp, tab_stops(cx, at, tp)))));
+            runs.push(Run::new(piece, char_fmt, para_fmt));
+            total += taken;
+        }
+        if cut_here {
+            cut = true;
+            break;
+        }
+    }
+    if let Some(places) = places {
+        places.push(total);
     }
     (runs, total, cut)
+}
+
+/// Take the longest whole-scalar prefix that fits the remaining input-byte allowance.
+fn take_run_prefix<'a>(body: &'a str, bytes_left: &mut usize) -> (&'a str, bool) {
+    let end = body.floor_char_boundary(*bytes_left);
+    let prefix = body.get(..end).unwrap_or_default();
+    *bytes_left -= end;
+    (prefix, end < body.len())
 }
 
 fn hash_of(parts: &[&dyn std::fmt::Debug]) -> u64 {
@@ -276,6 +326,24 @@ fn hash_of(parts: &[&dyn std::fmt::Debug]) -> u64 {
         format!("{part:?}").hash(&mut h);
     }
     h.finish()
+}
+
+/// Takes the frame of a shape's text block (paper inches, origin at its lower left, y up) to the page's paper inches, with the shape's own flips; the block's units are
+/// paper inches, and the shape's drawing units. `affine` takes the shape's frame to the page's drawing units, `groups` are the flips of the groups above the shape and `scale`
+/// takes drawing units to paper inches. The flips of the groups above are cancelled in the same place, about the same point, the block's local pin, and in the same way
+/// The shape's flip is in `affine` once and in the block's transform once, a group's flip is in `affine` only, so the block's transform takes it too.
+/// Two flips of one axis, at any two levels, are none.
+fn block_to_paper(cx: &Cx<'_, '_>, sheet: &SheetRef, affine: Affine, groups: Flips, scale: f64) -> Affine {
+    let finite = |n: f64| if n.is_finite() { n } else { 0.0 };
+    let flipped = Flips::of(cx, sheet).then(groups);
+    let flip_x = if flipped.x { -1.0 } else { 1.0 };
+    let flip_y = if flipped.y { -1.0 } else { 1.0 };
+    let inverse_scale = if scale > 0.0 { 1.0 / scale } else { 1.0 };
+    let to_shape = Affine::translate((finite(cx.num(sheet, "TxtPinX")), finite(cx.num(sheet, "TxtPinY"))))
+        * Affine::rotate(finite(cx.num(sheet, "TxtAngle")))
+        * Affine::scale_non_uniform(flip_x, flip_y)
+        * Affine::translate((-finite(cx.num(sheet, "TxtLocPinX")), -finite(cx.num(sheet, "TxtLocPinY"))));
+    Affine::scale(scale) * affine * to_shape * Affine::scale(inverse_scale)
 }
 
 impl<T: Target> Frame<'_, '_, '_, T> {
@@ -298,12 +366,18 @@ impl<T: Target> Frame<'_, '_, '_, T> {
             return;
         }
         let sheet = crate::read::sheet_of(at);
-        let (runs, chars, cut) = build_runs(cx, &sheet, &text, layer);
-        if runs.is_empty() || chars == 0 {
+        // `HideText` 1 draws none of the text, and no background of its block. The cell is read
+        // for the shape that is drawn, as every other cell is, so a master's formula that reads its group's cell has the answer of that shape's own instance. A
+        // cell that is 0, or that no sheet holds, hides nothing.
+        if cx.flag(&sheet, "HideText", false) {
             return;
         }
-        if cut > 0 {
-            cx.note_n(SkipKind::TextNote, cut, || format!("{}: {cut} characters past {MAX_BLOCK_CHARS} are not laid out", who()));
+        let (runs, chars, cut) = build_runs(cx, &sheet, &text, layer, MAX_BLOCK_CHARS, None);
+        if cut {
+            cx.note(SkipKind::TextNote, || format!("{}: part of the text block exceeds the layout limit", who()));
+        }
+        if chars == 0 {
+            return;
         }
         // The block: its size is in drawing units, its text in paper inches.
         let (tw, th) = (cx.num(&sheet, "TxtWidth"), cx.num(&sheet, "TxtHeight"));
@@ -337,21 +411,62 @@ impl<T: Target> Frame<'_, '_, '_, T> {
         self.note_text(&laid, who);
         // A target that writes letters as text is given the characters the glyphs stand for.
         let owned = self.canvas.wants_text().then(|| OwnedSource::of(&runs));
-        // With the shape's own flips; the block's units are paper inches, and the shape's drawing units. The flips of the groups above
-        // are cancelled in the same place, about the same point, the block's local pin, and in the same way: the shape's
-        // flip is in `affine` once and in the block's transform once, a group's flip is in `affine` only, so the block's transform takes it too.
-        // Two flips of one axis, at any two levels, are none.
-        let finite = |n: f64| if n.is_finite() { n } else { 0.0 };
-        let flipped = Flips::of(cx, &sheet).then(groups);
-        let flip_x = if flipped.x { -1.0 } else { 1.0 };
-        let flip_y = if flipped.y { -1.0 } else { 1.0 };
-        let inverse_scale = if scale > 0.0 { 1.0 / scale } else { 1.0 };
-        let to_shape = Affine::translate((finite(cx.num(&sheet, "TxtPinX")), finite(cx.num(&sheet, "TxtPinY"))))
-            * Affine::rotate(finite(cx.num(&sheet, "TxtAngle")))
-            * Affine::scale_non_uniform(flip_x, flip_y)
-            * Affine::translate((-finite(cx.num(&sheet, "TxtLocPinX")), -finite(cx.num(&sheet, "TxtLocPinY"))));
-        let to_paper = Affine::scale(scale) * affine * to_shape * Affine::scale(inverse_scale);
+        let to_paper = block_to_paper(cx, &sheet, affine, groups, scale);
         self.paint_laid(&laid, to_paper, owned.as_ref().map(OwnedSource::borrow), who);
+    }
+
+    /// The text of the shape at `at` laid out for the window's editor (`shape_text.rs`), with the arguments of [`Frame::draw_text`]: the layout a frame draws, made though
+    /// `HideText` hides it, as one empty line when the shape shows no character, and across the block when `TextDirection` is 1. `None` for a block whose size or place is not
+    /// a number or the formatted layout cannot cover the complete text. The editor's one block is not held to a frame's budgets of text.
+    pub(crate) fn edited_text(
+        &mut self,
+        at: &diacraft_doc::ShapeRef,
+        affine: Affine,
+        groups: Flips,
+        scale: f64,
+        layer: Option<&LayerColour>,
+    ) -> Option<ShapeText> {
+        let cx = self.cx;
+        let sheet = crate::read::sheet_of(at);
+        let text = text_of(cx, at);
+        let mut chars = Vec::new();
+        let (mut runs, total, cut) = match &text {
+            Some(text) => build_runs(cx, &sheet, text, layer, MAX_BLOCK_CHARS, Some(&mut chars)),
+            None => {
+                chars.push(0);
+                (Vec::new(), 0, false)
+            }
+        };
+        if cut {
+            return None;
+        }
+        if total == 0 {
+            // The complete block fit above, including its markers. Use the format the first character typed would have.
+            let (mut cp, mut pp, mut tp) = (0, 0, 0);
+            for part in text.iter().flat_map(|text| text.parts.iter()) {
+                match part {
+                    TextPart::Cp(ix) => cp = *ix,
+                    TextPart::Pp(ix) => pp = *ix,
+                    TextPart::Tp(ix) => tp = *ix,
+                    _ => break,
+                }
+            }
+            let para = para_format(cx, &sheet, pp, tab_stops(cx, &sheet, tp));
+            runs = vec![Run::new(String::new(), Arc::new(char_format(cx, &sheet, cp, layer)), Arc::new(para))];
+        }
+        let (width, height) = (cx.num(&sheet, "TxtWidth") * scale, cx.num(&sheet, "TxtHeight") * scale);
+        if !(width.is_finite() && height.is_finite()) {
+            return None;
+        }
+        let mut block = block_format(cx, &sheet, Some(height));
+        block.text_direction = 0;
+        let to_paper = block_to_paper(cx, &sheet, affine, groups, scale);
+        if !to_paper.as_coeffs().iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let laid = Arc::new(lay_out(&runs, &block, Some(width), self.fonts));
+        self.caches.laid_out = self.caches.laid_out.saturating_add(1);
+        Some(ShapeText { shape: at.clone(), laid, size: (width.max(0.0), height.max(0.0)), to_paper, chars })
     }
 
     /// Lays out the runs of a label the renderer makes itself (`placeholder.rs`), **within budgets of its own** (`Limits::max_label_chars`, `Limits::label_time`: a
@@ -547,3 +662,88 @@ impl OwnedSource {
 fn alpha_of(alpha: u8, opacity: f64) -> u8 {
     (f64::from(alpha) * opacity.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::read::eval_ctx;
+    use diacraft_doc::Document;
+
+    fn build(parts: Vec<TextPart>, max_chars: usize) -> (Vec<Run>, Vec<usize>, bool) {
+        let doc = Document::new_blank();
+        let mut eval = eval_ctx();
+        let cx = Cx::new(&doc, &mut eval);
+        let text = Text { parts, ..Text::default() };
+        let mut places = Vec::new();
+        let (runs, _, cut) = build_runs(&cx, &SheetRef::Page(1), &text, None, max_chars, Some(&mut places));
+        (runs, places, cut)
+    }
+
+    #[test]
+    fn fragmented_text_builds_runs_only_for_the_visible_prefix() {
+        let mut parts = vec![TextPart::Chars("é".into()), TextPart::Fld { ix: 0, text: "β".into() }, TextPart::Chars("🌲".into())];
+        let (runs, places, cut) = build(parts.clone(), 3);
+        assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["é", "β", "🌲"]);
+        assert_eq!(places, [0, 2, 3]);
+        assert!(!cut);
+        parts.extend([TextPart::Cp(7), TextPart::Chars("a".into()), TextPart::Chars("b".into())]);
+        let (runs, _, cut) = build(parts, 3);
+        assert_eq!(runs.len(), 3, "no empty runs for the parts beyond the limit");
+        assert!(cut);
+    }
+
+    #[test]
+    fn markers_have_a_bound_even_when_they_add_no_characters() {
+        let mut parts = vec![TextPart::Cp(0); 11];
+        parts.push(TextPart::Chars("x".into()));
+        let (runs, places, cut) = build(parts.clone(), 3);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(places, [0, 1]);
+        assert!(!cut);
+        parts.insert(0, TextPart::Cp(0));
+        let (runs, _, cut) = build(parts, 3);
+        assert!(runs.is_empty(), "the thirteenth part is outside the inspection budget");
+        assert!(cut, "the uninspected suffix cannot stand for a complete empty label");
+    }
+
+    #[test]
+    fn indentation_uses_input_room_without_adding_displayed_characters() {
+        let indent = TextPart::Fld { ix: 0, text: "\n ".into() };
+        let mut parts = vec![indent.clone(); 5];
+        parts.push(TextPart::Chars("é".into()));
+        let (runs, places, cut) = build(parts.clone(), 3);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(places, [0, 1]);
+        assert!(!cut);
+        parts.insert(0, indent);
+        let (runs, _, cut) = build(parts, 3);
+        assert!(runs.is_empty(), "the six indents have spent the twelve input bytes");
+        assert!(cut);
+    }
+
+    #[test]
+    fn editor_uses_the_empty_format_but_declines_an_incomplete_block() {
+        use diacraft_testkit::build::{DocBuilder, PageBuilder, ShapeBuilder};
+        let label = |parts, size| {
+            let shape = ShapeBuilder::new(1).text_parts(parts).row_cell("Character", None, RowKey::Ix(1), "Size", size);
+            DocBuilder::new().page(1, PageBuilder::new().shape(shape)).build()
+        };
+        let mut renderer = crate::Renderer::new();
+        let empty_height = |renderer: &mut crate::Renderer, size| {
+            let empty = renderer.shape_text(&label(vec![TextPart::Cp(1)], size), 1, 1).unwrap();
+            assert_eq!(empty.chars, [0]);
+            assert_eq!(empty.laid.lines.len(), 1);
+            empty.laid.lines[0].height
+        };
+        assert!(empty_height(&mut renderer, "0.5") > empty_height(&mut renderer, "0.1"));
+        let beyond = label(vec![TextPart::Chars("x".repeat(MAX_BLOCK_CHARS + 1).into())], "0.1");
+        let before = renderer.texts_laid_out();
+        assert!(renderer.shape_text(&beyond, 1, 1).is_none());
+        assert_eq!(renderer.texts_laid_out(), before);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs;

@@ -1,3 +1,30 @@
 # The help map: place <TAB> target <TAB> note. A place is `ribbon:<ControlId>`, `group:<GroupId>`, `tab:<TabId>`, `dialog:<id>` or
 # `dialog:<id>/<tab>`, `pane:<word>`, `backstage:<page>`, `window:<area>` or `cmd:<command id>`. A target is a topic id, a topic id
 # and `#anchor`, or `none` with a note that says why the place has no topic yet. A group covers the controls of it that have no row of their own.
+group:GroupZoom	zoom-and-pan	
+ribbon:ZoomDialog	zoom-and-pan#dialog	
+ribbon:ZoomFitToWindow	zoom-and-pan#fit	
+ribbon:ZoomPageWidth	zoom-and-pan#fit	
+dialog:zoom	zoom-and-pan#dialog	
+pane:pan_zoom	zoom-and-pan#pan-zoom	
+cmd:view.zoom	zoom-and-pan	
+cmd:view.zoomIn	zoom-and-pan#keys	
+cmd:view.zoomOut	zoom-and-pan#keys	
+ribbon:ShowGrid	use-the-grid	
+window:shapes	shapes-window	the pane
+ribbon:ShapesWindow	shapes-window	its ribbon control
+cmd:window.shapes	shapes-window	shows or hides the pane
+cmd:window.stencil	shapes-window#stencils	a title shows its stencil
+cmd:shapes.openStencil	shapes-window#stencils	a stencil file
+cmd:shapes.closeStencil	shapes-window#stencils	Close on a title and reopen from the empty gallery
+cmd:shapes.moveStencil	shapes-window#stencils	the order of the titles
+cmd:shapes.insertSelected	shapes-window#place	Ctrl+Enter, up to 256 selected masters
+cmd:shapes.search	shapes-window#search	the search box
+cmd:stencil.reset	shapes-window#quick	Reset Stencil
+cmd:stencil.add_quick	shapes-window#quick	Add to Quick Shapes
+cmd:stencil.remove_quick	shapes-window#quick	Remove from Quick Shapes
+cmd:window.shapesFloat	shapes-window#window	floating and docking
+cmd:window.shapesTips	shapes-window#window	the tile tips
+ribbon:TextTool	edit-text#add-a-text-box	
+cmd:text.box	edit-text#add-a-text-box	
+cmd:shape.set_text	edit-text#start-editing	start or replace a shape's label

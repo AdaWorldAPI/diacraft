@@ -27,25 +27,18 @@ fn px(r: &Rendered, x: f64, y: f64) -> [u8; 4] {
     [p[0], p[1], p[2], p[3]]
 }
 
-/// Ink: a pixel clearly darker than white. A line one hundredth of an inch wide on a hundred pixels to the inch is a pixel wide and, off the
-/// pixel grid, half a grey on two pixels, so the threshold is a grey and not black.
+/// Ink: a pixel clearly darker than white. A line one hundredth of an inch wide on a hundred pixels to the inch is a pixel wide: along the
+/// pixel grid it is drawn on one whole pixel, but slanted it is a grey spread over two, so the threshold is a grey and not black.
 fn dark(p: [u8; 4]) -> bool {
     p[3] > 128 && u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) < 600
 }
 
 /// How many dark pixels a rectangle of the page holds: (left, bottom) to (right, top), in inches.
 fn ink(r: &Rendered, left: f64, bottom: f64, right: f64, top: f64) -> usize {
-    let mut n = 0;
-    let (mut y, step) = (bottom, 1.0 / PX_PER_INCH);
-    while y < top {
-        let mut x = left;
-        while x < right {
-            n += usize::from(dark(px(r, x, y)));
-            x += step;
-        }
-        y += step;
-    }
-    n
+    // Whole pixels from the left and bottom edges, counted by index: a step of a hundredth of an inch added up drifts (3.98 plus two steps
+    // is 3.9999999999999996) and skips a column of pixels, which a line drawn on one column falls in.
+    let pixels = |from: f64, to: f64| (0..((to - from) * PX_PER_INCH).round() as u32).map(move |k| from + (f64::from(k) + 0.5) / PX_PER_INCH);
+    pixels(bottom, top).map(|y| pixels(left, right).filter(|x| dark(px(r, *x, y))).count()).sum()
 }
 
 #[test]

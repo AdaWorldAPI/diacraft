@@ -46,7 +46,7 @@
 //! (DirectX 12 alone, the software adapter, OpenGL alone, and last an adapter that failed the test, used with no test). Each try chooses by [`Rules`], leaves out the adapters
 //! a window could not be made on before, those whose test did not return and those an earlier start left out ([`Memory`]), and says in words why it found none ([`choose`]).
 
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -56,6 +56,9 @@ use eframe::wgpu::{self, Backend, DeviceType, InstanceFlags, PowerPreference};
 use diacraft_engine::guard;
 
 use crate::marker::{self, Store};
+
+#[cfg(test)]
+use std::path::{Path, PathBuf};
 
 /// wgpu's variable for choosing an adapter by (part of) its name, any case.
 pub const NAME_ENV: &str = "WGPU_ADAPTER_NAME";
@@ -557,14 +560,24 @@ pub enum Ran<T> {
 /// Runs `work` on a thread of its own and waits for it at most `limit`, so that a driver call that blocks cannot keep the start waiting for ever. A panic of `work` is caught on its
 /// thread. A thread that is still running at the end of `limit` is left behind: it ends with the process, or whenever its call returns, and its answer is dropped.
 pub fn run_within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Ran<T> {
+    wait_for(start_work(work), limit)
+}
+
+/// The worker sends either its answer or the panic caught on its thread.
+fn start_work<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> std::io::Result<Receiver<Result<T, String>>> {
     let (sender, receiver) = channel();
-    let spawned = std::thread::Builder::new().name("graphics test".to_owned()).stack_size(TEST_STACK_BYTES).spawn(move || {
+    std::thread::Builder::new().name("graphics test".to_owned()).stack_size(TEST_STACK_BYTES).spawn(move || {
         // The receiver is gone when the start gave up on this work: nobody is left to tell.
         let _ = sender.send(guard::catch_panic(work));
-    });
-    if let Err(e) = spawned {
-        return Ran::Failed(format!("the test could not start a thread: {e}"));
-    }
+    })?;
+    Ok(receiver)
+}
+
+fn wait_for<T>(started: std::io::Result<Receiver<Result<T, String>>>, limit: Duration) -> Ran<T> {
+    let receiver = match started {
+        Ok(receiver) => receiver,
+        Err(e) => return Ran::Failed(format!("the test could not start a thread: {e}")),
+    };
     match receiver.recv_timeout(limit) {
         Ok(Ok(done)) => Ran::Done(done),
         Ok(Err(panicked)) => Ran::Failed(format!("the test panicked: {panicked}")),
@@ -573,33 +586,20 @@ pub fn run_within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T +
     }
 }
 
-/// The test of the adapter at `index` of the try's order (`number` counts the tests of this try), if it is listed: [`test_adapter`].
-fn test_listed(setup: &Setup, adapters: &[wgpu::Adapter], candidates: &[Candidate], index: usize, number: usize) -> Result<(), String> {
-    match (adapters.get(index), candidates.get(index)) {
-        (Some(adapter), Some(candidate)) => test_adapter(setup, adapter, candidate, number),
-        _ => Err("not listed".to_owned()),
-    }
-}
+/// A probe's answer, or a panic caught while running it.
+type ProbeReply = Receiver<Result<Result<(), String>, String>>;
 
-/// Tests `adapter` ([`probe`]) the way that survives a driver that does not answer. The log says which adapter is being tested and is flushed to the disk before
+/// Tests the candidate the way that survives a driver that does not answer. The log says which adapter is being tested and is flushed to the disk before
 /// the driver is called; the marker of the test is written in the settings folder ([`marker`]) and removed when the test returns; the test runs on a thread of its own
-/// ([`run_within`]), and a start that has waited [`Setup::give_up`] for it passes the adapter over: it is left out of every later try of this start and of the next starts
+/// ([`start_work`]), and a start that has waited [`Setup::give_up`] for it passes the adapter over: it is left out of every later try of this start and of the next starts
 /// ([`Memory::leave_out`]), and the choice goes on to the next adapter.
-fn test_adapter(setup: &Setup, adapter: &wgpu::Adapter, candidate: &Candidate, number: usize) -> Result<(), String> {
+fn test_adapter(setup: &Setup, candidate: &Candidate, number: usize, start: impl FnOnce() -> std::io::Result<ProbeReply>) -> Result<(), String> {
     let (key, label) = (candidate.key(), candidate.label());
     log::info!("testing {label} (try {}, test {number})", setup.label);
     // On the disk before the driver is called: a crash, or a machine that goes down, leaves this line as the last of the log.
     log::logger().flush();
     let marker = setup.memory.store().begin(&key);
-    let fault = setup.fault.as_deref().and_then(|spec| fault_for(spec, &candidate.name, candidate.backend));
-    let (adapter, device, shown) = (adapter.clone(), Arc::clone(&setup.device), label.clone());
-    let ran = run_within(setup.give_up, move || {
-        if let Some(fault) = fault {
-            act_on(fault, &shown);
-        }
-        probe(&adapter, &device(&adapter), PROBE_TIMEOUT)
-    });
-    let verdict = match ran {
+    let verdict = match wait_for(start(), setup.give_up) {
         Ran::Done(verdict) => verdict,
         Ran::Failed(why) => Err(why),
         Ran::TimedOut => {
@@ -633,29 +633,50 @@ fn list_entry(candidate: &Candidate, excluded: &[Key]) -> String {
 pub fn selector_with(setup: Setup) -> NativeAdapterSelectorMethod {
     Arc::new(move |adapters, surface| {
         let candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, surface)).collect();
-        let excluded = setup.memory.excluded();
-        let listed: Vec<String> = candidates.iter().map(|c| list_entry(c, &excluded)).collect();
-        log::info!("graphics adapters (try {}): {}", setup.label, listed.join("; "));
-        let mut tests = 0_usize;
-        let verdict = choose(&candidates, setup.power, setup.named.as_deref(), setup.rules, &excluded, |i| {
-            tests += 1;
-            test_listed(&setup, adapters, &candidates, i, tests)
-        });
-        let chosen = verdict.inspect_err(|why| log::warn!("graphics try {}: {why}", setup.label))?;
-        for (i, why) in &chosen.passed_over {
-            log::warn!("the window does not draw on {}: {why}", label_of(&candidates, *i));
-        }
-        let name = label_of(&candidates, chosen.chosen);
-        if setup.rules.probe {
-            log::info!("drawing on {name} (try {}, power preference {:?})", setup.label, setup.power);
-        } else {
-            log::warn!("drawing on {name} with no test of it (try {}): no adapter passed the test", setup.label);
-        }
-        let adapter = adapters.get(chosen.chosen).cloned().ok_or_else(|| "the chosen graphics adapter is not listed".to_owned())?;
-        let info = adapter.get_info();
-        setup.memory.chose(key_of(&info.name, info.backend));
-        Ok(adapter)
+        let chosen = select_candidate(&setup, &candidates, |i, candidate| {
+            let adapter = adapters.get(i).cloned().ok_or_else(|| std::io::Error::other("adapter not listed"))?;
+            let device = Arc::clone(&setup.device);
+            let fault = setup.fault.as_deref().and_then(|spec| fault_for(spec, &candidate.name, candidate.backend));
+            let label = candidate.label();
+            start_work(move || {
+                if let Some(fault) = fault {
+                    act_on(fault, &label);
+                }
+                probe(&adapter, &device(&adapter), PROBE_TIMEOUT)
+            })
+        })?;
+        adapters.get(chosen.chosen).cloned().ok_or_else(|| "the chosen graphics adapter is not listed".to_owned())
     })
+}
+
+/// Ranks the candidates, runs the eligible probes with their markers and deadline, and records the choice.
+fn select_candidate(
+    setup: &Setup,
+    candidates: &[Candidate],
+    mut start: impl FnMut(usize, &Candidate) -> std::io::Result<ProbeReply>,
+) -> Result<Pick, String> {
+    let excluded = setup.memory.excluded();
+    let listed: Vec<String> = candidates.iter().map(|c| list_entry(c, &excluded)).collect();
+    log::info!("graphics adapters (try {}): {}", setup.label, listed.join("; "));
+    let mut tests = 0_usize;
+    let verdict = choose(candidates, setup.power, setup.named.as_deref(), setup.rules, &excluded, |i| {
+        let candidate = candidates.get(i).ok_or_else(|| "not listed".to_owned())?;
+        tests += 1;
+        test_adapter(setup, candidate, tests, || start(i, candidate))
+    });
+    let picked = verdict.inspect_err(|why| log::warn!("graphics try {}: {why}", setup.label))?;
+    for (i, why) in &picked.passed_over {
+        log::warn!("the window does not draw on {}: {why}", label_of(candidates, *i));
+    }
+    let chosen = candidates.get(picked.chosen).ok_or_else(|| "the chosen graphics adapter is not listed".to_owned())?;
+    let name = chosen.label();
+    if setup.rules.probe {
+        log::info!("drawing on {name} (try {}, power preference {:?})", setup.label, setup.power);
+    } else {
+        log::warn!("drawing on {name} with no test of it (try {}): no adapter passed the test", setup.label);
+    }
+    setup.memory.chose(chosen.key());
+    Ok(picked)
 }
 
 /// [`selector_with`] for the usual try, with a memory of its own: the rules the window had before it had tries (each adapter checked), except that no adapter passing is an
@@ -731,4 +752,150 @@ pub fn configure(mut config: WgpuConfiguration, system: System, env: &GraphicsEn
         create_new.native_adapter_selector = Some(selector_with(setup));
     }
     config
+}
+
+/// A scratch folder under `TMPDIR`, made at a name nothing else holds and removed on drop.
+#[cfg(test)]
+struct Dir(PathBuf);
+
+#[cfg(test)]
+impl Dir {
+    fn new(prefix: &str) -> Dir {
+        Dir::new_under(&std::env::temp_dir(), prefix)
+    }
+
+    fn new_under(base: &Path, prefix: &str) -> Dir {
+        for attempt in 0..64 {
+            let dir = base.join(format!("{prefix}-{}-{attempt}", std::process::id()));
+            match make_private_folder(&dir) {
+                Ok(()) => return Dir(dir),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot make a scratch folder: {error}"),
+            }
+        }
+        panic!("cannot make a scratch folder: every name tried was taken");
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for Dir {
+    fn drop(&mut self) {
+        // The folder is litter at worst: a failure here has nobody to be told to.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+fn make_private_folder(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(test)]
+#[cfg(not(unix))]
+fn make_private_folder(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used, clippy::panic)]
+fn the_selector_gives_up_on_an_adapter_whose_test_hangs_and_remembers_it() {
+    fn ready() -> ProbeReply {
+        // The healthy probe's answer is already queued when its deadline starts.
+        let (reply, ready) = channel();
+        reply.send(Ok(Ok(()))).unwrap();
+        ready
+    }
+
+    let dir = Dir::new("diacraft-gpu-hang");
+    let store = Store::new(Some(dir.path().to_owned()), "0.2.4");
+    store.reset();
+    let marker = dir.path().join(format!("{}{}{}", marker::MARKER_PREFIX, std::process::id(), marker::MARKER_SUFFIX));
+    let setup = Setup {
+        label: "usual",
+        power: PowerPreference::HighPerformance,
+        named: None,
+        rules: Rules::USUAL.with_dx12_first(true),
+        memory: Arc::new(Memory::new(store, Vec::new())),
+        device: Arc::new(|_| panic!("the fixture does not use a driver")),
+        fault: None,
+        give_up: Duration::from_millis(400),
+    };
+    // Two back ends of the same synthetic GPU. Only the one that hangs may be remembered.
+    let hung = Candidate { name: "Test adapter".to_owned(), backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, presents: true };
+    let fallback = Candidate { backend: Backend::Vulkan, ..hung.clone() };
+    let candidates = [fallback.clone(), hung.clone()];
+    let begun = std::time::Instant::now();
+    let (tried, picked) = std::thread::scope(|scope| {
+        let (release, blocked) = channel::<()>();
+        let (reply, pending) = channel();
+        let worker = scope.spawn(move || {
+            let _ = blocked.recv(); // No answer until the test releases the worker.
+            let _ = reply.send(Ok(Ok(()))); // The selector can already have stopped listening.
+        });
+        let (done, result) = channel();
+        let (setup, candidates) = (&setup, &candidates);
+        let selector = scope.spawn(move || {
+            let mut tried = Vec::new();
+            let mut pending = Some(pending);
+            let picked = select_candidate(setup, candidates, |index, _| {
+                tried.push(index);
+                assert!(marker.is_file(), "the selector records each probe before starting it");
+                Ok(if index == 1 { pending.take().unwrap() } else { ready() })
+            });
+            done.send((tried, picked)).unwrap();
+        });
+        // Even a selector that waits for the blocked probe is released and joined before the test fails.
+        let outcome = result.recv_timeout(Duration::from_secs(30));
+        drop(release);
+        worker.join().unwrap();
+        selector.join().unwrap();
+        outcome.unwrap()
+    });
+    assert!(begun.elapsed() >= setup.give_up);
+    let picked = picked.unwrap();
+    assert_eq!(tried, [1, 0]);
+    assert_eq!(picked.chosen, 0);
+    assert!(matches!(picked.passed_over.as_slice(), [(1, why)] if why.contains("a driver call is blocked")), "{picked:?}");
+    assert_eq!(setup.memory.left_out(), [hung.key()]);
+    assert_eq!(setup.memory.excluded(), [hung.key()]);
+    let next = select_candidate(&setup, &candidates, |index, _| {
+        assert_eq!(index, 0, "a later try must skip the blocked back end");
+        Ok(ready())
+    });
+    assert_eq!(next, Ok(Pick { chosen: 0, passed_over: Vec::new(), none_passed: false }));
+    assert_eq!(setup.memory.fail_chosen(), Some(fallback.key()), "the selected back end was recorded");
+    let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, [std::ffi::OsStr::new(marker::LEFT_OUT_FILE)], "both probe markers were cleared");
+    assert_eq!(Store::new(Some(dir.path().to_owned()), "0.2.4").open(), [hung.key()], "the next start reads the excluded back end from disk");
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used, clippy::panic)]
+fn a_scratch_folder_never_takes_or_removes_a_folder_it_did_not_make() {
+    let base = Dir::new("diacraft-gpu-hang-test-base");
+    let prefix = "diacraft-gpu-hang-test";
+    let stale = base.path().join(format!("{prefix}-{}-0", std::process::id()));
+    make_private_folder(&stale).unwrap();
+    std::fs::write(stale.join("keep"), b"x").unwrap();
+    // The first attempt is the name that is already there: the folder made is the next one, and the stale folder stays.
+    let made = Dir::new_under(base.path(), prefix);
+    assert_ne!(made.path(), stale, "a folder that was there is never used");
+    let made_path = made.path().to_owned();
+    // A test that fails before its last line leaves no folder behind: the old explicit removal was never reached.
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = made;
+        panic!("the assertion fails before the cleanup");
+    }));
+    assert!(failed.is_err());
+    assert!(!made_path.exists(), "a folder the test made is gone even when the test fails");
+    assert_eq!(std::fs::read(stale.join("keep")).unwrap(), b"x".to_vec(), "the folder the test did not make is left alone");
+    assert!(stale.is_dir());
 }

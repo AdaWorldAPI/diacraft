@@ -474,7 +474,7 @@ impl<'a> Page<'a> {
         let Some(at) = self.shape_ref(id) else { return Ok(None) };
         let Some(shape) = self.doc.shape(&at) else { return Ok(None) };
         self.work.charge(1)?;
-        self.locks.borrow_mut().of(self.doc, self.id, shape)
+        self.locks.borrow_mut().of(self.reader.worked(), self.id, shape, || SheetRef::Shape(at.clone()))
     }
 
     /// Whether the shape `id` is on a locked layer ([`Page::locked_layer`]).

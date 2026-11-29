@@ -335,6 +335,7 @@ impl DiacraftApp {
             "opening": self.opening_now().map(|(file, seconds)| json!({"file": file, "seconds": seconds})),
             "openError": self.open_error(),
             "saveNote": self.save_note_state(),
+            "importNote": self.import_note_state(),
             "picture": self.picture_state(),
             "findings": self.findings_summary(),
             "panics": {"engine": self.session().panics_caught(), "ui": self.ui_panics},

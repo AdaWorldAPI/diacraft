@@ -231,6 +231,7 @@ impl DiacraftApp {
                 ui.label(egui::RichText::new("Recent").font(theme::font(size::TAB + 1.0)).color(t.text_dim));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("No recent drawings yet.").font(theme::font(size::LABEL + 1.0)).color(t.text_disabled));
+                self.illustration(ui, crate::Asset::EmptyStart, 96.0, t);
             });
         });
     }

@@ -7,6 +7,7 @@
 mod automation_roots;
 mod backend;
 mod check_before;
+mod drawio;
 mod protocol;
 mod protocol_props;
 mod remote_props;

@@ -16,14 +16,16 @@ use diacraft_sheetxml::build::weave;
 use super::WriteError;
 use super::build::{charge_kept, element, take_kept_for, with_kept_attrs};
 use super::parts::{OD, Tree, rel_type};
+use crate::props::{NS_DC, TitleNamespaces, core_title};
 
 pub(super) const NS_APP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
 pub(super) const NS_CUSTOM: &str = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
 pub(super) const NS_VT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes";
 pub(super) const NS_CORE: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
-const NS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const NS_TERMS: &str = "http://purl.org/dc/terms/";
 const NS_XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+const CORE_BINDINGS: [(&str, &str, &str); 4] =
+    [("cp", "xmlns:cp", NS_CORE), ("dc", "xmlns:dc", NS_DC), ("dcterms", "xmlns:dcterms", NS_TERMS), ("xsi", "xmlns:xsi", NS_XSI)];
 
 /// The name DiaCraft states as the application that wrote a file: never `the reference app`.
 pub(super) const APPLICATION: &str = diacraft_doc::DIACRAFT_APPLICATION;
@@ -106,11 +108,11 @@ pub(super) fn new_app(props: &DocProps, pages: Vec<String>, masters: Vec<String>
     Tree::new(root)
 }
 
-/// A new `docProps/core.xml`: the title, **the fields of `props` it says** and the two times, in the order the model writer makes them (`CORE_ORDER`). The fields are the drawing's own: a drawing
+/// A new `docProps/core.xml`: the title (`None`: a stencil with none, which has no element), **the fields of `props` it says** and the two times, in the order the model writer makes them (`CORE_ORDER`). The fields are the drawing's own: a drawing
 /// that was never a VSDX file (one read from an `.odg`, or made here) keeps its subject, creator, keywords, description, category and language in the first VSDX file it is saved as (
 /// the save across from an `.odg` named "document properties" in what it carried, and the file had only the title, so they did not come back; the times are the save's).
-pub(super) fn new_core(title: &str, props: &DocProps, created: Option<&str>, modified: Option<&str>) -> Tree {
-    let mut children = vec![leaf("dc:title", vec![], title)];
+pub(super) fn new_core(title: Option<&str>, props: &DocProps, created: Option<&str>, modified: Option<&str>) -> Tree {
+    let mut children: Vec<Node> = title.map(|title| leaf("dc:title", vec![], title)).into_iter().collect();
     let mut field = |name: &str, text: Option<&str>| {
         if let Some(text) = text {
             children.push(leaf(name, vec![], text));
@@ -189,9 +191,9 @@ fn field_node(name: &str, default_attrs: Vec<(&str, &str)>, text: &str, held: Op
 }
 
 /// The element a core field is written as: the name with its prefix, and the attributes that say its type.
-fn core_element(field: &str, text: &str, held: Option<&Kept>) -> Result<Node, WriteError> {
+fn core_element(field: &str, text: &str, w: &CoreWrite<'_>, title_name: Option<&str>) -> Result<Node, WriteError> {
     let (name, typed) = match field {
-        "title" => ("dc:title", false),
+        "title" => (title_name.unwrap_or("dc:title"), false),
         "subject" => ("dc:subject", false),
         "creator" => ("dc:creator", false),
         "description" => ("dc:description", false),
@@ -203,13 +205,25 @@ fn core_element(field: &str, text: &str, held: Option<&Kept>) -> Result<Node, Wr
         "created" => ("dcterms:created", true),
         _ => ("dcterms:modified", true),
     };
-    field_node(name, if typed { vec![("xsi:type", "dcterms:W3CDTF")] } else { vec![] }, text, held)
+    let held = field_entry(w.fields, "coreProperties", field);
+    let mut el = child_el(field_node(name, if typed { vec![("xsi:type", "dcterms:W3CDTF")] } else { vec![] }, text, held)?);
+    // The original root can bind one of our usual prefixes to another vocabulary. Give a generated
+    // name its binding locally in that case. A preserved title carries its original name and scope.
+    for (prefix, decl, uri) in CORE_BINDINGS {
+        let generated = (el.prefix() == prefix && !(field == "title" && title_name.is_some())) || (typed && held.is_none() && prefix == "xsi");
+        if generated && w.rest.and_then(|r| r.raw.get(decl)).is_some_and(|bound| bound != uri) && el.attr(decl).is_none() {
+            el.attrs.push((decl.to_owned(), uri.to_owned()));
+        }
+    }
+    Ok(Node::El(el))
 }
 
 /// What `docProps/core.xml` is made from: the title and the fields of the properties, the two times (which are the writer's to choose, `created` and `modified` of the model or the save's),
 /// and what the part held beside them.
 pub(super) struct CoreWrite<'a> {
     pub title: &'a str,
+    /// The type written is a stencil.
+    pub stencil: bool,
     pub props: &'a DocProps,
     pub rest: Option<&'a Kept>,
     /// What each field's element held beside its text (`VsdxHeld::props_rest`, the entries named `coreProperties/{field}`).
@@ -219,14 +233,21 @@ pub(super) struct CoreWrite<'a> {
 }
 
 /// A `docProps/core.xml` made from the model: each field that is there as the element it is, in a fixed order, and the rest of the part (its attributes, comments and elements) put back after as
-/// many of the field elements as came before it. **The title is written whether or not it is empty**: the model holds it as text and cannot tell an empty element from none.
+/// many of the field elements as came before it. **The title is written whether or not it is empty**, except in a stencil: the model holds it as text and cannot tell an empty
+/// element from none.
 pub(super) fn model_core(w: &CoreWrite<'_>) -> Result<Tree, WriteError> {
     let p = w.props;
+    let names = field_entry(w.fields, "coreProperties", "-names");
+    if let Some(names) = names {
+        charge_kept(names)?;
+    }
+    let title_name = names.and_then(|n| n.raw.get("title")).filter(|n| local(n) == "title");
+    let root_name = names.and_then(|n| n.raw.get("root")).filter(|n| local(n) == "coreProperties").unwrap_or("cp:coreProperties");
     let mut typed = Vec::new();
     for field in fields_in_order(&CORE_ORDER, w.fields, "coreProperties") {
         let text = match field {
             // A part that had no title is not given an empty one: the model holds the title as text and cannot tell an empty element from none, and the reader says which it was.
-            "title" if w.title.is_empty() && field_entry(w.fields, "coreProperties", "-title").is_some() => None,
+            "title" if w.title.is_empty() && (w.stencil || field_entry(w.fields, "coreProperties", "-title").is_some()) => None,
             "title" => Some(w.title),
             "subject" => p.subject.as_deref(),
             "creator" => p.creator.as_deref(),
@@ -240,17 +261,21 @@ pub(super) fn model_core(w: &CoreWrite<'_>) -> Result<Tree, WriteError> {
             _ => p.language.as_deref(),
         };
         if let Some(text) = text {
-            typed.push(core_element(field, text, field_entry(w.fields, "coreProperties", field))?);
+            typed.push(core_element(field, text, w, title_name)?);
         }
     }
-    let decls = [("cp", NS_CORE), ("dc", NS_DC), ("dcterms", NS_TERMS), ("xsi", NS_XSI)].map(|(p, u)| (format!("xmlns:{p}"), u.to_owned())).to_vec();
+    let decls = CORE_BINDINGS
+        .iter()
+        .filter(|(_, decl, _)| w.rest.and_then(|r| r.raw.get(decl)).is_none())
+        .map(|(_, decl, uri)| ((*decl).to_owned(), (*uri).to_owned()))
+        .collect();
     take_kept_for(w.rest)?;
     let attrs = with_kept_attrs(decls, w.rest);
     let children = match w.rest {
         Some(kept) => weave(typed, &[&kept.kept]),
         None => typed,
     };
-    Ok(Tree::new(element("cp:coreProperties", attrs, children)))
+    Ok(Tree::new(element(root_name, attrs, children)))
 }
 
 /// What `docProps/app.xml` is made from.
@@ -731,6 +756,18 @@ fn replace_page_group(root: &mut El, old: &[String], new: &[String]) -> Option<(
     Some(())
 }
 
+/// Removes the Dublin Core title from `docProps/core.xml` and reports whether it was present.
+pub(super) fn remove_title(tree: &mut Tree) -> bool {
+    let root = &mut tree.root;
+    if !root.is("coreProperties") {
+        return false;
+    }
+    let before = root.children.len();
+    let namespaces = TitleNamespaces::new(&root.attrs);
+    root.children.retain(|node| !matches!(node, Node::El(el) if el.is("title") && namespaces.is_dc(el)));
+    root.children.len() != before
+}
+
 /// Sets `title`, `created` and `modified` of `docProps/core.xml`. Elements that are not there are made, with the namespaces they need declared on
 /// them.
 pub(super) fn patch_core(tree: &mut Tree, title: Option<&str>, created: Option<&str>, modified: Option<&str>) -> bool {
@@ -740,9 +777,9 @@ pub(super) fn patch_core(tree: &mut Tree, title: Option<&str>, created: Option<&
     }
     let mut changed = false;
     if let Some(title) = title {
-        match child_mut(root, "title") {
-            Some(e) => changed |= set_text(e, title),
-            None => {
+        match core_title(root).map(|(i, _)| i).and_then(|i| root.children.get_mut(i)) {
+            Some(Node::El(e)) => changed |= set_text(e, title),
+            _ => {
                 root.children.push(leaf("dc:title", vec![("xmlns:dc", NS_DC)], title));
                 changed = true;
             }

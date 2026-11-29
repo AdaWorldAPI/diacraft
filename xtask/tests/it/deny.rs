@@ -81,7 +81,7 @@ fn deny_toml_allows_only_the_storytold_git_sources_and_the_forks_a_pull_request_
             // The egui family, at one immutable revision of the one-bit fork that holds the text fix for Ctrl and the left Alt key on Windows, until
             // storytold/egui merges it: then the storytold/egui source returns in this place and this one goes (and so does this line).
             "https://github.com/one-bit/egui",
-            "https://github.com/storytold/winit"
+            "https://github.com/one-bit/winit"
         ]
     );
     // The one licence outside the list is a certificate bundle's, for the one crate that brings it, and for nothing else.

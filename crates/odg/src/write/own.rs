@@ -519,6 +519,19 @@ fn cell_same(a: &diacraft_doc::Cell, b: &diacraft_doc::Cell) -> bool {
     }
 }
 
+/// Whether a style cell the shape holds as an inherited one (`F="Inh"`) shows another value in `b` than in `a`: the file's attribute draws that value, so the change is written
+/// A cached value of any other formula is no edit ([`cell_same`]).
+fn inherited_style_moved(name: &str, a: &diacraft_doc::Cell, b: &diacraft_doc::Cell) -> bool {
+    use diacraft_doc::FormulaSlot;
+    if a.formula != FormulaSlot::Inherit || b.formula != FormulaSlot::Inherit || super::stylemap::static_cell(name).is_none() {
+        return false;
+    }
+    match (&a.value, &b.value) {
+        (Some(x), Some(y)) => x != y && x.number().zip(y.number()).is_none_or(|(p, q)| p != q),
+        (x, y) => x.is_some() != y.is_some(),
+    }
+}
+
 /// Whether two maps of cells hold the same cells but for those named in `skip`.
 fn cells_same(a: &diacraft_doc::Cells, b: &diacraft_doc::Cells, skip: &[&str], steps: &mut u64) -> bool {
     let kept = |cells: &'_ diacraft_doc::Cells| cells.iter().filter(|(name, _)| !skip.contains(&name.as_str())).count();
@@ -527,7 +540,7 @@ fn cells_same(a: &diacraft_doc::Cells, b: &diacraft_doc::Cells, skip: &[&str], s
     }
     a.iter().filter(|(name, _)| !skip.contains(&name.as_str())).all(|(name, cell)| {
         *steps = steps.saturating_add(1);
-        b.get(name).is_some_and(|other| cell_same(cell, other))
+        b.get(name).is_some_and(|other| cell_same(cell, other) && !inherited_style_moved(name.as_str(), cell, other))
     })
 }
 
@@ -729,6 +742,8 @@ pub(crate) struct Tier2Delta {
     pub removed_sections: Vec<diacraft_doc::SectionKey>,
     /// `Name`, `NameU`, `Master` or `MasterShape` differ from the baseline's.
     pub fields: bool,
+    /// The inherited style cells (`F="Inh"`) among [`Tier2Delta::cells`] that the save also writes as attributes, fingerprinted by what it writes.
+    pub inherited_written: Vec<diacraft_doc::CellName>,
 }
 
 impl Tier2Delta {
@@ -965,6 +980,7 @@ pub(crate) fn sheet_change(old: &Sheet, new_sheet: &std::sync::Arc<Sheet>, route
         let (was, now) = (old.cells.get(name), new.cells.get(name));
         if let (Some(a), Some(b)) = (was, now)
             && cell_same(a, b)
+            && !inherited_style_moved(name.as_str(), a, b)
         {
             continue;
         }
@@ -986,6 +1002,14 @@ pub(crate) fn sheet_change(old: &Sheet, new_sheet: &std::sync::Arc<Sheet>, route
             edit.changes.push((cell, Some(CellVal::stand_in())));
             continue;
         }
+        // A style cell held as an inherited one is written, so that another program draws its value, and carried, so that the file read again holds it inherited.
+        if let Some(c) = now.filter(|c| c.formula == diacraft_doc::FormulaSlot::Inherit)
+            && let Some(value) = CellVal::cached(c)
+        {
+            edit.changes.push((cell, Some(value)));
+            carry(&mut delta, name, Some(c));
+            continue;
+        }
         match now.map(CellVal::of).transpose() {
             Ok(value) => edit.changes.push((cell, value)),
             // A style cell that holds a formula is carried; the attribute the file has is its last value written.
@@ -995,10 +1019,18 @@ pub(crate) fn sheet_change(old: &Sheet, new_sheet: &std::sync::Arc<Sheet>, route
     if edit.changes.iter().any(|(c, _)| MARGINS.iter().any(|(m, _)| m == c)) {
         for (cell, _) in MARGINS {
             let Some(c) = static_cell(cell) else { continue };
-            // A margin that holds a formula is not written with the other three: it is carried.
-            match new.cells.get(cell).map(CellVal::of).transpose() {
+            let margin = new.cells.get(cell);
+            match margin.map(CellVal::of).transpose() {
                 Ok(v) => edit.margins.push((c, v)),
-                Err(_) => carry(&mut delta, &diacraft_doc::CellName::new(cell), new.cells.get(cell)),
+                Err(_) => {
+                    carry(&mut delta, &diacraft_doc::CellName::new(cell), margin);
+                    // Rebuilding the four paddings also rewrites unchanged inherited siblings. Draw their cached lengths and carry the inherited cells.
+                    if let Some(value) = margin.filter(|m| m.formula == diacraft_doc::FormulaSlot::Inherit).and_then(CellVal::cached)
+                        && value.number.is_some()
+                    {
+                        edit.margins.push((c, Some(value)));
+                    }
+                }
             }
         }
     }
@@ -1027,6 +1059,16 @@ pub(crate) fn sheet_change(old: &Sheet, new_sheet: &std::sync::Arc<Sheet>, route
     if let Some(fill) = edit.fx {
         fx_over_stand_in(new, fill, &mut delta);
     }
+    // The inherited style cells that are written as attributes: the ones no attribute could say were taken out of the edit above, and are carried alone.
+    delta.inherited_written = edit
+        .changes
+        .iter()
+        .map(|change| diacraft_doc::CellName::new(change.0))
+        .filter(|name| {
+            crate::ext::fingerprint::is_fingerprinted_cell(name.as_str())
+                && new.cells.get(name).is_some_and(|c| c.formula == diacraft_doc::FormulaSlot::Inherit)
+        })
+        .collect();
     let geo = (outline || !modifiers.is_empty()).then(|| GeoEdit { sheet: std::sync::Arc::clone(new_sheet), outline, modifiers });
     if !delta.sections.is_empty() {
         // Two sections of one name cannot be told apart in the file.

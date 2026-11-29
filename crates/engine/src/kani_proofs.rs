@@ -23,6 +23,10 @@
 //! `admit`, and `bytes_after_put`, taken out of `put`). Two laws failed on the old code and are fixed (gaps F39):
 //! `radians_within_turn` and `QuickStyle::at` and `variant`.
 //!
+//! Checks connection-point counts and admission, generations, halving, row and part numbering, gap closing, midpoints, point types,
+//! normals and share rounding. The private marker-number and edge helpers have harnesses beside them. The whole marker printer and parser together,
+//! the path formula's section scan and fractional share text through the float formatter exceeded the pilot limits (120 to 180 s).
+//!
 //! **Not proved:** `container::cycles::closing` (its walk taken out over marks kept in an array, the ties among three shapes ran past 300 s with
 //! CaDiCaL and with Kissat, and CBMC out of 20 GB walked from every place: a loop of the stack inside a loop of the roots, the trap of `put_in_order`; the walk is as it was);
 //! `relayout::spacing::spread` (two intervals ran past 300 s: the sort of the intervals beside four floats); `effects::rounded` (through `powi`, which Kani over-approximates,
@@ -1729,4 +1733,297 @@ fn the_bytes_of_the_files_in_memory_are_counted_exactly_and_never_pass_their_cap
     }
     kani::cover!(got == Some(MAX_BYTES), "the store full to the byte");
     kani::cover!(got.is_none() & (held <= MAX_BYTES), "a file with no room");
+}
+
+/// The edge count and the shape-wide cap are separate. Compute the exact counts in u64
+/// so that even the open edge with u32::MAX points has a mathematical oracle.
+#[kani::proof]
+fn connection_point_count_after_doubling() {
+    use crate::draw::conn_points::layout::{doubling_adds, fits};
+    let n: u32 = kani::any();
+    let closed: bool = kani::any();
+    let count = u64::from(n);
+    let total = match (closed, n) {
+        (true, 0) => 2,
+        (true, _) => 2 * count,
+        (false, _) => 2 * count + 1,
+    };
+    let adds = doubling_adds(closed, n);
+    assert_eq!(u64::from(adds), (total - count).min(u64::from(u32::MAX)));
+    let admitted = fits(n, adds);
+    assert_eq!(admitted, total <= 256);
+    assert!(!admitted | (n.checked_add(adds).map(u64::from) == Some(total)));
+    kani::cover!(closed & (n == 0) & admitted & (adds == 2), "empty closed edge gains two");
+    kani::cover!(!closed & (n == 0) & admitted & (adds == 1), "empty open edge gains one");
+    kani::cover!(closed & (n == 128) & admitted, "256 after a closed doubling");
+    kani::cover!(closed & (n == 129) & !admitted, "258 refused");
+    kani::cover!(!closed & (n == 127) & admitted, "255 after an open doubling");
+    kani::cover!(!closed & (n == 128) & !admitted, "257 refused");
+    kani::cover!(!closed & (n == u32::MAX) & (adds == n) & !admitted, "saturated addition refused");
+}
+
+#[kani::proof]
+fn connection_point_count_admission_cap() {
+    use crate::draw::conn_points::layout::fits;
+    let points: u32 = kani::any();
+    let adds: u32 = kani::any();
+    let total = u64::from(points) + u64::from(adds);
+    let admitted = fits(points, adds);
+    assert_eq!(admitted, total <= 256);
+    kani::cover!((points > 0) & (adds > 0) & (total == 256) & admitted, "fills the shape");
+    kani::cover!((total == 257) & !admitted, "one over the cap");
+    kani::cover!((points == u32::MAX) & (adds == u32::MAX) & !admitted, "largest mathematical sum");
+}
+
+#[kani::proof]
+fn connection_point_generation_successor_and_marker_range() {
+    use crate::draw::{conn_marker::term_generation, conn_points::layout::next_generation};
+    let newest: u8 = kani::any();
+    let next = next_generation(newest);
+    assert_eq!(next.is_none(), newest == 255);
+    if let Some(n) = next {
+        assert_eq!(u16::from(n), u16::from(newest) + 1);
+        assert!(n != 0);
+    }
+    let written: u32 = kani::any();
+    let accepted = term_generation(written);
+    assert_eq!(accepted.is_some(), (1..=255).contains(&written));
+    assert!(accepted.is_none_or(|g| u32::from(g) == written));
+    kani::cover!(next == Some(1), "first generation");
+    kani::cover!(next == Some(255), "last generation");
+    kani::cover!(next.is_none(), "generation exhausted");
+    kani::cover!(accepted == Some(255), "last marker generation accepted");
+    kani::cover!((written == 0) & accepted.is_none(), "original refused");
+    kani::cover!((written == 256) & accepted.is_none(), "first excessive marker generation refused");
+    kani::cover!((written == u32::MAX) & accepted.is_none(), "largest input refused");
+}
+
+/// A history of consecutive doublings on a single edge starting with originals. Other
+/// rows on the shape can only reduce the available room. Imported generations may be older.
+#[kani::proof]
+#[kani::unwind(10)]
+fn connection_point_consecutive_doublings_stop_by_generation_eight() {
+    use crate::draw::conn_points::layout::{doubling_adds, fits, next_generation};
+    let closed: bool = kani::any();
+    let mut n: u32 = kani::any();
+    let mut g = 0u8;
+    for _ in 0..9 {
+        let adds = doubling_adds(closed, n);
+        if !fits(n, adds) {
+            break;
+        }
+        n += adds;
+        g = next_generation(g).unwrap();
+        assert!(g <= 8);
+    }
+    assert!(!fits(n, doubling_adds(closed, n)));
+    kani::cover!(g == 0, "even the first doubling is refused");
+    kani::cover!(!closed & (g == 8) & (n == 255), "eight open doublings");
+    kani::cover!(closed & (g == 8) & (n == 256), "eight closed doublings");
+}
+
+/// Every list of zero to four generations, including ties. Maximality and membership
+/// specify the newest independently of the filter/max used by the production code.
+#[kani::proof]
+#[kani::unwind(6)]
+fn connection_point_halving_selects_every_newest_row_and_no_original() {
+    use crate::draw::conn_points::layout::{halving_picks, newest_generation};
+    let values: [u8; 4] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= values.len());
+    let gens = &values[..len];
+    let newest = newest_generation(gens);
+    let mask = halving_picks(gens);
+    assert_eq!(mask.len(), len);
+    match newest {
+        None => {
+            assert!(gens.iter().all(|g| *g == 0));
+        }
+        Some(g) => {
+            assert!(g > 0 && gens.contains(&g) && gens.iter().all(|other| *other <= g));
+        }
+    }
+    for (g, picked) in gens.iter().zip(&mask) {
+        assert_eq!(*picked, *g > 0 && Some(*g) == newest);
+    }
+    kani::cover!((len == 0) & newest.is_none(), "empty edge");
+    kani::cover!((len == 4) & newest.is_none(), "originals alone");
+    kani::cover!((len == 4) & (values == [255, 0, 254, 255]), "two newest rows separated by survivors");
+}
+
+#[kani::proof]
+fn connection_point_rows_and_parts_convert_without_wrap() {
+    use crate::draw::conn_refs::{index_of, part_of, row_number};
+    let ix: u32 = kani::any();
+    let row = row_number(ix);
+    let part = part_of(ix);
+    assert_eq!(row.map(u64::from), (ix < u32::MAX).then(|| u64::from(ix) + 1));
+    assert_eq!(part.map(u64::from), (ix <= u32::MAX - 100).then(|| u64::from(ix) + 100));
+    assert!(part.is_none_or(|p| index_of(p) == Some(ix)));
+    let p: u32 = kani::any();
+    let back = index_of(p);
+    assert_eq!(back.is_some(), p >= 100);
+    assert!(back.is_none_or(|i| part_of(i) == Some(p)));
+    kani::cover!((part == Some(100)) & (row == Some(1)), "first row");
+    kani::cover!(part == Some(u32::MAX), "last encodable part");
+    kani::cover!((ix == u32::MAX - 99) & part.is_none(), "first unencodable part");
+    kani::cover!(row == Some(u32::MAX), "last encodable row number");
+    kani::cover!((ix == u32::MAX) & row.is_none(), "unencodable row number");
+    kani::cover!((p == 99) & back.is_none(), "last non-row part");
+}
+
+/// The rank of any u32 row after up to four strictly increasing removals.
+#[kani::proof]
+#[kani::unwind(6)]
+fn connection_point_gap_closing_subtracts_exactly_the_earlier_removals() {
+    use crate::draw::conn_points::layout::close_gaps;
+    let values: [u32; 4] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= values.len());
+    let removed = &values[..len];
+    kani::assume(removed.windows(2).all(|p| p[0] < p[1]));
+    let ix: u32 = kani::any();
+    let after = close_gaps(removed, ix);
+    assert_eq!(after.is_none(), removed.contains(&ix));
+    if let Some(rank) = after {
+        let before = removed.iter().filter(|r| **r < ix).count();
+        assert_eq!(u64::from(rank) + before as u64, u64::from(ix));
+    }
+    kani::cover!((len == 0) & (after == Some(u32::MAX)), "unmodified last index");
+    kani::cover!((ix == u32::MAX) & after.is_none(), "last index removed");
+    kani::cover!((len == 4) & (ix == u32::MAX) & (after == Some(u32::MAX - 4)), "four earlier gaps");
+}
+
+/// From a four-row section, every subset leaves the survivors contiguous and in order:
+/// a surviving row's new index is the population of the surviving bits below it.
+#[kani::proof]
+#[kani::unwind(6)]
+fn connection_point_gap_closing_keeps_dense_sections_dense() {
+    use crate::draw::conn_points::layout::close_gaps;
+    let mask: u8 = kani::any();
+    kani::assume(mask < 16);
+    let mut removed = [0u32; 4];
+    let mut len = 0;
+    for ix in 0..4 {
+        if mask & (1 << ix) != 0 {
+            removed[len] = ix;
+            len += 1;
+        }
+    }
+    let ix: u32 = kani::any();
+    kani::assume(ix < 4);
+    let bit = 1u8 << ix;
+    let got = close_gaps(&removed[..len], ix);
+    let rank = (!mask & (bit - 1)).count_ones();
+    assert_eq!(got, (mask & bit == 0).then_some(rank));
+    kani::cover!((mask == 15) & got.is_none(), "all rows removed");
+    kani::cover!((mask == 0) & (got == Some(3)), "all rows retained");
+    kani::cover!((mask == 0b0101) & (ix == 3) & (got == Some(1)), "alternating holes");
+}
+
+/// Arbitrary ordered, finite nonnegative distances along an open edge.
+#[kani::proof]
+fn connection_point_open_middle_is_between_its_ends() {
+    use crate::draw::conn_points::layout::portion_middle;
+    let (a, b): (f64, f64) = kani::any();
+    kani::assume(0.0 <= a && a <= b && b.is_finite());
+    let middle = portion_middle(a, b);
+    assert!(a <= middle && middle <= b);
+    kani::cover!((a < middle) & (middle < b), "strictly interior");
+    kani::cover!((a == 0.0) & (b.to_bits() == 1) & (middle == 0.0), "half a subnormal rounds to the endpoint");
+}
+
+/// Independent exact oracle on a one-inch circumference in sixteenths of an inch.
+/// Twice the midpoint measures the whole forward arc even for an odd number of ticks.
+#[kani::proof]
+fn connection_point_closed_middle_bisects_the_forward_arc() {
+    use crate::draw::conn_points::layout::closed_middle;
+    let (start, end): (u8, u8) = kani::any();
+    kani::assume(start < 16 && end < 16);
+    let (a, b, l) = (u32::from(start), u32::from(end), 16);
+    let twice = if a < b { a + b } else { a + b + l };
+    let expected = if twice >= 2 * l { twice - 2 * l } else { twice };
+    let middle = closed_middle(f64::from(start) / 16.0, f64::from(end) / 16.0, 1.0);
+    assert_eq!(middle * 32.0, f64::from(expected));
+    assert!((0.0..1.0).contains(&middle));
+    kani::cover!((a < b) & (expected % 2 == 1), "half a tick on a forward arc");
+    kani::cover!((a > b) & (middle == 0.0), "wrap exactly to the start");
+    kani::cover!((a > b) & (twice > 2 * l), "wrap past the start");
+    kani::cover!((a == b) & (middle > 0.0), "halfway round a whole turn");
+}
+
+/// All binary64 endpoints on a unit circumference, including places next to the seam
+/// and subnormals. On the wrapping arc either side of zero can contain the midpoint.
+#[kani::proof]
+fn connection_point_closed_middle_stays_on_the_unit_arc() {
+    use crate::draw::conn_points::layout::closed_middle;
+    let (a, b): (f64, f64) = kani::any();
+    kani::assume((0.0..1.0).contains(&a) && (0.0..1.0).contains(&b));
+    let middle = closed_middle(a, b, 1.0);
+    assert!((0.0..1.0).contains(&middle));
+    if a < b {
+        assert!(a <= middle && middle <= b);
+    } else if b < a {
+        assert!(a <= middle || middle <= b);
+    }
+    kani::cover!((b < a) & (middle > a), "before the seam");
+    kani::cover!((b < a) & (middle < b), "past the seam");
+    kani::cover!((b.to_bits() == 1) & (a == 0.0) & (middle == 0.0), "subnormal arc");
+}
+
+/// The only point types eligible to double are 0 and 2.
+#[kani::proof]
+#[kani::unwind(5)]
+fn connection_point_kind_is_shared_by_all_eligible_points() {
+    use crate::draw::conn_points::layout::common_kind;
+    let two: [bool; 3] = kani::any();
+    let kinds = two.map(|is_two| if is_two { 2.0 } else { 0.0 });
+    let len: usize = kani::any();
+    kani::assume(len <= kinds.len());
+    let common = common_kind(&kinds[..len]);
+    assert_eq!(common, if len > 0 && two[..len].iter().all(|t| *t) { 2.0 } else { 0.0 });
+    kani::cover!((len == 0) & (common == 0.0), "empty edge");
+    kani::cover!((len == 3) & two[0] & !two[2] & (common == 0.0), "mixed types");
+    kani::cover!((len == 3) & (common == 2.0), "shared bidirectional type");
+}
+
+#[kani::proof]
+fn connection_point_outward_rotates_the_tangent_by_the_winding() {
+    use crate::draw::conn_points::layout::outward;
+    let (x, y, area): (f64, f64, f64) = kani::any();
+    kani::assume(x.is_finite() && y.is_finite() && area.is_finite());
+    let (nx, ny) = outward((x, y), area);
+    let sign = 1u64 << 63;
+    assert_eq!(nx.to_bits(), y.to_bits() ^ if area < 0.0 { sign } else { 0 });
+    assert_eq!(ny.to_bits(), x.to_bits() ^ if area < 0.0 { 0 } else { sign });
+    kani::cover!((area > 0.0) & (nx > 0.0), "counterclockwise");
+    kani::cover!((area < 0.0) & (ny > 0.0), "clockwise");
+    kani::cover!((area == 0.0) & (ny.to_bits() == sign), "zero area takes the nonnegative branch");
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn connection_point_share_text_of_zero_or_one_uses_the_axis_or_constant() {
+    use crate::draw::conn_points::layout::share_text;
+    let axis = if kani::any() { "Width" } else { "Height" };
+    assert!(share_text(axis, 0.0).is_none());
+    let one = share_text(axis, 1.0);
+    assert_eq!(one.as_deref(), Some(axis));
+    kani::cover!(one.as_deref() == Some("Width"), "whole width");
+    kani::cover!(one.as_deref() == Some("Height"), "whole height");
+}
+
+/// The numeric factor used by share_text, including exact decimal ties. These inputs
+/// are dyadic so the true nearest billionth is determined entirely by integer arithmetic.
+#[kani::proof]
+fn connection_point_fractional_share_text_rounds_to_the_nearest_billionth() {
+    use crate::draw::conn_points::layout::rounded;
+    let n: u8 = kani::any();
+    let k = f64::from(n) / 1024.0;
+    let billionths = (u64::from(n) * 1_000_000_000 + 512) / 1024;
+    let expected = billionths as f64 / 1.0e9;
+    let got = rounded(k);
+    assert_eq!(got, expected);
+    kani::cover!(got == k, "exact at nine decimal places");
+    kani::cover!((n == 3) & (got > k), "exact half-billionth tie rounds up");
 }

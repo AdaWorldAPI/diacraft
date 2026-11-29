@@ -32,23 +32,34 @@
 
 use std::path::Path;
 
-/// Vendor product and company names, lowercase, matched case-insensitively as whole words.
-pub const DENY: &[&str] = &["microsoft", "visio", "lucidchart", "lucid"];
+/// Vendor product and company names, lowercase, matched case-insensitively as whole words. `draw.io` and `diagrams.net` are here (owner, 2026-11-26: the Open dialog's
+/// filter names draw.io diagrams, once the terms of the name were read): they match with the dot, so the extension `drawio` is no hit, and they may be named only in the uses of
+/// [`PRODUCT_USES`], in a page of the site ([`SITE_PAGE_NAMES`]) and in the comparison's files ([`COMPARISON_FILES`]).
+pub const DENY: &[&str] = &["microsoft", "visio", "lucidchart", "lucid", "draw.io", "diagrams.net"];
 
 /// The names of [`DENY`] that a page of the website may hold anywhere and in any words (owner, 2026-11-25: "Yes use it for SEO with no restrictions", a ruling for the site's pages
-/// only): the product's name. In a page ([`is_site_page`]) it is no hit; the company's name and the other vendors' still are, outside the trademark notice. The product's name stays
-/// a hit in every other file (the site's style, script and data, the docs' text files, the program) and in a file's name.
-pub const SITE_PAGE_NAMES: [&str; 1] = ["visio"];
+/// only): the product's name, and the name of the tool the feature comparison page sets DiaCraft beside (`draw.io`, which that page has named). In a page ([`is_site_page`])
+/// they are no hit; the company's name and the other vendors' still are, outside the trademark notice. The names stay a hit in every other file (the site's style, script and data, the
+/// docs' text files, the program) and in a file's name.
+pub const SITE_PAGE_NAMES: [&str; 2] = ["visio", "draw.io"];
+
+/// The files that hold the comparison of the tools DiaCraft is set beside: the data of the feature comparison page and the program that makes the page. They name the tools
+/// they compare, so the names of [`COMPARED_NAMES`] are no hit in them.
+pub const COMPARISON_FILES: [&str; 2] = ["docs/parity-matrix.toml", "xtask/src/site/compare.rs"];
+
+/// The names of [`DENY`] that [`COMPARISON_FILES`] may hold anywhere: the tool the comparison names besides the reference product.
+pub const COMPARED_NAMES: [&str; 1] = ["draw.io"];
 
 /// Whether `path` (from the repository's root) is a page of the website: an `.html` file under `site/`.
 pub fn is_site_page(path: &str) -> bool {
     path.starts_with("site/") && path.ends_with(".html")
 }
 
-/// The names of [`DENY`] that are hits in the file `path`: every one, but the [`SITE_PAGE_NAMES`] in a page of the website.
+/// The names of [`DENY`] that are hits in the file `path`: every one, but the [`SITE_PAGE_NAMES`] in a page of the website and the [`COMPARED_NAMES`] in a file of the comparison.
 pub fn denied_in(path: &str) -> Vec<&'static str> {
     let page = is_site_page(path);
-    DENY.iter().copied().filter(|name| !(page && SITE_PAGE_NAMES.contains(name))).collect()
+    let comparison = COMPARISON_FILES.contains(&path);
+    DENY.iter().copied().filter(|name| !((page && SITE_PAGE_NAMES.contains(name)) || (comparison && COMPARED_NAMES.contains(name)))).collect()
 }
 
 /// Marks a line that keeps a name on purpose.
@@ -57,9 +68,9 @@ const ALLOW: &str = "brand-ok";
 /// The notice, the same words wherever it is: NOTICE, the About box and the footer of the site's pages. Its first sentence is the trademark line it began with (an allowed use of the
 /// product's name); the sentences after it say that OpenDocument Format is an OASIS Standard, that LibreOffice and OpenOffice are registered trademarks of their owners (owner, 2026-11-23),
 /// whose marks ArchiMate (owner, 2026-11-25), UML and BPMN are (the architecture page names the three), that draw.io is a registered trademark of draw.io Ltd (0.2.4: the public text says
-/// the files DiaCraft writes are being tested by opening them in draw.io), and that DiaCraft is not affiliated with or endorsed by the seven owners. None of the
-/// names after the first sentence is in [`DENY`]: they pass anywhere, and the notice says whose they are. The whole of it is the allowed text, in one line of each file, so that the export's
-/// allowlist keeps it.
+/// the files DiaCraft writes are being tested by opening them in draw.io; wherever DiaCraft names draw.io its notice says whose mark it is and that its owner does not make or
+/// endorse DiaCraft), and that DiaCraft is not affiliated with or endorsed by the seven owners. Only the names of [`DENY`] are denied: they pass in this text, and
+/// the notice says whose they are. The whole of it is the allowed text, in one line of each file, so that the export's allowlist keeps it.
 pub const TRADEMARK: &str = "Visio is a trademark of the Microsoft group of companies. OpenDocument Format (ODF) is an OASIS Standard. LibreOffice is a registered trademark of The Document Foundation. OpenOffice and Apache OpenOffice are registered trademarks of The Apache Software Foundation. ArchiMate is a registered trademark of The Open Group. UML and BPMN are trademarks of the Object Management Group. draw.io is a registered trademark of draw.io Ltd. DiaCraft is not affiliated with or endorsed by Microsoft, OASIS, The Document Foundation, The Apache Software Foundation, The Open Group, the Object Management Group or draw.io Ltd.";
 
 /// The notice of the feature comparison page, in one line of its body beside the footer's: the first sentence of the footer's, the marks of the two other tools compared, and that DiaCraft is
@@ -70,6 +81,8 @@ pub const COMPARE_NOTICE: &str = "Visio is a trademark of the Microsoft group of
 const SAVE_KINDS: &str = "crates/ui-egui/src/save_kinds.rs";
 /// The desktop app's Open dialog.
 const OPEN_DIALOG: &str = "apps/diacraft/src/dialogs.rs";
+/// The engine's file commands (the params doc of `file.open`).
+const FILE_COMMANDS: &str = "crates/engine/src/cmd/file.rs";
 /// The command line's help.
 const CLI_HELP: &str = "apps/diacraft-cli/src/help/text.rs";
 /// The About box.
@@ -116,6 +129,10 @@ pub const PRODUCT_USES: &[(&str, &str)] = &[
     (SAVE_KINDS, "Visio Template (.vstx)"),
     (SAVE_KINDS, "Visio Macro-Enabled Template (.vstm)"),
     (OPEN_DIALOG, "Visio and OpenDocument drawings, stencils and templates"),
+    // The owner, 2026-11-26 (read, Q1 settled): the Open dialog's filter for draw.io diagrams, and the words of `file.open`'s params doc that say what it opens
+    // (the terms of the name: text that says truthfully that DiaCraft works with draw.io's files).
+    (OPEN_DIALOG, "draw.io diagrams (*.drawio, *.dio)"),
+    (FILE_COMMANDS, "a draw.io diagram (.drawio or .dio"),
     (CLI_HELP, "the Visio types .vsdx, .vsdm, .vssx, .vssm, .vstx and .vstm"),
     // The lists of the formats DiaCraft opens and saves, in the docs. The site's pages need none since the owner's ruling of 2026-11-25
     // ([`SITE_PAGE_NAMES`]): a page may name the product anywhere, and the notice in its footer, which names the company too, is the one
@@ -489,16 +506,18 @@ fn scan_rust(src: &str, allowed: &[&str], denied: &[&'static str]) -> Vec<(usize
     out
 }
 
+/// Whether `term` occurs in `lower` (already in lower case) as a whole word: no letter or digit beside it, and a name that holds a dot (`draw.io`) is one word, so the extension `drawio`
+/// and a word that only ends the same way (`withdraw.io`) are not it. The site's check ([`crate`]'s `site` module) judges its files by this too.
+pub fn has_word(lower: &str, term: &str) -> bool {
+    let b = lower.as_bytes();
+    let word = |c: Option<&u8>| c.is_some_and(u8::is_ascii_alphanumeric);
+    lower.match_indices(term).any(|(i, _)| !word(i.checked_sub(1).and_then(|j| b.get(j))) && !word(b.get(i + term.len())))
+}
+
 /// The `terms` (lowercase) that occur in `text` as whole words, ignoring case.
 fn terms_in(text: &str, terms: &[&'static str]) -> Vec<&'static str> {
     let lower = text.to_ascii_lowercase();
-    let b = lower.as_bytes();
-    let word = |c: Option<&u8>| c.is_some_and(u8::is_ascii_alphanumeric);
-    terms
-        .iter()
-        .copied()
-        .filter(|t| lower.match_indices(t).any(|(i, _)| !word(i.checked_sub(1).and_then(|j| b.get(j))) && !word(b.get(i + t.len()))))
-        .collect()
+    terms.iter().copied().filter(|t| has_word(&lower, t)).collect()
 }
 
 fn short(s: &str) -> String {

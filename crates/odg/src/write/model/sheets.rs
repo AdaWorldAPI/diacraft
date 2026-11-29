@@ -225,12 +225,12 @@ fn uri_of<'a>(name: &str, bindings: &'a Bindings) -> Option<&'a str> {
 }
 
 /// Row 0 of the sheet's section `section`: the row a common style's paragraph or text properties are read into.
-fn row_zero<'a>(sheet: &'a Sheet, section: &str) -> Option<&'a Row> {
+pub(in crate::write) fn row_zero<'a>(sheet: &'a Sheet, section: &str) -> Option<&'a Row> {
     sheet.sections.iter().filter(|s| s.name.as_str() == section).flat_map(|s| s.rows.iter()).find(|r| r.ix == Some(0)).map(|r| &**r)
 }
 
 /// The `style:font-face` a family is declared by among the faces the `.odg` reader kept (its `style:name`), for a face the text cells name.
-fn face_named(doc: &Document, family: &str) -> Option<String> {
+pub(in crate::write) fn face_named(doc: &Document, family: &str) -> Option<String> {
     let unquoted = |s: &str| s.trim().trim_matches(|c| c == '\'' || c == '"').to_owned();
     doc.fonts.iter().filter_map(|face| face.ext.get().map(|d| &d.odf)).find_map(|kept| {
         let name = kept.raw.iter().find(|(k, _)| local(k) == "name").map(|(_, v)| v)?;

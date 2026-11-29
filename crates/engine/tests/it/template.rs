@@ -836,9 +836,11 @@ fn a_built_in_stencil_a_template_left_out_opens_by_id_and_its_masters_drop_by_na
     let again = run(&mut s, "stencil.open", json!({"id": "flowchart"}));
     assert_eq!(again["already_open"], true);
     assert_eq!(open_stencils(&mut s), ["basic", "arrows", "flowchart"]);
-    // A built-in stencil still has no close: the window's own rows have no close control, and a template decides which are open.
-    let msg = refusal(&mut s, "stencil.close", json!({"id": "basic"}));
-    assert!(msg.contains("built-in"), "{msg}");
+    // A built-in stencil closes as a stencil file does, and opens again at the end.
+    run(&mut s, "stencil.close", json!({"id": "basic"}));
+    assert_eq!(open_stencils(&mut s), ["arrows", "flowchart"]);
+    run(&mut s, "stencil.open", json!({"id": "basic"}));
+    assert_eq!(open_stencils(&mut s), ["arrows", "flowchart", "basic"]);
 }
 
 #[test]
@@ -862,12 +864,13 @@ fn the_stencil_commands_refuse_what_they_cannot_do_and_a_failed_batch_puts_the_w
             "command.batch",
             &json!({"commands": [
                 {"command": "stencil.open", "params": {"id": "flowchart"}},
+                {"command": "stencil.close", "params": {"id": "basic"}},
                 {"command": "stencil.close", "params": {"id": "file-9"}},
             ]}),
         )
         .unwrap_err();
     assert!(e.to_string().contains("file-9"), "{e}");
-    assert_eq!(run(&mut s, "stencil.list", json!({})), before, "the stencil the batch opened is not open");
+    assert_eq!(run(&mut s, "stencil.list", json!({})), before, "the stencil the batch opened is not open, and the one it closed is");
 }
 
 // ---- Save As a stencil of the masters a drawing from a template uses ---------------------------------------------------------------------

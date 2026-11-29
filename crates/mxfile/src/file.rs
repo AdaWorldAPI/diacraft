@@ -78,7 +78,8 @@ pub struct PageSource {
     pub graph: Graph,
 }
 
-/// Reads the file in `bytes` page by page, within the read's limits, and hands each page to `each` as it is read, so that what is held is one page. This is the front of
+/// Reads the file in `bytes` page by page, within the read's limits, and hands each page to `each` as it is read, with the file's own properties (they are read from the `mxfile`
+/// element's start tag when the first page is reached, so that a page's placeholders can look them up), so that what is held is one page. This is the front of
 /// [`read`](crate::read): the size of the file, the sniff (a library, an image and anything else are refused or declined in words), the encoding, and the
 /// walk. It gives the file's own properties, after its pages. **A page with no model is a [`PageSource`] with the defaults and no cell.**
 ///
@@ -87,7 +88,7 @@ pub struct PageSource {
 pub fn read_sources(
     bytes: &[u8],
     reading: &mut Reading<'_>,
-    mut each: impl FnMut(&mut Reading<'_>, PageSource) -> Result<(), DrawioError>,
+    mut each: impl FnMut(&mut Reading<'_>, &Mxfile, PageSource) -> Result<(), DrawioError>,
 ) -> Result<Mxfile, DrawioError> {
     let limits = reading.limits;
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
@@ -121,11 +122,20 @@ pub fn read_sources(
             ),
         ));
     }
-    let walked = decode::walk(bytes, kind, reading, |reading, page| {
+    let mut file: Option<Mxfile> = None;
+    let none = Mxfile::default();
+    let walked = decode::walk(bytes, kind, reading, |reading, head, page| {
+        if file.is_none() {
+            file = Some(mxfile_of(head, reading)?);
+        }
         let source = page_source(page, reading)?;
-        each(reading, source)
+        each(reading, file.as_ref().unwrap_or(&none), source)
     })?;
-    mxfile_of(walked.head.as_ref(), reading)
+    match file {
+        Some(file) => Ok(file),
+        // A file with no page: its properties are still its own.
+        None => mxfile_of(walked.head.as_ref(), reading),
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------ the file

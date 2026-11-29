@@ -50,7 +50,7 @@ pub fn legacy_font_size(value: &str) -> Option<i32> {
 
 /// The first family of a `font-family` list or of a `face`: the name up to the first comma outside quotes, quotes removed, at most [`MAX_FAMILY_CHARS`] characters; `None` when
 /// there is none.
-pub(super) fn first_family(value: &str) -> Option<Arc<str>> {
+pub(crate) fn first_family(value: &str) -> Option<Arc<str>> {
     let text = value.trim();
     let name = match text.chars().next() {
         Some(quote @ ('"' | '\'')) => {
@@ -261,7 +261,7 @@ fn function_colour(args: &str) -> Option<Rgb> {
 
 /// The address of a link, as S-R25 keeps it: with the white space browsers ignore taken out (the ends, and tabs and line feeds inside, so that `java<tab>script:` is what it is),
 /// an `http:`, `https:` or `mailto:` address, or `data:page/id,` and a page's id. `None` for any other scheme, for no scheme, and for an address past [`MAX_LINK_BYTES`].
-pub(super) fn link_of(href: &str) -> Option<Link> {
+pub(crate) fn link_of(href: &str) -> Option<Link> {
     if href.len() > MAX_LINK_BYTES.saturating_mul(2) {
         return None;
     }

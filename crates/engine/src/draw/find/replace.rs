@@ -8,7 +8,8 @@
 //!
 //! * *Text*: one pass over the shape's parts ([`rewrite_parts`]). The characters outside the matches stay in their runs; the text that replaces a match joins the run of
 //!   the match's first character, as `shape.set_text`'s range does; a match across runs takes the characters of the later runs out of them; the
-//!   markers and the fields stay where they are. A match that touches what a field shows is left.
+//!   markers and the fields stay where they are. A match that touches what a field shows is left. **A shape that shows its master's text** is given a `Text` of its own, made
+//!   of the master's parts with the change in them, as `shape.set_text`'s range does; the master and the other shapes that show its text are not written.
 //! * *Name*: the shape's `Name` (and its `NameU` when it was the same). The new name must be one a name may be ([`diacraft_doc::check_text`]).
 //! * *Shape data and user-defined cells*: the cell's `Value`. A quoted-string formula stays a quoted-string formula with the new text, a constant stays a constant (and
 //!   must still read as text, not as a number), and a cell a formula works out is left. A cell with `GUARD` on it is left.
@@ -21,14 +22,18 @@
 
 use std::sync::Arc;
 
-use diacraft_doc::{CellAddr, CellEdit, CellWrite, Document, Owner, ShapeRef, SheetRef, TextPart, Value, WriteOrigin, WriteOutcome};
+use diacraft_doc::{
+    CellAddr, CellEdit, CellWrite, Document, Ext, OdfText, Owner, RawNode, ShapeRef, SheetRef, TextPart, Value, WriteOrigin, WriteOutcome,
+};
 
 use super::pattern::{Pattern, Refused, Work};
-use super::source::{CellHow, How, Kind, Source, Why, Within, quoted, sources, stays_text};
-use super::walk::{Flow, Scope, walk};
+use super::source::{CellHow, How, Kind, Source, Why, Within, master_text_of, quoted, sources, stays_text};
+use super::walk::{Flow, Scope, Visit, walk};
 use super::{Cursor, MAX_FIND_STEPS, MAX_REPLACEMENTS, Spot, check_scope, too_big};
 use crate::draw::settle::settle_cells_on_pages;
-use crate::draw::{MAX_TEXT_CHARS, Problem, kept_text, shape_mut};
+use crate::draw::text_edit::{kept_over, shows_something};
+use crate::draw::worked::Worked;
+use crate::draw::{MAX_TEXT_CHARS, Problem, shape_mut};
 
 /// The most skipped matches a result lists: the count is exact.
 pub const MAX_SKIPPED_LISTED: usize = 100;
@@ -37,7 +42,7 @@ pub const MAX_SKIPPED_LISTED: usize = 100;
 /// Every text a replacement makes is held to a text's longest (`MAX_TEXT_CHARS`) on its own, which is not a cap on the drawing: a Replace All across 76,000 shapes by a long text is 76,000
 /// times that. The process's memory budget (`memory.rs`) is judged by `Session::edit_if` **after** the edit has made its copy, so it cannot refuse what the plan has not counted: the plan charges
 /// the bytes of every text, name and cell it will make **before it makes it**, and refuses in words past this. What is counted is an upper bound: the whole text the match is in, and the
-/// replacement once for each match.
+/// replacement once for each match. Every rewritten text is charged the parts its planned copy retains (`charge_copy`).
 pub const MAX_REWRITE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// What a planned place and each of its matches cost in the plan itself, beside the text: charged with it.
@@ -45,14 +50,13 @@ const PLACE_BYTES: u64 = 192;
 const MATCH_BYTES: u64 = 16;
 
 /// Takes `bytes` off the budget of the text one replacement may write: `Err` in words when that passes [`MAX_REWRITE_BYTES`].
-fn charge_bytes(spent: &mut u64, bytes: u64) -> Result<(), Problem> {
-    *spent = spent.saturating_add(bytes);
-    if *spent > MAX_REWRITE_BYTES {
-        return Err(Problem::failed(format!(
+fn charge_bytes(remaining: &mut u64, bytes: u64) -> Result<(), Problem> {
+    *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
+        Problem::failed(format!(
             "this replacement would write more than {} MiB of text (the budget of one replacement): replace in the selection or on one page, or by shorter text",
             MAX_REWRITE_BYTES >> 20
-        )));
-    }
+        ))
+    })?;
     Ok(())
 }
 
@@ -63,6 +67,46 @@ fn bound_of(src: &Source<'_>, matches: usize, with: &str) -> u64 {
         .saturating_add(bytes(matches).saturating_mul(bytes(with.len())))
         .saturating_add(PLACE_BYTES)
         .saturating_add(bytes(matches).saturating_mul(MATCH_BYTES))
+}
+
+#[cfg(any(test, kani))]
+thread_local! {
+    static MARKUP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Admit a whole sibling slice before letting its caller visit the first item.
+fn charged_items<'a, T>(remaining: &mut u64, items: &'a [T]) -> Result<std::slice::Iter<'a, T>, Problem> {
+    charge_bytes(remaining, std::mem::size_of_val(items) as u64)?;
+    Ok(items.iter())
+}
+
+/// Charge the planned copy of a text's parts and retained markup. The strings are shared. Charge each sibling list by length before visiting it,
+/// keeping one iterator per open level even for a wide element.
+fn charge_copy(remaining: &mut u64, parts: &[TextPart]) -> Result<(), Problem> {
+    let parts = charged_items(remaining, parts)?;
+    let mut open = Vec::new();
+    for part in parts {
+        let root = match part {
+            TextPart::Raw(node) => node,
+            TextPart::OdfRaw(node) | TextPart::NativeRaw(node) => node.as_ref(),
+            _ => continue,
+        };
+        open.push(charged_items(remaining, std::slice::from_ref(root))?);
+        while let Some(siblings) = open.last_mut() {
+            let Some(node) = siblings.next() else {
+                open.pop();
+                continue;
+            };
+            #[cfg(any(test, kani))]
+            MARKUP_VISITS.set(MARKUP_VISITS.get() + 1);
+            if let RawNode::Element(element) = node
+                && !element.children.is_empty()
+            {
+                open.push(charged_items(remaining, &element.children)?);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A match that was left, with why.
@@ -104,8 +148,40 @@ struct PlacePlan {
     how: How,
     /// The matches to replace, in order.
     apply: Vec<(usize, usize)>,
-    /// The place's new text, for a name or a cell; a text is rebuilt from its parts.
+    /// The place's new text, for a name or a cell.
     new_text: Option<String>,
+    /// What a text becomes, for a text.
+    block: Option<Block>,
+}
+
+/// What a shape's text becomes.
+struct Block {
+    /// The parts, with the matches replaced.
+    parts: Vec<TextPart>,
+    /// The ODF data of the shape's own text, which goes with it, as `set_text_range`'s does: the writer matches the file's paragraphs to the new ones by content. A text taken from the master
+    /// starts with none.
+    ext: Ext<OdfText>,
+    /// With no parts left, whether the shape has a master's text that an empty text of its own overrides.
+    over_master: bool,
+}
+
+/// What the text of the shape in `visit` becomes once `applied` (matches of `src`, its text) are replaced by `with`.
+fn rewritten<'a>(
+    worked: &Worked<'a>,
+    visit: &Visit<'a, '_>,
+    src: &Source<'a>,
+    applied: &[(usize, usize)],
+    with: &str,
+    work: &mut Work,
+) -> Result<Block, Refused> {
+    let parts = rewrite_parts(src.parts, applied, with);
+    if src.inherited {
+        return Ok(Block { parts, ext: Ext::default(), over_master: true });
+    }
+    let ext = visit.shape.text.as_ref().map(|text| text.ext.clone()).unwrap_or_default();
+    // Asked of the search's reader, which maps each master once, and only when nothing is left of the text.
+    let over_master = parts.is_empty() && master_text_of(worked, visit, work)?.is_some_and(|master| shows_something(&master.parts));
+    Ok(Block { parts, ext, over_master })
 }
 
 /// What is to be written to one shape.
@@ -236,8 +312,8 @@ type Left = Vec<(usize, usize, Why)>;
 /// What a place's plan is: the matches to replace, those left with why, and the new text of a name or a cell.
 type Planned = (Vec<(usize, usize)>, Left, Option<String>);
 
-/// A place's matches, split into those to replace and those left, with the bytes of what is to be written charged to `spent` before any of it is made.
-fn plan_place(src: &Source<'_>, matches: Vec<(usize, usize)>, with: &str, spent: &mut u64) -> Result<Planned, Problem> {
+/// A place's matches, split into those to replace and those left, with the bytes charged against the remaining budget before any of the text is made.
+fn plan_place(src: &Source<'_>, matches: Vec<(usize, usize)>, with: &str, remaining: &mut u64) -> Result<Planned, Problem> {
     let with_chars = with.chars().count();
     let old = src.text.chars().count();
     let all_left = |why: Why, matches: Vec<(usize, usize)>| -> Result<Planned, Problem> {
@@ -266,7 +342,8 @@ fn plan_place(src: &Source<'_>, matches: Vec<(usize, usize)>, with: &str, spent:
                 return Ok((Vec::new(), left, None));
             }
             if !apply.is_empty() {
-                charge_bytes(spent, bound_of(src, apply.len(), with))?;
+                charge_bytes(remaining, bound_of(src, apply.len(), with))?;
+                charge_copy(remaining, src.parts)?;
             }
             Ok((apply, left, None))
         }
@@ -274,7 +351,7 @@ fn plan_place(src: &Source<'_>, matches: Vec<(usize, usize)>, with: &str, spent:
             if grown(&matches) > diacraft_doc::MAX_NAME_CHARS {
                 return all_left(Why::NotAllowed, matches);
             }
-            charge_bytes(spent, bound_of(src, matches.len(), with))?;
+            charge_bytes(remaining, bound_of(src, matches.len(), with))?;
             let new = rebuilt(&src.text, &matches, with);
             if diacraft_doc::check_text(&new).is_err() {
                 return all_left(Why::NotAllowed, matches);
@@ -287,7 +364,7 @@ fn plan_place(src: &Source<'_>, matches: Vec<(usize, usize)>, with: &str, spent:
             if new_len > MAX_TEXT_CHARS && new_len > old {
                 return all_left(Why::TooLong, matches);
             }
-            charge_bytes(spent, bound_of(src, matches.len(), with))?;
+            charge_bytes(remaining, bound_of(src, matches.len(), with))?;
             let new = rebuilt(&src.text, &matches, with);
             let text_ok = crate::draw::text_edit::check_text(&new).is_ok();
             let reads_ok = *how == CellHow::Literal || stays_text(&new);
@@ -312,6 +389,18 @@ pub fn replace(
     within: Within,
     at: Option<(&Spot, usize, usize)>,
 ) -> Result<Replaced, Problem> {
+    replace_with_budget(doc, scope, pattern, with, within, at, MAX_REWRITE_BYTES)
+}
+
+fn replace_with_budget(
+    doc: &mut Document,
+    scope: &Scope,
+    pattern: &Pattern,
+    with: &str,
+    within: Within,
+    at: Option<(&Spot, usize, usize)>,
+    mut remaining: u64,
+) -> Result<Replaced, Problem> {
     check_scope(doc, scope)?;
     crate::draw::text_edit::check_text(with)?;
     let mut work = Work::new(MAX_FIND_STEPS);
@@ -319,29 +408,28 @@ pub fn replace(
     let mut skipped_all: Vec<Skipped> = Vec::new();
     let mut skipped_total = 0_usize;
     let mut planned = 0_usize;
-    // The bytes of text the plan will make, charged before each is made ([`MAX_REWRITE_BYTES`]).
-    let mut spent = 0_u64;
     let mut refusal: Option<Problem> = None;
     // The matches on locked layers are left, and counted: each shape by its own list, a member of a group by its own.
     let mut locks = crate::draw::layers::Locks::default();
     let mut locked = 0_usize;
     {
         let shared: &Document = doc;
-        let resolver = diacraft_doc::Resolver::new(shared);
+        let worked = Worked::new(shared);
         walk(shared, scope, &mut work, &mut |visit, work| {
             if let Some((spot, _, _)) = at
                 && (visit.page != spot.page || visit.shape.id != spot.id)
             {
                 return Ok(Flow::Next);
             }
-            let on_locked = match locks.of(shared, visit.page, visit.shape) {
+            let sheet = || SheetRef::Shape(ShapeRef { owner: Owner::Page(visit.page), path: visit.path.to_vec() });
+            let on_locked = match locks.of(&worked, visit.page, visit.shape, sheet) {
                 Ok(layer) => layer.is_some(),
                 Err(problem) => {
                     refusal = Some(problem);
                     return Ok(Flow::Stop);
                 }
             };
-            let list = sources(&resolver, visit, within, work)?;
+            let list = sources(&worked, visit, within, work)?;
             let mut places: Vec<PlacePlan> = Vec::new();
             for src in list {
                 if let Some((spot, _, _)) = at
@@ -375,7 +463,7 @@ pub fn replace(
                 let planned_place = if on_locked {
                     Ok((Vec::new(), matches.into_iter().map(|(s, e)| (s, e, Why::Locked)).collect(), None))
                 } else {
-                    plan_place(&src, matches, with, &mut spent)
+                    plan_place(&src, matches, with, &mut remaining)
                 };
                 let (apply, left, new_text) = match planned_place {
                     Ok(planned_place) => planned_place,
@@ -397,11 +485,11 @@ pub fn replace(
                     }
                 }
                 if !apply.is_empty() {
-                    let how = match &src.how {
-                        How::Text { .. } => How::Text { fields: Vec::new() },
-                        other => other.clone(),
+                    let (how, block) = match &src.how {
+                        How::Text { .. } => (How::Text { fields: Vec::new() }, Some(rewritten(&worked, visit, &src, &apply, with, work)?)),
+                        other => (other.clone(), None),
                     };
-                    places.push(PlacePlan { kind: src.kind, row: src.row.clone(), how, apply, new_text });
+                    places.push(PlacePlan { kind: src.kind, row: src.row.clone(), how, apply, new_text, block });
                 }
             }
             if !places.is_empty() {
@@ -435,9 +523,9 @@ pub fn replace(
     let mut cell_writes: Vec<(SheetRef, CellWrite)> = Vec::new();
     let mut touched: Vec<(SheetRef, CellAddr)> = Vec::new();
     let mut cell_places: Vec<(usize, usize)> = Vec::new();
-    for (shape_ix, plan) in plans.iter().enumerate() {
+    for (shape_ix, plan) in plans.iter_mut().enumerate() {
         let sheet_ref = ShapeRef { owner: Owner::Page(plan.page), path: plan.path.clone() };
-        for (place_ix, place) in plan.places.iter().enumerate() {
+        for (place_ix, place) in plan.places.iter_mut().enumerate() {
             match (&place.how, &place.new_text) {
                 (How::Name, Some(new)) => {
                     let shape = shape_mut(doc, plan.page, &plan.path).ok_or_else(|| Problem::failed("a shape went away"))?;
@@ -454,14 +542,10 @@ pub fn replace(
                     }
                 }
                 (How::Text { .. }, _) => {
-                    let Some(text) = doc.shape(&sheet_ref).and_then(|shape| shape.text.as_ref()) else { continue };
-                    let parts = rewrite_parts(&text.parts, &place.apply, with);
-                    // As `set_text_range`: the ODF data of the text goes with it, for the writer to match its paragraphs by content, and a text replaced to nothing stays an empty `Text`
-                    // of its own over a master's text.
-                    let ext = text.ext.clone();
-                    let kept = kept_text(doc, &sheet_ref, parts, ext);
+                    let Some(Block { parts, ext, over_master }) = place.block.take() else { continue };
                     let shape = shape_mut(doc, plan.page, &plan.path).ok_or_else(|| Problem::failed("a shape went away"))?;
-                    shape.text = kept;
+                    // A text replaced to nothing stays an empty `Text` of its own over a master's text.
+                    shape.text = kept_over(parts, ext, || over_master);
                     touched.push((SheetRef::Shape(sheet_ref.clone()), CellAddr::direct("TheText")));
                 }
                 (How::Cell { key, how }, Some(new)) => {
@@ -536,6 +620,8 @@ pub fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diacraft_doc::{RawAttrs, RawElement};
+    use diacraft_testkit::build::{DocBuilder, MasterBuilder, PageBuilder, ShapeBuilder};
 
     fn chars(s: &str) -> TextPart {
         TextPart::Chars(Arc::from(s))
@@ -543,6 +629,76 @@ mod tests {
 
     fn fld(s: &str) -> TextPart {
         TextPart::Fld { ix: 0, text: Arc::from(s) }
+    }
+
+    #[test]
+    fn inherited_markup_stops_at_the_first_child_list_that_will_not_fit() {
+        let element = |children| RawNode::Element(RawElement { name: Arc::from("keep"), attrs: RawAttrs::new(), children });
+        let leaf = RawNode::Comment(Arc::from("kept verbatim"));
+        let branch = element(vec![leaf.clone()]);
+        let parts =
+            vec![chars("a"), TextPart::Raw(element(vec![branch; 8])), TextPart::OdfRaw(Box::new(leaf.clone())), TextPart::NativeRaw(Box::new(leaf))];
+        let mut doc = DocBuilder::new()
+            .master(1, MasterBuilder::new().shape(ShapeBuilder::new(1).text_parts(parts.clone())))
+            .page(1, PageBuilder::new().shape(ShapeBuilder::new(1).master(1)))
+            .build();
+        let before = doc.clone();
+        let pattern = Pattern::parse("a", true, false).unwrap();
+        let base = PLACE_BYTES + MATCH_BYTES + 2 + std::mem::size_of_val(parts.as_slice()) as u64;
+        let node = size_of::<RawNode>() as u64;
+
+        // Only the root fits. Its eight children can be priced from their slice length, before reading a grandchild.
+        for (allowance, visits) in [(base + node, 1), (base - 1, 0)] {
+            MARKUP_VISITS.set(0);
+            let refused = replace_with_budget(&mut doc, &Scope::All, &pattern, "b", Within::TEXT, None, allowance).unwrap_err();
+            assert!(refused.message.contains("more than 64 MiB"));
+            assert_eq!(doc, before);
+            assert_eq!(MARKUP_VISITS.get(), visits, "markup nodes visited with {allowance} bytes left");
+        }
+
+        // The 17 nodes of the tree and the two boxed roots fit exactly. A single byte less must still refuse.
+        let fits = base + 19 * node;
+        assert!(replace_with_budget(&mut doc, &Scope::All, &pattern, "b", Within::TEXT, None, fits - 1).is_err());
+        assert_eq!(doc, before);
+        let done = replace_with_budget(&mut doc, &Scope::All, &pattern, "b", Within::TEXT, None, fits).unwrap();
+        assert_eq!((done.replaced, done.shapes), (1, 1));
+        let at = doc.find_shape(Owner::Page(1), 1).unwrap();
+        let mut expected = parts;
+        expected[0] = chars("b");
+        assert_eq!(doc.shape(&at).unwrap().text.as_ref().unwrap().parts, expected);
+        assert_eq!(doc.masters, before.masters);
+    }
+
+    #[test]
+    fn owned_parts_and_their_markup_count_for_each_planned_rewrite() {
+        let kept = RawNode::Element(RawElement {
+            name: Arc::from("keep"),
+            attrs: RawAttrs::from_pairs([("note", " untouched ")]),
+            children: vec![RawNode::Comment(Arc::from(" inside "))],
+        });
+        let mut parts = vec![TextPart::Cp(1); 8];
+        parts.extend([TextPart::NativeRaw(Box::new(kept)), fld("q"), chars("a")]);
+        let mut doc = DocBuilder::new()
+            .page(1, PageBuilder::new().shape(ShapeBuilder::new(1).text_parts(parts.clone())).shape(ShapeBuilder::new(2).text_parts(parts.clone())))
+            .build();
+        let before = doc.clone();
+        let field = Pattern::parse("q", true, false).unwrap();
+        let left = replace_with_budget(&mut doc, &Scope::All, &field, "b", Within::TEXT, None, 0).unwrap();
+        assert_eq!((left.replaced, left.skipped_total), (0, 2), "a field-only match makes no copy");
+        assert_eq!(doc, before);
+        let pattern = Pattern::parse("a", true, false).unwrap();
+        let per_shape = PLACE_BYTES + MATCH_BYTES + 3 + std::mem::size_of_val(parts.as_slice()) as u64 + 2 * size_of::<RawNode>() as u64;
+        let fits = 2 * per_shape;
+        let refused = replace_with_budget(&mut doc, &Scope::All, &pattern, "b", Within::TEXT, None, fits - 1).unwrap_err();
+        assert!(refused.message.contains("more than 64 MiB"));
+        assert_eq!(doc, before, "the first planned rewrite was not applied");
+        let done = replace_with_budget(&mut doc, &Scope::All, &pattern, "b", Within::TEXT, None, fits).unwrap();
+        assert_eq!((done.replaced, done.shapes), (2, 2));
+        *parts.last_mut().unwrap() = chars("b");
+        for id in [1, 2] {
+            let at = doc.find_shape(Owner::Page(1), id).unwrap();
+            assert_eq!(doc.shape(&at).unwrap().text.as_ref().unwrap().parts, parts);
+        }
     }
 
     /// What a list of parts shows: the characters and the fields' results.
@@ -661,3 +817,6 @@ mod tests {
         assert_eq!(left, [false, true, false, true, false, false]);
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

@@ -6,7 +6,9 @@
 //! trip then asks six things of the file:
 //!
 //! 1. **The parts that hold no edited sheet are the same bytes**, and the parts that hold one differ only inside the elements the edit reaches, which the edit names
-//!    ([`world::only_within`]: every element outside them has the same attributes and stands in the same order).
+//!    ([`world::only_within`]: every element outside them has the same attributes and stands in the same order). **One addition is a stencil save's own** (owner 2026-11-28):
+//!    a save into a `.vssx` or `.vssm` that changes it gives each master row that has no `Prompt` one, and the comparison accepts exactly that
+//!    ([`without_given_prompts`]) and nothing beside it.
 //! 2. **The file reads back the model that was saved**: every sheet of the document is equal, cell by cell, row by row (`IX`, `N`, `T`, `Del`), unknown attributes and elements included,
 //!    and, in a file that a writer made from the model (`.diacraft`, and a VSDX file made by Save As from a `.diacraft` file), **the place of each unknown node among the rows and sections**
 //!    for every command (the row and section commands; the cell commands). **A count is its own witness in this comparison** (a writer that left it stale
@@ -24,6 +26,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use diacraft_container::zip::Archive;
+use diacraft_doc::{Owner, SheetRef};
 use diacraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -664,8 +667,9 @@ fn reads_of(s: &mut Session, edit: &Edit) -> Vec<Value> {
 /// counts in step); without it the nodes and their order are (a splice keeps each node attached to the element that held the item it followed, which it finds by what the
 /// item holds, and a row that holds nothing is paired with any element that holds nothing, so the node may stand on either side of a row the edit put in; and the file read back counts
 /// the typed children before it again).
-fn agrees(saved: &mut Session, back: &mut Session, edit: &Edit, reads: &[Value], exact: bool) -> Result<(), String> {
-    let differ = sheets_differ(saved.document().unwrap(), back.document().unwrap(), exact);
+fn agrees(ext: &str, saved: &mut Session, back: &mut Session, edit: &Edit, reads: &[Value], exact: bool) -> Result<(), String> {
+    let held = saved.document().unwrap();
+    let differ = sheets_differ(held, &without_given_in(ext, back.document().unwrap(), held), exact);
     if !differ.is_empty() {
         return Err(format!("the file reads back other sheets than the ones that were saved:\n    {}", differ.join("\n    ")));
     }
@@ -683,6 +687,100 @@ fn agrees(saved: &mut Session, back: &mut Session, edit: &Edit, reads: &[Value],
         }
     }
     Ok(())
+}
+
+/// The masters index `after` a save of a file of the type `ext`, **without each `Prompt` a stencil save gave**, and how many were taken: a row that had none in
+/// `before`, and exactly the master's authored description (the alt text of its shape), else its name, as `saved`, the drawing that was saved, holds them. Everything else, a prompt of
+/// another value, one that changed or went, one in a file that is no stencil, stays for the comparison to find.
+fn without_given_prompts(ext: &str, before: &[u8], after: &[u8], saved: &diacraft_doc::Document) -> (Vec<u8>, usize) {
+    if !matches!(ext, "vssx" | "vssm") {
+        return (after.to_vec(), 0);
+    }
+    let rows = |bytes: &[u8]| -> Vec<(String, Option<String>)> {
+        let index = diacraft_opc::xml::parse(bytes).unwrap();
+        index.elements().filter(|e| e.is("Master")).map(|m| (m.attr("ID").unwrap().to_owned(), m.attr("Prompt").map(str::to_owned))).collect()
+    };
+    let had: BTreeMap<String, Option<String>> = rows(before).into_iter().collect();
+    let mut text = String::from_utf8(after.to_vec()).unwrap();
+    let mut taken = 0;
+    for (id, prompt) in rows(after) {
+        let Some(prompt) = prompt else { continue };
+        if had.get(&id) != Some(&None) || prompt != expected_prompt(saved, id.parse().unwrap()) {
+            continue;
+        }
+        let tag = text.find(&format!("<Master ID=\"{id}\"")).unwrap();
+        let end = tag + text[tag..].find('>').unwrap();
+        let escaped = prompt.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+        let attribute = format!(" Prompt=\"{escaped}\"");
+        if let Some(at) = text[tag..end].find(&attribute) {
+            text.replace_range(tag + at..tag + at + attribute.len(), "");
+            taken += 1;
+        }
+    }
+    (text.into_bytes(), taken)
+}
+
+/// The model a stencil file of the type `ext` reads as (`read`), without each `Prompt` its save gave: the model half of [`without_given_prompts`], by the same rule.
+fn without_given_in(ext: &str, read: &diacraft_doc::Document, saved: &diacraft_doc::Document) -> diacraft_doc::Document {
+    let mut out = read.clone();
+    if !matches!(ext, "vssx" | "vssm") {
+        return out;
+    }
+    for at in 0..out.masters.len() {
+        let Some(master) = out.masters.get_mut(at) else { continue };
+        let none_before = saved.master(master.id).is_some_and(|was| was.raw.get("Prompt").is_none());
+        if none_before && master.raw.get("Prompt") == Some(expected_prompt(saved, master.id).as_str()) {
+            let kept = diacraft_doc::RawAttrs::from_pairs(master.raw.iter().filter(|(name, _)| *name != "Prompt"));
+            std::sync::Arc::make_mut(master).raw = kept;
+        }
+    }
+    out
+}
+
+/// What a stencil save gives the master `id` of `doc` when its row has no `Prompt`: its shape's alt-text description, else its name.
+fn expected_prompt(doc: &diacraft_doc::Document, id: u32) -> String {
+    let master = doc.master(id).unwrap();
+    let shape = master.shapes.iter().find(|shape| !shape.del).unwrap().id;
+    let at = doc.find_shape(Owner::Master(id), shape).unwrap();
+    let description = diacraft_doc::alt_text::read_in(doc, &SheetRef::Shape(at)).description;
+    if description.has_text() { description.text.to_owned() } else { master.name.as_deref().unwrap().to_owned() }
+}
+
+/// The control of [`without_given_prompts`]: only the expected `Prompt`, added to a row of a stencil that had none, is accepted.
+#[test]
+fn the_stencil_comparison_accepts_only_the_expected_prompt_added_to_a_row_that_had_none() {
+    let dir = Dir::new();
+    let original = world::stencil_package("vssx");
+    let path = dir.write("world.vssx", &original);
+    let doc = open(&path, "vssx").unwrap().document().unwrap().clone();
+    let index = parts_of(&original)[MASTERS].clone();
+    let text = String::from_utf8(index.clone()).unwrap();
+    assert!(text.contains("NameU=\"Box\""), "{text}");
+    let with = |replacement: &str| text.replacen("NameU=\"Box\"", replacement, 1).into_bytes();
+    let verdict = |ext: &str, before: &[u8], after: &[u8]| {
+        let (written, given) = without_given_prompts(ext, before, after, &doc);
+        only_within(before, &written, &[]).map(|()| given)
+    };
+    let accepted = with("NameU=\"Box\" Prompt=\"Box\"");
+    assert_eq!(verdict("vssx", &index, &accepted), Ok(1));
+    for (what, ext, before, after) in [
+        ("another value", "vssx", &index, with("NameU=\"Box\" Prompt=\"Else\"")),
+        ("a drawing", "vsdx", &index, accepted.clone()),
+        ("an unrelated change beside it", "vssx", &index, with("NameU=\"Boxed\" Prompt=\"Box\"")),
+        ("a changed prompt", "vssx", &accepted, with("NameU=\"Box\" Prompt=\"Other\"")),
+        ("a prompt taken away", "vssx", &accepted, index.clone()),
+    ] {
+        assert!(verdict(ext, before, &after).is_err(), "{what} was accepted");
+    }
+    // The model comparison takes the same prompt off, and no other.
+    let with_prompt = |prompt: &str| {
+        let mut read = doc.clone();
+        std::sync::Arc::make_mut(read.masters.get_mut(0).unwrap()).raw.push("Prompt", prompt);
+        read
+    };
+    assert!(without_given_in("vssx", &with_prompt("Box"), &doc).masters == doc.masters);
+    assert!(without_given_in("vssx", &with_prompt("Else"), &doc).masters != doc.masters);
+    assert!(without_given_in("vsdx", &with_prompt("Box"), &doc).masters != doc.masters);
 }
 
 /// One edit saved into a file of the type `ext` and read back.
@@ -709,6 +807,7 @@ fn trip_vsdx_in(original: &[u8], ext: &str, edit: &Edit) -> Result<(), String> {
     s.execute("file.save", &json!({})).map_err(|e| format!("the save: {e}"))?;
     let saved = dir.read(&format!("world.{ext}"));
     // 1. The parts: only those the edit reaches differ, and inside them only the elements it reaches.
+    let held = s.document().unwrap().clone();
     let (changed, removed, added) = changed_parts(original, &saved);
     if !removed.is_empty() || !added.is_empty() {
         return Err(format!("the save removed {removed:?} and added {added:?}"));
@@ -720,16 +819,17 @@ fn trip_vsdx_in(original: &[u8], ext: &str, edit: &Edit) -> Result<(), String> {
         }
         let listed = edit.vsdx.iter().find(|(part, _)| part == name);
         let regions: Vec<&str> = listed.map(|(_, regions)| regions.clone()).unwrap_or_default();
-        only_within(&old[name], &new[name], &regions)
+        let (written, given) = if name == MASTERS { without_given_prompts(ext, &old[name], &new[name], &held) } else { (new[name].clone(), 0) };
+        only_within(&old[name], &written, &regions)
             .map_err(|why| format!("{name}{}: {why}", if listed.is_some() { "" } else { " (no sheet of it is edited)" }))?;
-        if listed.is_none() {
+        if listed.is_none() && given == 0 {
             return Err(format!("a part that holds no edited sheet changed, in its bytes and in no element: {name}"));
         }
     }
 
     // 2 and 3. The file reads back what was saved.
     let mut back = open(&path, ext)?;
-    agrees(&mut s, &mut back, edit, &reads, false)?;
+    agrees(ext, &mut s, &mut back, edit, &reads, false)?;
 
     // 5. A plain save is no edit.
     back.execute("file.save", &json!({})).map_err(|e| format!("the second save: {e}"))?;
@@ -754,7 +854,7 @@ fn trip_twice(original: &[u8], ext: &str, edit: &Edit) -> Result<(), String> {
     s.execute("file.save", &json!({})).map_err(|e| format!("the second save: {e}"))?;
     let mut back = open(&path, ext)?;
     let second = Edit { name: edit.name, run: edit.run, reads: Vec::new(), vsdx: Vec::new(), native: Vec::new(), places: edit.places };
-    agrees(&mut s, &mut back, &second, &reads, ext.starts_with("diacraft"))
+    agrees(ext, &mut s, &mut back, &second, &reads, ext.starts_with("diacraft"))
 }
 
 /// The names of the entries of a `.diacraft` package that hold the pages and the masters, in order, with every entry's bytes.
@@ -821,7 +921,7 @@ fn trip_native_as(ext: &str, edit: &Edit) -> Result<(), String> {
     }
 
     let mut back = open(&native, ext)?;
-    agrees(&mut s, &mut back, edit, &reads, true)?;
+    agrees(ext, &mut s, &mut back, edit, &reads, true)?;
 
     back.execute("file.save", &json!({})).map_err(|e| format!("the second save: {e}"))?;
     if dir.read(&format!("world.{ext}")) != saved {
@@ -848,7 +948,7 @@ fn trip_across(from: &str, to: &str, edit: &Edit) -> Result<(), String> {
     let out = dir.path(&format!("out.{to}"));
     s.execute("file.save_as", &json!({ "path": out })).map_err(|e| format!("the save as {to}: {e}"))?;
     let mut back = open(&out, to)?;
-    agrees(&mut s, &mut back, edit, &reads, to == "diacraft" || edit.places)
+    agrees(to, &mut s, &mut back, edit, &reads, to == "diacraft" || edit.places)
 }
 
 /// Runs `trip` for each edit and each name, and fails with every trip that failed.

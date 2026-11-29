@@ -216,7 +216,8 @@ fn a_comment_added_to_a_file_is_spliced_in_at_the_end_of_its_page_and_nothing_el
     assert_eq!(said(&back), said(&o.doc));
     // The shape is the file's second: its number is what the reader gave it, and no number is written on it.
     assert_eq!(back.comments.iter().next().and_then(|c| c.shape), Some(2));
-    assert!(!after.contains("diacraft:id=\"2\" "), "no shape is named for it");
+    // (The annotations after `at` have numbers of their own, the comments'.)
+    assert!(!after[..at].contains("diacraft:id="), "no shape is named for it");
 }
 
 #[test]

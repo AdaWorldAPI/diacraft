@@ -2,8 +2,9 @@
 //!
 //! Greedy, a line at a time, in logical order: a line takes clusters until the next would run past the measure, then breaks at the
 //! last place the Unicode line breaking rules (UAX #14) allow, and inside the word if there is none. Spaces at the end of a line stay
-//! on it and don't count. A forced break (U+2028) ends a line and starts the next with no first-line indent. The
-//! measure may be zero or negative: each line then takes one cluster and the loop still ends.
+//! on it and don't count, neither in the line's width nor in whether a break fits: a line that fits without them keeps its
+//! last word. A forced break (U+2028) ends a line and starts the next with no first-line indent. The measure may be zero or
+//! negative: each line then takes one cluster and the loop still ends.
 //!
 //! Every cluster is looked at once, or twice where a line is cut short of where the scan reached, so the work is linear in the
 //! paragraph. Tab widths depend on where the pen is, so they are worked out here and kept for placing.
@@ -118,6 +119,8 @@ fn tab_advance(shaped: &Shaped, i: usize, pen: f64, tabs: &Tabs<'_>) -> f64 {
 fn fit_line(shaped: &Shaped, allowed: &[bool], start: usize, x0: f64, avail: f64, tabs: &Tabs<'_>, tab_adv: &mut [f64]) -> LineSpan {
     let n = shaped.clusters.len();
     let mut x = 0.0;
+    // `x` without the spaces it ends with: how wide the line would be if it broke here, since those spaces stay on it uncounted.
+    let mut trimmed = 0.0;
     let mut last_break: Option<usize> = None;
     let mut i = start;
     let (full_end, next, forced, overflowed) = loop {
@@ -129,7 +132,7 @@ fn fit_line(shaped: &Shaped, allowed: &[bool], start: usize, x0: f64, avail: f64
         if i > start && allowed.get(i).copied().unwrap_or(false) {
             // A break after a soft hyphen draws a hyphen, which has to fit as well.
             let hyphen = shaped.clusters.get(i - 1).filter(|p| p.kind == Kind::SoftHyphen).map_or(0.0, |p| p.hyphen);
-            if x + hyphen <= avail + EPS {
+            if trimmed + hyphen <= avail + EPS {
                 last_break = Some(i);
             }
         }
@@ -147,6 +150,9 @@ fn fit_line(shaped: &Shaped, allowed: &[bool], start: usize, x0: f64, avail: f64
             break (at, at, false, true);
         }
         x += w;
+        if !c.space {
+            trimmed = x;
+        }
         i += 1;
     };
     let mut end = full_end;

@@ -13,6 +13,7 @@
 //! [`EvalStats`]. Native recursion follows the nesting of one formula (at most `diacraft_formula::MAX_NESTING`) and a left-leaning
 //! chain `a+b+c+...` is walked in a loop; a chain of cells in Live mode is walked with an explicit stack (`cells::prewarm`).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -175,6 +176,59 @@ impl EvalStats {
     }
 }
 
+/// A caller's allowance shared by simultaneously live evaluators. Each evaluator still has its own ordinary byte and step limits.
+pub trait ScratchAllowance: std::fmt::Debug + Send + Sync {
+    /// Takes the bytes if they fit. A refusal leaves the bytes available to other readers.
+    fn try_hold(&self, bytes: u64) -> bool;
+    /// Gives back a previously admitted charge.
+    fn release(&self, bytes: u64);
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Option<Arc<dyn ScratchAllowance>>> = const { RefCell::new(None) };
+}
+
+/// Gives evaluators created by `run` on this thread the caller's allowance. Each charge lives until the evaluator releases it or is dropped.
+pub fn with_scratch_allowance<T>(allowance: Arc<dyn ScratchAllowance>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Arc<dyn ScratchAllowance>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCRATCH.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(SCRATCH.with(|slot| slot.replace(Some(allowance))));
+    run()
+}
+
+#[derive(Debug)]
+struct ScratchHold {
+    allowance: Arc<dyn ScratchAllowance>,
+    bytes: u64,
+}
+
+impl ScratchHold {
+    fn take(&mut self, bytes: u64) -> bool {
+        let Some(total) = self.bytes.checked_add(bytes) else { return false };
+        if !self.allowance.try_hold(bytes) {
+            return false;
+        }
+        self.bytes = total;
+        true
+    }
+
+    fn release(&mut self, bytes: u64) {
+        let freed = self.bytes.min(bytes);
+        self.allowance.release(freed);
+        self.bytes -= freed;
+    }
+}
+
+impl Drop for ScratchHold {
+    fn drop(&mut self) {
+        self.allowance.release(self.bytes);
+    }
+}
+
 /// The state of an evaluation that outlives one call: the budget left, the memo of cells worked out, and what happened.
 #[derive(Debug)]
 pub struct EvalCtx {
@@ -226,12 +280,15 @@ pub struct EvalCtx {
     pub(crate) setf_open_over: u64,
     /// The cells whose calls were asked for already, so that a cell worked out as itself twice in one pass asks once.
     pub(crate) setf_asked: HashSet<CellKey>,
+    /// Declared last so dropping a reader releases its shared charge after dropping its memo and other cached data.
+    shared: Option<ScratchHold>,
 }
 
 /// The counters of an evaluation, kept to be put back: the salt's work changes none of what a report says of the walk before it.
 pub(crate) struct Counters {
     steps_left: u64,
     bytes_held: u64,
+    shared_bytes: u64,
     stats: EvalStats,
 }
 
@@ -243,6 +300,7 @@ impl EvalCtx {
             steps_left: budget.steps,
             bytes_cap: budget.bytes,
             bytes_held: 0,
+            shared: SCRATCH.with_borrow(|slot| slot.as_ref().map(|allowance| ScratchHold { allowance: Arc::clone(allowance), bytes: 0 })),
             stats: EvalStats::default(),
             memo: HashMap::new(),
             theme_memo: HashMap::new(),
@@ -266,12 +324,26 @@ impl EvalCtx {
 
     /// The counters now, to be put back by [`EvalCtx::restore_counters`].
     pub(crate) fn counters(&self) -> Counters {
-        Counters { steps_left: self.steps_left, bytes_held: self.bytes_held, stats: self.stats }
+        Counters {
+            steps_left: self.steps_left,
+            bytes_held: self.bytes_held,
+            shared_bytes: self.shared.as_ref().map_or(0, |s| s.bytes),
+            stats: self.stats,
+        }
     }
 
     /// Puts the counters back as they were (the budget spent, the memory held, the statistics), so that work done in between is not in any
     /// figure of the report and cannot end the run as `budget_exhausted`.
     pub(crate) fn restore_counters(&mut self, c: Counters) {
+        if let Some(shared) = &mut self.shared {
+            if c.shared_bytes > shared.bytes && !shared.take(c.shared_bytes - shared.bytes) {
+                self.stats.memory_exhausted = true;
+                self.stats.budget_exhausted = true;
+                self.steps_left = 0;
+                return;
+            }
+            shared.release(shared.bytes.saturating_sub(c.shared_bytes));
+        }
         self.steps_left = c.steps_left;
         self.bytes_held = c.bytes_held;
         self.stats = c.stats;
@@ -319,11 +391,20 @@ impl EvalCtx {
 
     /// Holds `n` bytes more, as accounted: false, and the run is over (`memory_exhausted`), when that passes the budget's memory.
     pub(crate) fn hold_bytes(&mut self, n: u64) -> bool {
+        self.charge_bytes(n, true)
+    }
+
+    /// The current evaluator also accounts for work in the previous document. The other evaluator owns the shared charge for those bytes.
+    pub(crate) fn account_peer_bytes(&mut self, n: u64) -> bool {
+        self.charge_bytes(n, false)
+    }
+
+    fn charge_bytes(&mut self, n: u64, take_shared: bool) -> bool {
         if self.stats.budget_exhausted {
             return false;
         }
         let held = self.bytes_held.saturating_add(n);
-        if held > self.bytes_cap {
+        if held > self.bytes_cap || (take_shared && self.shared.as_mut().is_some_and(|s| !s.take(n))) {
             self.stats.memory_exhausted = true;
             self.stats.budget_exhausted = true;
             self.steps_left = 0;
@@ -337,6 +418,9 @@ impl EvalCtx {
     /// Lets `n` bytes go.
     pub(crate) fn release_bytes(&mut self, n: u64) {
         self.bytes_held = self.bytes_held.saturating_sub(n);
+        if let Some(shared) = &mut self.shared {
+            shared.release(n);
+        }
     }
 
     /// The memory held now, as accounted.
@@ -855,5 +939,52 @@ pub(crate) fn literal_number(n: &Number) -> Value {
             },
             _ => Value::Error(CellError::Value),
         },
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    struct Free(Mutex<u64>);
+
+    impl ScratchAllowance for Free {
+        fn try_hold(&self, bytes: u64) -> bool {
+            let mut free = self.0.lock().unwrap();
+            let Some(left) = free.checked_sub(bytes) else { return false };
+            *free = left;
+            true
+        }
+        fn release(&self, bytes: u64) {
+            *self.0.lock().unwrap() += bytes;
+        }
+    }
+
+    #[test]
+    fn live_evaluators_share_room_and_release_only_their_own_successful_charges() {
+        let free = Arc::new(Free(Mutex::new(11)));
+        let reader = || EvalCtx::new(EvalOptions::default(), Budget { bytes: 11, ..Budget::default() });
+        let mut independent = reader();
+        with_scratch_allowance(free.clone(), || {
+            let mut first = reader();
+            let mut second = reader();
+            assert!(first.hold_bytes(7) && second.hold_bytes(4));
+            assert!(second.account_peer_bytes(7), "the first reader already owns this charge");
+            assert!(independent.hold_bytes(11), "a reader created outside the scope retains its normal budget");
+            let mut refused = reader();
+            assert!(!refused.hold_bytes(1) && refused.stats.memory_exhausted);
+            assert_eq!(refused.bytes_held(), 0);
+            first.release_bytes(1);
+            let mut retry = reader();
+            assert!(retry.hold_bytes(1));
+            drop(second);
+            assert_eq!(*free.0.lock().unwrap(), 4, "only the four bytes the second reader owned were released");
+            assert!(retry.hold_bytes(4));
+        });
+        assert_eq!(*free.0.lock().unwrap(), 11);
+        assert!(!independent.hold_bytes(1) && independent.stats.memory_exhausted);
+        assert!(reader().hold_bytes(11));
     }
 }

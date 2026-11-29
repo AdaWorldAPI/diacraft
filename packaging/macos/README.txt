@@ -55,5 +55,6 @@ The command line
   Add --program diacraft for the completions of the app's own options. Manual pages: diacraft-cli man | man -l -
 
 If the window does not open, DiaCraft says why in a message box ("DiaCraft could not start") with the place of the log, when it was started from the Finder or the Dock (and in the
-terminal, when it was started from one). Updating macOS is the first thing to try. Attach the log file to a bug report:
+terminal, when it was started from one). If it closes or stops answering before its window is up, start it again: once a window opens, the status bar says that an
+earlier start did not finish and where the logs are. Updating macOS is the first thing to try. Attach the log file to a bug report:
   ~/Library/Application Support/diacraft/logs/diacraft.log

@@ -116,6 +116,26 @@ fn a_deb_says_the_cpu_and_the_version_of_its_programs() {
     }
 }
 
+#[test]
+fn a_minimal_install_requires_the_x11_keyboard_and_cursor_libraries_on_both_cpus() {
+    if !has_dpkg_deb() {
+        return;
+    }
+    for (machine, cpu) in [(0x3e, "x86_64"), (0xb7, "aarch64")] {
+        let dir = TempDir::new("make-deb-x11");
+        programs(&dir, &program(machine), &program(machine), "");
+        let out = make_deb(&dir, "0.2.5");
+        assert!(out.status.success(), "{cpu}: {}", say(&out));
+        let deb = dir.path().join("out").join(format!("diacraft-0.2.5-linux-{cpu}.deb"));
+        let depends = field(&deb, "Depends");
+        let recommends = field(&deb, "Recommends");
+        for package in ["libxkbcommon-x11-0", "libxcursor1"] {
+            assert!(depends.split(',').any(|group| group.trim() == package), "{cpu}: X11 needs {package} in Depends: {depends}");
+            assert!(!recommends.split([',', '|']).any(|name| name.trim() == package), "{cpu}: {package} duplicated in Recommends: {recommends}");
+        }
+    }
+}
+
 /// What the file is called, with a stand-in for `dpkg-deb`, so that the name is checked on a machine that has no dpkg (the programs are those of the CPU this machine is not, which the
 /// script leaves as they are): the version with no `v`, and aarch64 or x86_64 for the CPU. A program of the other CPU cannot be asked for the completions and the manual
 /// pages, and the script makes the package without them and says so.
@@ -204,6 +224,7 @@ fn a_deb_puts_the_programs_the_entry_the_icon_and_the_licences_where_the_system_
     let listing = Command::new("dpkg-deb").arg("--contents").arg(&deb).output().unwrap();
     let listing = String::from_utf8(listing.stdout).unwrap();
     let paths: Vec<&str> = listing.lines().filter_map(|l| l.split_whitespace().last()).collect();
+    crate::packaging::assert_document_files(&paths, "./usr/share");
     for path in [
         "./usr/bin/diacraft",
         "./usr/bin/diacraft-cli",

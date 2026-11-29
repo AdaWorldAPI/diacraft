@@ -10,6 +10,10 @@ publish = false
 [lints]
 workspace = true
 
+# The rectangle harness substitutes the independently proved contract of one axis.
+[package.metadata.kani.flags]
+unstable = ["stubbing"]
+
 [dependencies]
 diacraft-engine = { workspace = true }
 # A reference as a formula spells it (`Geometry1.X2`) names a cell of a sheet: the ShapeSheet window selects one by it (`sheet/mod.rs`, `window.sheetSelect`).
@@ -27,10 +31,8 @@ diacraft-render = { workspace = true }
 diacraft-units = { workspace = true }
 # The transform a view hands the renderer (`render::View::to_px`), the version `render` uses.
 kurbo = { workspace = true }
-# The title bar of an app-drawn frame (`title_bar::empty_area`), and the screenshot file written whole
-# (`craft_atomic`): shared with the other craft apps.
+# Write the screenshot file atomically.
 craft-atomic = { workspace = true }
-craft-window = { workspace = true }
 # No `default_fonts` feature: it registers an icon font with the Windows and Apple logos and embeds its bytes
 # whatever the app installs. The two text typefaces are taken from `epaint_default_fonts` instead (src/fonts.rs).
 egui = { workspace = true }

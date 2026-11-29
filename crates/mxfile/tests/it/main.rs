@@ -8,18 +8,26 @@
 #![forbid(unsafe_code)]
 
 mod door;
+mod edge_hostile;
+mod edge_vectors;
 mod file_vectors;
 mod fuzz;
 mod hostile;
 mod label_fuzz;
 mod label_hostile;
 mod label_table;
+mod mapping_hostile;
+mod mapping_vectors;
+mod page_fuzz;
+mod props;
 mod sniff;
 mod steps;
 mod style_hostile;
 mod style_props;
 mod style_vectors;
 mod text_direction;
+mod text_hostile;
+mod text_vectors;
 
 /// The name of the first page of a drawing.
 pub(crate) fn name0(doc: &diacraft_doc::Document) -> String {

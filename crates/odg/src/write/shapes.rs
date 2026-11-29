@@ -18,6 +18,7 @@
 //!   a reorder and with `draw:z-index` on a page whose shapes carry it ([`super::plan`]).
 
 mod asread;
+mod graphic_text;
 mod segment;
 
 pub(crate) use asread::entry_name_ok;
@@ -560,8 +561,8 @@ fn native_style(sheet: &Sheet, allowed: &[&str]) -> (StyleEdit, Vec<Op>, Vec<&'s
 /// written as a display form of DiaCraft's own** ([`super::fx`]): its attributes come last, and the cells that stand for it are written or carried as it says.
 pub(crate) fn native_style_as(sheet: &Sheet, allowed: &[&str], read: bool, fx: bool) -> (StyleEdit, Vec<Op>, Vec<&'static str>) {
     let mut edit = StyleEdit { fx: if fx { super::fx::fill_of(sheet) } else { None }, ..StyleEdit::default() };
-    // The line ends that are the custom end (254): number 4's marker is written for each, and the cell is tier 2, so it is no cell written natively.
-    let mut custom: Vec<&'static str> = Vec::new();
+    // Cells whose visible value is drawn by an attribute but whose original cell must be carried whole.
+    let mut carried: Vec<&'static str> = Vec::new();
     for (name, cell) in &sheet.cells {
         let n = name.as_str();
         if POSE_CELLS.contains(&n) || allowed.contains(&n) {
@@ -570,7 +571,7 @@ pub(crate) fn native_style_as(sheet: &Sheet, allowed: &[&str], read: bool, fx: b
         let Some(c) = static_cell(n) else { continue };
         if super::stylemap::is_custom_end(n, cell) {
             edit.changes.push((c, Some(CellVal::stand_in())));
-            custom.push(c);
+            carried.push(c);
             continue;
         }
         let reproduced = if read { native::style_reproduced_read(n, cell) } else { native::style_reproduced(n, cell) };
@@ -580,11 +581,17 @@ pub(crate) fn native_style_as(sheet: &Sheet, allowed: &[&str], read: bool, fx: b
         edit.changes.push((c, Some(value)));
     }
     for (name, _) in super::stylemap::MARGINS {
-        // Every margin cell the sheet has was taken as a change above, and the four are written together by the first of them.
-        if let (Some(c), Some(cell)) = (static_cell(name), sheet.cells.get(name))
-            && let Ok(value) = CellVal::of(cell)
-        {
-            edit.margins.push((c, Some(value)));
+        let Some(cell) = sheet.cells.get(name) else { continue };
+        let value = if cell.formula == diacraft_doc::FormulaSlot::Inherit {
+            // A padding draws the cached length. An ODF reader rebuilds a constant from it, so the inherited cell belongs in the extension.
+            carried.push(name);
+            CellVal::cached(cell).filter(|v| v.number.is_some())
+        } else {
+            // A margin with no value the attribute can say stays in the extension.
+            CellVal::of(cell).ok()
+        };
+        if let Some(value) = value {
+            edit.margins.push((name, Some(value)));
         }
     }
     // A size beside no end is no attribute: the markers say how big an end is, and a file with no end says nothing of its size, so the reader gives the cell back as none. It is
@@ -629,7 +636,7 @@ pub(crate) fn native_style_as(sheet: &Sheet, allowed: &[&str], read: bool, fx: b
     if fx && let Some(blur) = super::fx::shadow_blur_op(sheet, &ops) {
         ops.push(blur);
     }
-    let names = edit.changes.iter().map(|(c, _)| *c).filter(|c| !custom.contains(c)).collect();
+    let names = edit.changes.iter().map(|(c, _)| *c).filter(|c| !carried.contains(c)).collect();
     (edit, ops, names)
 }
 
@@ -1823,7 +1830,7 @@ impl Editor<'_, '_> {
             let (_, mut ops, mut said) = native_style_as(sheet, &[], true, true);
             super::held::graphic_ops_said(&n.shape, &mut ops, &mut said);
             let ops = self.in_cell_units(ops, sheet);
-            self.graphic_style(Some(&read), ops, &[], parent.as_deref())?
+            self.graphic_style((Some(&read), &n.shape), ops, &[], parent.as_deref())?
         } else {
             if sheet.links.line.is_some_and(|l| l != 0) || sheet.links.fill.is_some_and(|l| l != 0) || sheet.links.text.is_some_and(|l| l != 0) {
                 return refuse("a new group on a style sheet (its links are written with a later task)");
@@ -1979,7 +1986,12 @@ impl Editor<'_, '_> {
         if !n.shape.sheet.sections.iter().all(|s| keys.insert((s.name.as_str(), s.ix))) {
             return refuse("a new shape with two sections of one name (the file carries a section by its name)");
         }
-        let tier2 = native::tier2(&n.shape, native, tc.referenced.contains(&n.shape.id));
+        let mut tier2 = native::tier2(&n.shape, native, tc.referenced.contains(&n.shape.id));
+        if n.parent.is_some() && crate::ext::member_positions::any_formula(&tier2.cells) {
+            self.work.member_positions = true;
+        }
+        // The style cells the engine's copy holds as inherited are none of the shape's own, or its cached values.
+        self.work.charge_steps(native::restore_inherited(&mut tier2, self.doc, &n.at, &n.shape))?;
         // A text, or the rows of a text the file says in its characters, is stamped with the formatting its markup says: the model writer reads its first pass for it.
         self.work.carried_texts = self.work.carried_texts.saturating_add(u64::from(tier2.text.is_some() || tier2.carries_text_rows()));
         self.work.carried_shapes = self.work.carried_shapes.saturating_add(u64::from(tier2.vsdx.is_some() || tier2.foreign.is_some()));
@@ -2100,7 +2112,10 @@ impl Editor<'_, '_> {
             dia.push(("glue".to_owned(), "own".to_owned()));
         }
         let (graphic, paragraph) = match &asread {
-            Some(_) => (self.graphic_style(asread.as_ref(), ops, &dia, parent.as_deref())?, None),
+            Some(read) => {
+                let ops = self.frame_held(read, holds_text, ops)?;
+                (self.graphic_style((Some(read), &n.shape), ops, &dia, parent.as_deref())?, None)
+            }
             None => {
                 let (graphic, paragraph) = self.new_styles_on(ops, holds_text, &dia, parent.as_deref())?;
                 (Some(graphic), Some(paragraph))
@@ -2279,7 +2294,7 @@ impl Editor<'_, '_> {
             (None, true) => None,
         };
         let (graphic, paragraph) = match &asread {
-            Some(_) => (self.graphic_style(asread.as_ref(), ops, &dia, parent.as_deref())?, None),
+            Some(_) => (self.graphic_style((asread.as_ref(), &n.shape), ops, &dia, parent.as_deref())?, None),
             None => {
                 let (graphic, paragraph) = self.new_styles_on(ops, false, &dia, parent.as_deref())?;
                 (Some(graphic), Some(paragraph))
@@ -2408,7 +2423,7 @@ impl Editor<'_, '_> {
         };
         let (tier2, dia) = self.extension_of(n, &native, tc)?;
         let (graphic, paragraph) = match &asread {
-            Some(_) => (self.graphic_style(asread.as_ref(), ops, &dia, parent.as_deref())?, None),
+            Some(_) => (self.graphic_style((asread.as_ref(), &n.shape), ops, &dia, parent.as_deref())?, None),
             None => {
                 let (graphic, paragraph) = self.new_styles_on(ops, false, &dia, parent.as_deref())?;
                 (Some(graphic), Some(paragraph))
@@ -2547,7 +2562,7 @@ impl Editor<'_, '_> {
         };
         let (tier2, dia) = self.extension_of(n, &native, tc)?;
         let (graphic, paragraph) = match &asread {
-            Some(_) => (self.graphic_style(asread.as_ref(), ops, &dia, parent.as_deref())?, None),
+            Some(_) => (self.graphic_style((asread.as_ref(), &n.shape), ops, &dia, parent.as_deref())?, None),
             None => {
                 let (graphic, paragraph) = self.new_styles_on(ops, false, &dia, parent.as_deref())?;
                 (Some(graphic), Some(paragraph))

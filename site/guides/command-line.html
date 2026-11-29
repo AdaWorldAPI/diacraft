@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Convert .vsdx to PDF, SVG and .odg in a terminal · DiaCraft</title>
-  <meta name="description" content="Use diacraft-cli to convert a .vsdx or .odg drawing to another type, or to export one page as PNG, SVG or PDF, without opening a window. Each run prints JSON." />
+  <title>Convert .vsdx and .drawio to PDF, SVG or .odg · DiaCraft</title>
+  <meta name="description" content="Use diacraft-cli to convert a .vsdx, .drawio or .odg drawing to another type, or to export a page as PNG, SVG or PDF, with no window. Each run prints JSON." />
   <link rel="canonical" href="https://diacraft.dev/guides/command-line" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="DiaCraft" />
-  <meta property="og:title" content="Convert .vsdx to PDF, SVG and .odg in a terminal · DiaCraft" />
-  <meta property="og:description" content="Use diacraft-cli to convert a .vsdx or .odg drawing to another type, or to export one page as PNG, SVG or PDF, without opening a window. Each run prints JSON." />
+  <meta property="og:title" content="Convert .vsdx and .drawio to PDF, SVG or .odg · DiaCraft" />
+  <meta property="og:description" content="Use diacraft-cli to convert a .vsdx, .drawio or .odg drawing to another type, or to export a page as PNG, SVG or PDF, with no window. Each run prints JSON." />
   <meta property="og:url" content="https://diacraft.dev/guides/command-line" />
   <meta property="og:image" content="https://diacraft.dev/assets/social.jpg" />
   <meta property="og:image:alt" content="DiaCraft diagramming software, illustrated with an octopus connecting shapes." />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Convert .vsdx to PDF, SVG and .odg in a terminal · DiaCraft" />
-  <meta name="twitter:description" content="Use diacraft-cli to convert a .vsdx or .odg drawing to another type, or to export one page as PNG, SVG or PDF, without opening a window. Each run prints JSON." />
+  <meta name="twitter:title" content="Convert .vsdx and .drawio to PDF, SVG or .odg · DiaCraft" />
+  <meta name="twitter:description" content="Use diacraft-cli to convert a .vsdx, .drawio or .odg drawing to another type, or to export a page as PNG, SVG or PDF, with no window. Each run prints JSON." />
   <meta name="twitter:image" content="https://diacraft.dev/assets/social.jpg" />
   <meta name="twitter:image:alt" content="DiaCraft diagramming software, illustrated with an octopus connecting shapes." />
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#efe9dc" />
@@ -31,8 +31,8 @@
     {
       "@context": "https://schema.org",
       "@type": "TechArticle",
-      "description": "Use diacraft-cli to convert a .vsdx or .odg drawing to another type, or to export one page as PNG, SVG or PDF, without opening a window. Each run prints JSON.",
-      "headline": "Convert .vsdx to PDF, SVG and .odg in a terminal",
+      "description": "Use diacraft-cli to convert a .vsdx, .drawio or .odg drawing to another type, or to export a page as PNG, SVG or PDF, with no window. Each run prints JSON.",
+      "headline": "Convert .vsdx and .drawio to PDF, SVG or .odg",
       "image": "https://diacraft.dev/assets/social.jpg",
       "inLanguage": "en",
       "isPartOf": {
@@ -106,9 +106,9 @@
           <figure class="console">
             <figcaption class="console-bar">Terminal</figcaption>
             <pre class="term"><code><i>$ </i><b>diacraft-cli</b> convert review.vsdx <span class="nowrap">--out</span> review.diacraft
-<span class="out">{"bytes":21685,<wbr />"carried":{"classes":[],<wbr />"document_level":false,<wbr />"macros":false,<wbr />"objects":false,<wbr />"signatures_stale":0},<wbr />"checked":{"as_values":false,<wbr />"classes":[],<wbr />"done":true,<wbr />"reason":null},<wbr />"copied":0,<wbr />"format":"diacraft",<wbr />"in":"vsdx",<wbr />"macros_dropped":0,<wbr />"out":"review.diacraft",<wbr />"parts":null,<wbr />"variant":"diacraft",<wbr />"warning_count":0,<wbr />"warnings":[]}</span>
+<span class="out">{"bytes":20619,<wbr />"carried":{"classes":[],<wbr />"document_level":false,<wbr />"macros":false,<wbr />"objects":false,<wbr />"signatures_stale":0},<wbr />"checked":{"as_values":false,<wbr />"classes":[],<wbr />"done":true,<wbr />"reason":null},<wbr />"copied":0,<wbr />"format":"diacraft",<wbr />"in":"vsdx",<wbr />"macros_dropped":0,<wbr />"out":"review.diacraft",<wbr />"parts":null,<wbr />"variant":"diacraft",<wbr />"warning_count":0,<wbr />"warnings":[]}</span>
 <i>$ </i><b>diacraft-cli</b> convert review.diacraft <span class="nowrap">--out</span> handoff.odg
-<span class="out">{"bytes":13291,<wbr />"carried":{"classes":["window settings",<wbr />"unknown parts",<wbr />"page data",<wbr />"document data"],<wbr />"document_level":true,<wbr />"macros":false,<wbr />"objects":false,<wbr />"signatures_stale":0},<wbr />"checked":{"as_values":true,<wbr />"classes":[],<wbr />"done":true,<wbr />"reason":null},<wbr />"copied":null,<wbr />"format":"odg",<wbr />"in":"diacraft",<wbr />"macros_dropped":0,<wbr />"out":"handoff.odg",<wbr />"parts":null,<wbr />"variant":"odg",<wbr />"warning_count":2,<wbr />"warnings":[{"class":"text_format_not_written",<wbr />"words":"text formatting (the character and paragraph settings a style sheet gives the text) of 21 new shapes were not written to the file, which will be missing when it is opened again (the first is shape 1 on page 1): the .odg save has no attribute for it yet"},{"class":"style_links_not_written",<wbr />"words":"21 shapes of the drawing follow the style sheets of the drawing: the .odg holds their own values and not the links, so they follow no style sheet when the file is opened again (the drawing keeps them; save it as .diacraft to keep them in a file)"}]}</span></code></pre>
+<span class="out">{"bytes":13353,<wbr />"carried":{"classes":["window settings",<wbr />"unknown parts",<wbr />"page data",<wbr />"document data"],<wbr />"document_level":true,<wbr />"macros":false,<wbr />"objects":false,<wbr />"signatures_stale":0},<wbr />"checked":{"as_values":true,<wbr />"classes":[],<wbr />"done":true,<wbr />"reason":null},<wbr />"copied":null,<wbr />"format":"odg",<wbr />"in":"diacraft",<wbr />"macros_dropped":0,<wbr />"out":"handoff.odg",<wbr />"parts":null,<wbr />"variant":"odg",<wbr />"warning_count":2,<wbr />"warnings":[{"class":"text_format_not_written",<wbr />"words":"text formatting (the character and paragraph settings a style sheet gives the text) of 21 new shapes were not written to the file, which will be missing when it is opened again (the first is shape 1 on page 1): the .odg save has no attribute for it yet"},{"class":"style_links_not_written",<wbr />"words":"21 shapes of the drawing follow the style sheets of the drawing: the .odg holds their own values and not the links, so they follow no style sheet when the file is opened again (the drawing keeps them; save it as .diacraft to keep them in a file)"}]}</span></code></pre>
           </figure>
           <p>Exit status <code>1</code> means the operation failed. Status <code>2</code> means the command line needs correcting. Read standard error for the reason.</p>
           <div class="table-scroll" tabindex="0" role="group" aria-label="Exit statuses">

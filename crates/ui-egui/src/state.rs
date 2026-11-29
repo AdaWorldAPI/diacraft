@@ -56,6 +56,9 @@ pub struct UiState {
     /// its drawing window's `ShowGrid` for one that does, and off where that holds none. Turning the box writes it into the
     /// drawing, which a save keeps.
     pub show_grid: bool,
+    /// The display's scaling of the last frame: device pixels to a point (egui's `pixels_per_point`), which the grid drawn and the lines a drag snaps to depend on
+    /// (`DiacraftApp::scaling`).
+    pub scaling: f64,
     /// The rulers show. As the grid: on with no windows part, the drawing window's `ShowRulers` with one, off where that holds none.
     pub show_rulers: bool,
     /// The guides show (View, Show, Guides). On with no windows part; the drawing window's `ShowGuides` with one, and on where that holds none.
@@ -107,6 +110,8 @@ pub struct UiState {
     pub tab_scrolled_to: Option<u32>,
     /// What the drawing area drew in the last frame.
     pub report: CanvasReport,
+    /// The pages' settings and scales read so far, for a generation and a revision (`canvas/page_drawing.rs`).
+    pub(crate) page_reads: std::cell::RefCell<crate::canvas::page_drawing::PageReads>,
     /// The pictures of the pages: the render worker and the picture on the screen.
     pub pictures: Pictures,
     /// The tool, the selection and the drag in progress (`edit`).
@@ -170,8 +175,9 @@ pub struct UiState {
     pub points: crate::edit::PointsView,
     /// What the last doubling or halving says, put in the status bar once the window command that made it has ended (`DiacraftApp::execute`).
     pub points_note: Option<String>,
-    /// The least distance between the points a doubling makes, in paper inches (File, Options, Advanced; `window.connectionMinGap`): **a window setting for now**, read and written only through
-    /// `DiacraftApp::connection_min_gap` and `set_connection_min_gap` (a field of the interface preferences once the settings store lands). Not saved, and not in a drawing.
+    /// The least distance between the points a doubling makes, in paper inches (File, Options, Advanced; `window.connectionMinGap`), **for a window with no settings**: a window with
+    /// a profile keeps it in `InterfacePrefs::connection_min_gap` and never reads this. Read and written only through `DiacraftApp::connection_min_gap` and `set_connection_min_gap`,
+    /// and not in a drawing.
     pub connection_min_gap: f64,
     /// The Options dialog, while it is open (`options_dialog.rs`).
     pub options_dialog: Option<crate::options_dialog::OptionsDialog>,
@@ -242,6 +248,11 @@ pub struct StencilState {
     pub before_search: Option<String>,
     /// Where the Quick Shapes group and the rest of the masters stood in the last frame, for a master that is dragged across the divider.
     pub zones: Option<Zones>,
+    /// The order the person gave the stencils in the title list (`stencils/stack.rs`); empty while they have given none. The window's own: no
+    /// drawing and no stencil file holds it.
+    pub order: Vec<String>,
+    /// The pane's own look and keyboard (`shapes_window.rs`).
+    pub pane: crate::shapes_window::PaneState,
 }
 
 /// The two parts of a stencil's gallery, in points on the screen, and where each tile of the Quick Shapes group stood.
@@ -286,6 +297,9 @@ pub struct CanvasReport {
     pub page: Option<Rect>,
     /// How many grid lines were drawn, across and down.
     pub grid_lines: (usize, usize),
+    /// The grid drawn on each axis (`[x, y]`): its finest lines, how many make a major and which gray each takes; `None` on an axis
+    /// with no line, or with the grid off.
+    pub grid: [Option<diacraft_engine::snap::GridLook>; 2],
     /// Whether the rulers were drawn.
     pub rulers: bool,
     /// How many page break lines were drawn, across the page and down it.
@@ -319,6 +333,7 @@ impl Default for UiState {
             ribbon_collapsed: false,
             shapes_collapsed: false,
             show_grid: NEW_DRAWING_VIEW.grid,
+            scaling: 1.0,
             show_rulers: NEW_DRAWING_VIEW.rulers,
             show_guides: NEW_DRAWING_VIEW.guides,
             show_connection_points: NEW_DRAWING_VIEW.connection_points,
@@ -340,6 +355,7 @@ impl Default for UiState {
             canvas_rect: None,
             tab_scrolled_to: None,
             report: CanvasReport::default(),
+            page_reads: Default::default(),
             pictures: Pictures::new(),
             edit: EditState::default(),
             stencils: StencilState::default(),

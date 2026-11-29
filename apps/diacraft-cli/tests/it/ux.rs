@@ -257,7 +257,7 @@ COMP_POINT=${#COMP_LINE}
 cur=${COMP_WORDS[COMP_CWORD]}
 prev=${COMP_WORDS[COMP_CWORD - 1]}
 # The function the script registered for the program, which is what bash calls.
-function=$(complete -p diacraft-cli | sed -n 's/.* -F \([^ ]*\) .*/\1/p')
+function=$(complete -p -- "${COMP_WORDS[0]}" | sed -n 's/.* -F \([^ ]*\) .*/\1/p')
 "$function" "${COMP_WORDS[0]}" "$cur" "$prev"
 printf '%s\n' "${COMPREPLY[@]}"
 "#;
@@ -276,6 +276,25 @@ fn folder_of_files(tag: &str) -> TempDir {
     }
     std::fs::create_dir(dir.path("sub")).unwrap();
     dir
+}
+
+#[test]
+fn bash_registers_the_cli_and_app_together_and_dispatches_their_options() {
+    let dir = TempDir::new("completions-bash-programs");
+    let app = run(&["completions", "bash", "--program", "diacraft"], &[]);
+    assert!(app.status.success(), "{}", text(&app.stderr));
+    let scripts = format!("{}\n{}", script("bash"), text(&app.stdout));
+    let path = dir.write("both.bash", scripts.as_bytes());
+    let at = dir.path("");
+    let registrations =
+        Command::new("bash").env_remove("BASH_ENV").args(["-c", r#"source "$1" && complete -p"#, "bash"]).arg(&path).output().unwrap();
+    assert!(registrations.status.success(), "{}", text(&registrations.stderr));
+    let listing = text(&registrations.stdout);
+    let mut names: Vec<_> = listing.lines().filter_map(|line| line.split_whitespace().last()).collect();
+    names.sort();
+    assert_eq!(names, ["diacraft", "diacraft-cli"]);
+    assert_eq!(bash_completes(&path, &["diacraft-cli", "export", "--ou"], &at).unwrap(), ["--out"]);
+    assert_eq!(bash_completes(&path, &["diacraft", "--contr"], &at).unwrap(), ["--control"]);
 }
 
 #[test]

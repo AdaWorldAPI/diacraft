@@ -66,12 +66,14 @@ fn the_quick_shapes_stencil_gathers_the_groups_of_every_open_stencil() {
         assert_eq!(v["offer"]["stencil"], "quick");
         assert_eq!(offer(&v), ["Rectangle", "Square", "Ellipse", "Circle"]);
     }
-    // The file's group: its first four masters that are not connectors, each told which stencil it is in (a drop takes it).
+    // A stencil file that nothing was set for has no Quick Shape; one added is told which stencil it is in (a drop takes it).
     let v = run(&mut s, "stencil.quick", json!({}));
     let file = v["stencils"].as_array().unwrap().last().unwrap().clone();
     assert_eq!((file["name"].as_str(), file["builtin"].as_bool()), (Some("nato"), Some(false)));
-    assert_eq!(names(&file), ["Alpha", "Bravo", "Charlie", "Delta"]);
-    assert_eq!(file["masters"][0]["stencil"], "file-1");
+    assert!(names(&file).is_empty() && file["customized"] == false, "{file}");
+    run(&mut s, "stencil.add_quick", json!({ "stencil": "file-1", "master": "Delta" }));
+    let v = run(&mut s, "stencil.quick", json!({}));
+    assert_eq!(v["stencils"].as_array().unwrap().last().unwrap()["masters"][0]["stencil"], "file-1");
     // A template that opens fewer stencils gathers fewer.
     run(&mut s, "file.new", json!({ "template": "Basic Diagram" }));
     let few = run(&mut s, "stencil.quick", json!({}));
@@ -147,12 +149,32 @@ fn the_choice_is_a_setting_no_undo_step_and_undo_and_redo_leave_it_alone() {
     check_session(&s).unwrap();
 }
 
+/// A stencil file that sets no Quick Shapes has an empty group: the strip takes its first four masters that it may offer, a
+/// master added is the whole group, and Reset Stencil empties the group again.
+#[test]
+fn a_stencil_file_with_nothing_set_has_an_empty_group() {
+    let mut s = blank_session();
+    let dir = StencilDir::new();
+    let id = flowchart_file(&mut s, &dir);
+    let v = run(&mut s, "stencil.quick", json!({ "stencil": id }));
+    assert!(names(&v["stencils"][0]).is_empty(), "{v}");
+    assert_eq!(v["stencils"][0]["customized"], false);
+    assert_eq!(offer(&v), ["Alpha", "Bravo", "Charlie", "Delta"], "the strip still has the stencil's shapes");
+    let v = run(&mut s, "stencil.add_quick", json!({ "stencil": id, "master": "Echo" }));
+    assert_eq!(names(&v), ["Echo"], "{v}");
+    let v = run(&mut s, "stencil.reset", json!({ "stencil": id }));
+    assert!(names(&v).is_empty() && v["customized"] == false && v["changed"] == true, "{v}");
+    assert!(s.document().unwrap().diacraft.is_none());
+}
+
 #[test]
 fn a_stencil_file_has_its_own_group_by_the_masters_ids() {
     let mut s = blank_session();
     let dir = StencilDir::new();
     let id = flowchart_file(&mut s, &dir);
-    assert_eq!(names(&group(&mut s, &id)), ["Alpha", "Bravo", "Charlie", "Delta"]);
+    for master in ["Alpha", "Bravo", "Charlie", "Delta"] {
+        run(&mut s, "stencil.add_quick", json!({ "stencil": id, "master": master }));
+    }
     // By name, or by the master's ID.
     run(&mut s, "stencil.add_quick", json!({ "stencil": id, "master": "Foxtrot" }));
     let v = run(&mut s, "stencil.add_quick", json!({ "stencil": id, "master": 5, "at": 1 }));
@@ -169,6 +191,69 @@ fn a_stencil_file_has_its_own_group_by_the_masters_ids() {
     let again = flowchart_file(&mut s, &dir);
     assert_eq!(again, "file-2");
     assert_eq!(names(&group(&mut s, &again)), ["Link", "Alpha", "Echo", "Bravo", "Charlie", "Delta", "Foxtrot"]);
+}
+
+/// A stencil file's group is kept by its place as well as its name (F2: the reference keeps it by the file's full path): two files of one
+/// name in two folders, and a renamed copy, each start with none and keep their own; a save and a reopen keep them apart, and the drawing holds no
+/// text of a path.
+#[test]
+fn a_stencil_files_group_is_kept_by_its_place() {
+    let (one, two) = (StencilDir::new(), StencilDir::new());
+    let mut s = Session::new();
+    s.pin_clock(Some(PINNED));
+    run(&mut s, "file.new", json!({}));
+    let a = flowchart_file(&mut s, &one);
+    let b = flowchart_file(&mut s, &two);
+    let renamed = one.path("renamed.vssx");
+    std::fs::copy(one.path("nato.vssx"), &renamed).unwrap();
+    let c = open(&mut s, &renamed)["id"].as_str().unwrap().to_owned();
+    run(&mut s, "stencil.add_quick", json!({ "stencil": a, "master": "Alpha" }));
+    let all = |s: &mut Session, ids: [&str; 3]| ids.map(|id| names(&group(s, id)));
+    assert_eq!(all(&mut s, [&a, &b, &c]), [vec!["Alpha".to_owned()], vec![], vec![]]);
+    run(&mut s, "stencil.add_quick", json!({ "stencil": b, "master": "Bravo" }));
+    run(&mut s, "stencil.add_quick", json!({ "stencil": c, "master": "Echo" }));
+    let expected = [vec!["Alpha".to_owned()], vec!["Bravo".to_owned()], vec!["Echo".to_owned()]];
+    assert_eq!(all(&mut s, [&a, &b, &c]), expected);
+    let data = s.document().unwrap().diacraft_child("quick_shapes").unwrap().attrs.get("v").unwrap().to_owned();
+    for folder in [one.path(""), two.path("")] {
+        let last = std::path::Path::new(&folder).file_name().unwrap().to_string_lossy().into_owned();
+        assert!(!data.contains(&last), "no folder of the person's is written into the drawing: {data}");
+    }
+    let dir = Dir::new();
+    let path = dir.path("placed.diacraft");
+    run(&mut s, "file.save_as", json!({ "path": path }));
+    let mut back = opened(&path);
+    let a = flowchart_file(&mut back, &one);
+    let b = flowchart_file(&mut back, &two);
+    let c = open(&mut back, &renamed)["id"].as_str().unwrap().to_owned();
+    assert_eq!(all(&mut back, [&a, &b, &c]), expected);
+}
+
+/// A drawing that holds a file's group by its name alone (as earlier builds wrote it) gives it to a file of that name that has none of its own; a
+/// change makes the file's own, and Reset Stencil empties it for that file and leaves the others theirs.
+#[test]
+fn a_group_held_by_name_alone_is_read_until_the_file_has_one_of_its_own() {
+    let mut doc = Document::new_blank();
+    assert!(doc.set_diacraft_child("quick_shapes", Some(&[("v", r#"[["f","nato",["2","3"]]]"#)])));
+    let dir = Dir::new();
+    let path = dir.path("old.vsdx");
+    std::fs::write(&path, write_with(&doc, None, &WriteOptions::default()).unwrap().bytes).unwrap();
+    let mut s = opened(&path);
+    let (one, two) = (StencilDir::new(), StencilDir::new());
+    let a = flowchart_file(&mut s, &one);
+    let b = flowchart_file(&mut s, &two);
+    for id in [&a, &b] {
+        let v = group(&mut s, id);
+        assert_eq!(names(&v), ["Bravo", "Charlie"], "{v}");
+        assert_eq!(v["customized"], true);
+    }
+    run(&mut s, "stencil.add_quick", json!({ "stencil": a, "master": "Alpha" }));
+    assert_eq!(names(&group(&mut s, &a)), ["Bravo", "Charlie", "Alpha"]);
+    assert_eq!(names(&group(&mut s, &b)), ["Bravo", "Charlie"]);
+    let v = run(&mut s, "stencil.reset", json!({ "stencil": a }));
+    assert!(names(&v).is_empty() && v["changed"] == true, "{v}");
+    assert_eq!(run(&mut s, "stencil.reset", json!({ "stencil": a }))["changed"], false);
+    assert_eq!(names(&group(&mut s, &b)), ["Bravo", "Charlie"], "the other file keeps what the drawing held");
 }
 
 #[test]
@@ -295,6 +380,11 @@ fn a_save_and_a_reopen_keep_every_group_the_window_shows_whatever_the_stencils_a
     s.pin_clock(Some(PINNED));
     run(&mut s, "file.new", json!({}));
     let files = open_all(&mut s);
+    for file in &files {
+        for master in ["Alpha", "Bravo", "Charlie", "Delta"] {
+            run(&mut s, "stencil.add_quick", json!({ "stencil": file, "master": master }));
+        }
+    }
     run(&mut s, "stencil.add_quick", json!({ "stencil": files[0], "master": "Echo", "at": 0 }));
     run(&mut s, "stencil.add_quick", json!({ "stencil": files[1], "master": "Foxtrot", "at": 1 }));
     run(&mut s, "stencil.remove_quick", json!({ "stencil": files[1], "master": "Alpha" }));
@@ -452,7 +542,7 @@ fn a_stencil_files_master_typed_container_or_list_is_a_part_the_strip_passes_ove
         "{masters}"
     );
     let v = run(&mut s, "stencil.quick", json!({ "stencil": stencil }));
-    assert_eq!(names(&v["stencils"][0]), ["Lane", "Lanes", "Step", "Box"], "its Quick Shapes as they are");
+    assert!(names(&v["stencils"][0]).is_empty(), "a file with no group set has none: {v}");
     assert_eq!(offer(&v), ["Step", "Box"], "the strip passes over the parts: {v}");
     let from = crate::edit::drop_shape(&mut s, "rectangle", 3.0, 3.0);
     let before = snapshot(&s);

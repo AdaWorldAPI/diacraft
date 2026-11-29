@@ -45,10 +45,11 @@
 //! listing does not name is a formula that names no page: **no formula that names no page reads another page** but the ones the list above says. When the pages themselves change, [`PageNames`]
 //! says which names found another page (or none) and [`PageLinks::readers_naming`] the cells that name them, which [`commit_changed_across`] works out in the one commit.
 //!
-//! **Not followed.** A cell that reads a style's or a master's cell **by inheriting its value** (it holds no formula of the cell and takes the value from the style or the master shape, and a cell of its own
-//! sheet reads it by its plain name) is worked out only when its own cell is: a chain that changes a style's or a master shape's cell reaches the sheets that name it (`Styles!`, `Masters[..]!`) and the cells
-//! that inherit its formula, and not the cells of a sheet that merely read the value it passes down. A renamed master or style is not a change to the names a formula finds it by (a page's is, [`PageNames`]).
-//! A string a cell holds and another reads **as a formula** (a text converted to a number) is read where it is found.
+//! **What reads what this does not hold**: a cell that reads a style's or a master's cell by taking its value is found from the cell that changed, by the sheets that take it
+//! (`heirs.rs`), and a master or a style renamed, added or taken away is a change of the names a formula finds it by, whose readers a walk finds ([`crate::PartNames`], `parts.rs`), as a page's is
+//! ([`PageNames`]).
+//!
+//! **Not followed.** A string a cell holds and another reads **as a formula** (a text converted to a number) is read where it is found.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -62,6 +63,7 @@ use crate::changes::{Changes, SectionFormulas, each_formula};
 use crate::commit::{CommitReport, commit_changed_with};
 use crate::eval::{Budget, EvalCtx, EvalOptions, EvalStats, Evaluator};
 use crate::index::{ReaderIndex, Replaced, replaced_in, same_formulas};
+use crate::parts::PartNames;
 use crate::recalc::{walk_master, walk_page};
 use crate::rules::{self, KEY_BYTES};
 
@@ -1079,6 +1081,17 @@ impl PageLinks {
         all.iter().filter(|sheet| page_of(sheet) != Some(except) && known.insert(sheet)).cloned().collect()
     }
 
+    /// Whether a sheet no page holds names the sheets `target` is, or reads at run time (which reads any sheet).
+    pub(crate) fn named_off_pages(&self, target: Target) -> bool {
+        let named = match target {
+            Target::Page(_) => return false,
+            Target::Doc => &self.of_doc,
+            Target::Styles => &self.of_styles,
+            Target::Masters => &self.of_masters,
+        };
+        named.iter().chain(&self.wild).any(|sheet| page_of(sheet).is_none())
+    }
+
     /// The cells that read at run time (`EVALTEXT`, `EVALCELL`, and what else a sheet that holds one reads without naming it) in the sheets that read every page, in the order of the
     /// document: worked out once after a change to a cell of any page. A step for each cell of those sheets, as a classification of the sheets of a page costs.
     pub(crate) fn wild_readers(&self, ev: &mut Evaluator<'_, '_>, formulas: &mut SectionFormulas) -> Vec<Reader> {
@@ -1166,14 +1179,19 @@ impl PageLinks {
 
 /// The cells a walk gathers, each once and in the order found: a place in the list and one in the set that tells a cell met twice, charged together to the commit's memory as each is added.
 #[derive(Default)]
-struct Gathered {
+pub(crate) struct Gathered {
     out: Vec<Reader>,
     seen: HashSet<Reader>,
 }
 
 impl Gathered {
+    /// The cells gathered, in the order found.
+    pub(crate) fn into_cells(self) -> Vec<Reader> {
+        self.out
+    }
+
     /// Adds `reader` unless it is held already. `false`, with nothing added, when the memory of the commit runs out: the walk ends.
-    fn add(&mut self, ev: &mut Evaluator<'_, '_>, reader: Reader) -> bool {
+    pub(crate) fn add(&mut self, ev: &mut Evaluator<'_, '_>, reader: Reader) -> bool {
         if self.seen.contains(&reader) {
             return true;
         }
@@ -1344,7 +1362,8 @@ pub fn masters_are_named(index: &mut ReaderIndex, doc: &Document, budget: &Budge
 /// ([`Changes::other_pages_worked`]) and has no commit added. The report takes what the second commit did.
 ///
 /// **A change to the pages themselves** ([`Changes::page_names`]) is turned into the cells that name them first ([`PageLinks::readers_naming`], in the budget of the call), and they are worked out
-/// in the same commit as the rest of the change: `page` is then the page of the first of them, so that the graph made for the commit is of a page that is read.
+/// in the same commit as the rest of the change: `page` is then the page of the first of them, so that the graph made for the commit is of a page that is read. **So is a change to the names of the
+/// masters and styles** ([`Changes::part_names`]), whose readers a walk of the drawing finds (`parts.rs`).
 pub fn commit_changed_across(
     index: &mut ReaderIndex,
     doc: &mut Document,
@@ -1356,12 +1375,19 @@ pub fn commit_changed_across(
     let mut probe = EvalStats::default();
     let mut named: Option<Changes> = None;
     let mut page = page;
-    if !changes.page_names.is_empty() {
+    if !changes.page_names.is_empty() || !changes.part_names.is_empty() {
         let mut ctx = EvalCtx::new(options.clone(), *budget);
         let readers = {
             let mut ev = Evaluator::new(&*doc, &mut ctx);
-            index.sync_links_for_pages(&mut ev, &*doc);
-            index.links.readers_naming(&mut ev, &changes.page_names)
+            let mut readers = Vec::new();
+            if !changes.page_names.is_empty() {
+                index.sync_links_for_pages(&mut ev, &*doc);
+                readers = index.links.readers_naming(&mut ev, &changes.page_names);
+            }
+            if !changes.part_names.is_empty() {
+                readers.extend(crate::parts::readers(&mut ev, &changes.part_names));
+            }
+            readers
         };
         probe = ctx.stats;
         crate::work::stepped(probe.steps);
@@ -1380,7 +1406,7 @@ pub fn commit_changed_across(
             && changes.fresh.is_empty()
             && changes.removed.is_empty()
             && changes.reread.is_empty();
-        let mut more = Changes { page_names: PageNames::default(), ..changes.clone() };
+        let mut more = Changes { page_names: PageNames::default(), part_names: PartNames::default(), ..changes.clone() };
         more.reread.extend(readers);
         // Nothing reads what changed: there is nothing to work out, and no graph is made.
         if more.is_empty() {
@@ -1419,7 +1445,9 @@ pub fn commit_changed_across(
         return report;
     }
     let left = Budget { steps: budget.steps.saturating_sub(report.stats.steps), bytes: budget.bytes };
-    let more = commit_changed_with(index, doc, &left, options, page, &Changes { cells: readers, ..Changes::default() });
+    // These are cells that read what the pass changed, and none was written: the shapes that take one from a style or a master's shape are gone after when the commit writes it
+    // And not for being on the list.
+    let more = commit_changed_with(index, doc, &left, options, page, &Changes { cells: readers, heirs_worked: true, ..Changes::default() });
     // Every count of the second commit is added, the `SETF` writes of the calls it reached among them.
     report.absorb(&more);
     report

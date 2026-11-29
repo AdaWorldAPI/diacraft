@@ -9,6 +9,7 @@ What is in this folder
   diacraft-cli                  the command line: convert and export drawings, run commands, serve MCP
   install.sh                    installs both for your user (see below)
   app.diacraft.desktop the launcher entry that install.sh puts in your application menu
+  documents/          document types and their file-manager icons, installed under share/
   app.diacraft.png     the icon
   LICENSE-MIT, LICENSE-APACHE   the two licences DiaCraft is offered under; you may choose either
   NOTICE, ATTRIBUTION.md        credits, and where the pictures and fonts come from

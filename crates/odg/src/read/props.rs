@@ -909,7 +909,7 @@ pub(crate) fn character<'a>(
 }
 
 /// `fo:font-weight` as bold or not: `bold` or 600 to 900 bold, `normal` or 100 to 500 not.
-pub(super) fn bold(text: &str) -> Option<bool> {
+pub(crate) fn bold(text: &str) -> Option<bool> {
     match text {
         "bold" | "600" | "700" | "800" | "900" => Some(true),
         "normal" | "100" | "200" | "300" | "400" | "500" => Some(false),

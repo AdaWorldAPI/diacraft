@@ -19,11 +19,11 @@ test-support = []
 [dependencies]
 # Inflate and deflate. `rust_backend` is `miniz_oxide`, which has no `unsafe` of its own and no C. The ZIP container itself is read in
 # `src/zipdir.rs` and written in `src/zipwrite.rs`: there is no ZIP library.
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # The checksum of each entry, compared with the one the archive states, and written with each entry.
-crc32fast = "1.5"
+crc32fast = "1.5.6"
 # XML pull parser. It expands nothing and fetches nothing; every limit and every refusal is this crate's own.
-quick-xml = "0.42"
+quick-xml = "0.42.0"
 
 [dev-dependencies]
 # This crate's own tests cut the hash of the content check, so they turn its `test-support` feature on, whichever package is tested.

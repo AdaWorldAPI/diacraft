@@ -89,10 +89,12 @@ fn the_status_bar_zoom_controls_work() {
     let mut window = drawing_window([1280.0, 720.0]);
     run_command(&mut window, "view.zoom", json!({"percent": 100}));
     window.get_by_label("100%");
+    // The buttons step through the sequences the reference application was seen to take: at one pixel to a point, 117% up from
+    // 100% (that one is DiaCraft's provisional step) and back.
     window.get_by_label("Zoom In").click();
     window.step();
     window.step();
-    window.get_by_label("125%");
+    window.get_by_label("117%");
     window.get_by_label("Zoom Out").click();
     window.step();
     window.step();
@@ -130,7 +132,7 @@ fn the_status_bar_buttons_that_do_nothing_are_disabled() {
     }
 }
 
-/// The Shapes window keeps its chooser and filter above the actual-master gallery.
+/// The Shapes window keeps its search box, More Shapes and the stencils' titles above the actual-master gallery.
 /// Folding to a strip and unfolding leave more room for the canvas.
 #[test]
 fn the_shapes_window_has_a_row_for_each_stencil_and_the_tiles_of_the_current_one_and_folds() {
@@ -140,16 +142,16 @@ fn the_shapes_window_has_a_row_for_each_stencil_and_the_tiles_of_the_current_one
         assert!(names.iter().any(|n| n == expected), "{expected} is not drawn: {names:?}");
     }
     assert!(elements_named(&window, "shapes.tile.").iter().all(|(_, _, enabled)| *enabled));
-    // The compact chooser and current-stencil filter leave the gallery below them.
+    // The search box, More Shapes and the titles leave the gallery below them.
     let y = |n: &str| window.state().element(n).unwrap().rect.min.y;
-    assert!(y("shapes.more") < y("shapes.search") && y("shapes.search") < y("shapes.tile.Rectangle"));
-    assert!(window.state().element("shapes.quick").is_none());
-    assert!(elements_named(&window, "shapes.stencil.").is_empty(), "the catalogue is in the popup");
+    assert!(y("shapes.search") < y("shapes.more") && y("shapes.more") < y("shapes.stencil.Quick Shapes"));
+    assert!(y("shapes.stencil.Quick Shapes") < y("shapes.divider") && y("shapes.divider") < y("shapes.tile.Rectangle"));
+    assert!(elements_named(&window, "shapes.category.").is_empty(), "the categories are in More Shapes' menu");
     let canvas_before = window.state().element("canvas").unwrap().rect;
     window.get_by_label("Minimize the Shapes window").click();
     window.step();
     window.step();
-    assert!(window.state().element("shapes.tile.Rectangle").is_none(), "the window is folded to a strip");
+    assert!(window.state().element("shapes.search").is_none() && window.state().element("shapes.strip").is_some(), "the window is folded to a strip");
     assert!(window.state().element("canvas").unwrap().rect.width() > canvas_before.width() + 100.0, "the drawing area takes the room");
     window.get_by_label("Expand the Shapes window").click();
     window.step();
@@ -157,9 +159,9 @@ fn the_shapes_window_has_a_row_for_each_stencil_and_the_tiles_of_the_current_one
     assert!(window.state().element("shapes.tile.Rectangle").is_some());
     // The View tab's Task Panes menu has the same switch.
     run_command(&mut window, "window.shapes", json!({"shown": false}));
-    assert!(window.state().element("shapes.tile.Rectangle").is_none());
+    assert!(window.state().element("shapes.search").is_none() && window.state().element("shapes.strip").is_some());
     run_command(&mut window, "window.shapes", json!({}));
-    assert!(window.state().element("shapes.tile.Rectangle").is_some());
+    assert!(window.state().element("shapes.search").is_some());
 }
 
 /// The File tab opens the File view over the window; its rail holds Home, New, Open, Account and Options, and Back leaves it.

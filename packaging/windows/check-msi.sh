@@ -10,7 +10,7 @@
 # It installs for the person who runs it, with no window and no administrator rights asked (`msiexec /i ... /qn`), and checks:
 #   * the folder %LocalAppData%\Programs\DiaCraft holds both programs and the five licence files, and packaging/smoke.sh passes on them there;
 #   * the Start menu shortcut is there, and that folder is on the person's PATH;
-#   * .diacraft, .vsdx and .odg list DiaCraft in "Open with" and none of them has DiaCraft as the program a double-click opens;
+#   * .diacraft, .vsdx, .vssx, .vstx and .odg list DiaCraft in "Open with" and none of them has DiaCraft as the program a double-click opens;
 # then removes it (`msiexec /x ... /qn`) and checks that the folder, the shortcut, the PATH entry and every registry entry are gone. It stops at once if DiaCraft is installed
 # already, so as not to remove a person's own. The installer's logs are printed when a step fails.
 #
@@ -81,9 +81,20 @@ case $user_path in
 esac
 
 step "Open with"
-for ext in diacraft vsdx odg; do
+for ext in diacraft vsdx vssx vstx odg; do
     registry_has "HKCU\\Software\\Classes\\.$ext\\OpenWithProgids" "DiaCraft.$ext" || die ".$ext does not list DiaCraft in Open with"
     registry_has "HKCU\\Software\\Classes\\DiaCraft.$ext\\shell\\open\\command" || die "the program of DiaCraft.$ext has no command"
+    command=$(reg.exe query "HKCU\\Software\\Classes\\DiaCraft.$ext\\shell\\open\\command" /ve | tr -d '\r')
+    case $command in
+    *"\"$(win "$install_dir/diacraft.exe")\" \"%1\"") ;;
+    *) die ".$ext names the wrong open command: $command" ;;
+    esac
+    [ -s "$install_dir/$ext.ico" ] || die "the icon of .$ext is missing"
+    icon=$(reg.exe query "HKCU\\Software\\Classes\\DiaCraft.$ext\\DefaultIcon" /ve | tr -d '\r')
+    case $icon in
+    *"\"$(win "$install_dir/$ext.ico")\",0") ;;
+    *) die ".$ext names the wrong icon: $icon" ;;
+    esac
     # The type's own (Default) value is the program a double-click opens: it must not be DiaCraft's.
     default=$(reg.exe query "HKCU\\Software\\Classes\\.$ext" /ve 2>/dev/null | tr -d '\r' || true)
     case $default in
@@ -101,7 +112,7 @@ user_path=$(reg.exe query 'HKCU\Environment' /v Path 2>/dev/null | tr -d '\r' | 
 case $user_path in
 *"$(cygpath -w "$install_dir" | tr 'A-Z' 'a-z')"*) die "the person's PATH still holds $install_dir" ;;
 esac
-for ext in diacraft vsdx odg; do
+for ext in diacraft vsdx vssx vstx odg; do
     ! registry_has "HKCU\\Software\\Classes\\.$ext\\OpenWithProgids" "DiaCraft.$ext" || die ".$ext still lists DiaCraft in Open with"
     ! registry_has "HKCU\\Software\\Classes\\DiaCraft.$ext" || die "the program DiaCraft.$ext is still registered"
 done

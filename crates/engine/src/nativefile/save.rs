@@ -42,7 +42,16 @@ fn written_by() -> String {
 /// The ledger the session keeps for `doc`: for each page, the highest `ID` the session has given a shape on it, and the highest the file it saved from or last saved to holds
 /// (`Session::id_floor`). The write raises each mark to the highest `ID` the page holds now, and writes no row for a page the drawing lacks.
 pub(crate) fn ledger_of(s: &Session, doc: &Document) -> Ledger {
-    Ledger(doc.pages.iter().filter_map(|page| Some((page.id, s.id_floor(page.id))).filter(|(_, mark)| *mark > 0)).collect())
+    // A save preview uses this same writer. Let each baseline page's temporary index go as soon as its floor is known.
+    Ledger(
+        doc.pages
+            .iter()
+            .filter_map(|page| {
+                let mark = s.id_floor_with(page.id, &mut crate::draw::page_index::PageIndex::default());
+                (mark > 0).then_some((page.id, mark))
+            })
+            .collect(),
+    )
 }
 
 /// What a refusal of the package's write is told as: the words of the refusal, and for want of memory what the process holds besides.
@@ -123,6 +132,38 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn native_save_and_preview_keep_the_editing_floor_for_repeated_nested_ids() {
+        use std::sync::Arc;
+
+        use diacraft_doc::Shape;
+        use serde_json::json;
+
+        let mut s = Session::new();
+        s.replace_document("file.new", Document::new_blank()).unwrap();
+        // Two members shared an ID in the file. Both are gone from the current page, so only the saved baseline knows their ID.
+        let mut baseline = Document::new_blank();
+        let mut group = Shape::new(3);
+        for _ in 0..2 {
+            group.push_member(Arc::new(Shape::new(23)));
+        }
+        crate::draw::page_mut(&mut baseline, 1).unwrap().push_shape(Arc::new(group));
+        s.set_read_baseline(baseline);
+        s.note_id(1, 4);
+        s.pin_clock(Some(1_720_000_000));
+        crate::memfs::use_on_this_thread(true);
+        let params = json!({ "path": "/web/floor.diacraft" });
+        let preview = s.execute("file.check_compatibility", &params).unwrap();
+        assert_eq!(ledger_of(&s, s.document().unwrap()).0.get(&1), Some(&23), "the preview writer reads the baseline");
+        assert_eq!(s.id_floor(1), 23);
+        let saved = s.execute("file.save_as", &params).unwrap();
+        assert_eq!(preview["bytes"], saved["bytes"]);
+        let bytes = s.source().unwrap().bytes();
+        let (_, opened) = diacraft_native::read(bytes, &diacraft_native::Limits::default()).unwrap();
+        assert_eq!(opened.state.ledger.0.get(&1), Some(&23), "the saved ledger preserves the deleted members' ID");
+        crate::memfs::use_on_this_thread(false);
+    }
 
     #[test]
     fn a_page_of_more_than_five_thousand_shapes_has_no_preview() {

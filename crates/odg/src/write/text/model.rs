@@ -12,23 +12,25 @@
 //! * **Lists** are `text:list` and `text:list-item` as held (a numbered list, a nested list, a list's own attributes), or, for a paragraph whose row says a bullet and has no held lists, a list with
 //!   an automatic list style, the paragraphs of one row at one place being the items of one list.
 //! * **Fields.** `PAGENUMBER()`, `PAGECOUNT()`, `FILENAME()` and `NOW()` are `text:page-number`, `text:page-count`, `text:file-name` and `text:date` (`text:time` where the row's `Format` is a clock
-//!   and no date), as the reader reads them, **whatever else the row holds**: a VSDX file's field rows hold a `Type`, a `Format` and the unit of a date, none of which the
-//!   element can say, so the element is written all the same and DiaCraft's extension carries the row. Any other field is its shown text, and the save says so ([`SaveNote::FieldAsText`]).
+//!   and no date), as the reader reads them, **whatever else the row holds**. A VSDX file's field rows also hold a `Type` and a `Format`, so DiaCraft's extension carries the row.
+//!   A `NOW()` row with a stated date writes `text:date-value` or `text:time-value` on its element, whatever text it shows. Any other field is its shown text, and the save says so
+//!   ([`SaveNote::FieldAsText`]).
 //! * **What the file cannot say is carried** ([`Rich::native`] false): a carriage return, a tab stop marker, a row with a cell no attribute holds or one that is a formula, a row **no held stamp
 //!   confirms** (the reader would number it and give it the cells of its chain, which are not the model's), a field the file cannot hold whole (a field row that holds more than its `Value`, or a
-//!   `Value` that is not the text the paragraph shows). DiaCraft's extension then carries the text and its rows as it always did, and the file shows the text all the same.
+//!   `Value` that neither its text nor its date attribute gives). DiaCraft's extension then carries the text and its rows as it always did, and the file shows the text all the same.
 //!
 //! **Hostile input.** Every paragraph, run, list level and field is charged before it is made; a list is at most [`MAX_LIST_LEVELS`] and the depth of the files DiaCraft reads deep; the sweep that opens and
 //! closes the elements of a paragraph is linear in its runs, and keeps its stack on the heap.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use diacraft_fonts::script::FontSlot;
 
 use diacraft_doc::{
-    Document, HeldStyleValue, MAX_LIST_LEVELS, OdfListLevel, OdfParagraph, OdfRun, OdfText, RawElement, RawNode, Row, Shape, Sheet, TextGroup,
-    stamp_text_group,
+    Document, HeldStyleValue, MAX_LIST_LEVELS, OdfListLevel, OdfParagraph, OdfRun, OdfText, RawAttrs, RawElement, RawNode, Row, Shape, Sheet,
+    TextGroup, stamp_text_group,
 };
 
 use super::super::emit::Pfx;
@@ -36,12 +38,13 @@ use super::super::frame::Editor;
 use super::super::lengths::length_text;
 use super::super::runs::Props;
 use super::super::runs::model::{Inline, ModelPara, ModelRows, SlotCursor, characters_stamp, model_paragraphs};
-use super::super::scan::{Fam, ScanPage};
+use super::super::scan::{Fam, ScanPage, Scopes, TEXT_URI};
 use super::super::stylemap::{Op, Val};
 use super::super::styles::Written;
 use super::super::zero::Spaces;
 use super::super::{SaveNote, WriteError, WriteWork};
 use crate::read::names::Ns;
+use crate::read::units::date_time;
 
 fn refuse<T>(words: &'static str) -> Result<T, WriteError> {
     Err(WriteError::Unsupported(words))
@@ -338,6 +341,20 @@ impl Editor<'_, '_> {
         }
         self.texts.tables = Some(tables);
         Ok(())
+    }
+
+    /// What row 0 of the sheet's `Character` (or, for `paragraph`, `Paragraph`) section comes to, as a run's style says it: `None` for a row the sheet lacks or one with no
+    /// cell a file can say. Its rows are charged as the row is made.
+    pub(in crate::write) fn first_row_props(&mut self, sheet: &Sheet, paragraph: bool) -> Result<Option<Arc<Props>>, WriteError> {
+        self.build_tables()?;
+        let tables = self.texts.tables.take().unwrap_or_default();
+        let palette = |index: i64| tables.palette.get(&index).cloned();
+        let fonts = |place: i64| tables.fonts.get(&place).cloned();
+        let mut steps = 0u64;
+        let props = ModelRows::of(sheet, paragraph, &palette, &fonts, &mut steps).props(0).map(|(props, _)| props);
+        self.texts.tables = Some(tables);
+        self.work.charge_steps(usize::try_from(steps).unwrap_or(usize::MAX))?;
+        Ok(props)
     }
 
     fn rich_text_with(&mut self, shape: &Shape, page: &ScanPage, pfx: &Pfx, page_at: usize, tables: &Tables) -> Result<Option<Rich>, WriteError> {
@@ -701,14 +718,10 @@ impl Editor<'_, '_> {
                             let now = matches!(local, "date" | "time");
                             let shell = elem_by
                                 .get(&(*at, at.saturating_add(*len)))
-                                .and_then(|r| r.element.as_ref())
+                                .and_then(|r| r.element.as_deref())
                                 .filter(|e| local_of(&e.name) == local || (now && matches!(local_of(&e.name), "date" | "time")));
-                            let held_tags = match shell {
-                                Some(shell) => self.shell_tags(shell, None, cx.page, pfx)?,
-                                None => None,
-                            };
-                            let tags = held_tags
-                                .unwrap_or_else(|| Tags { open: format!("<{}:{local}>", pfx.text), close: format!("</{}:{local}>", pfx.text) });
+                            let dated = field_rows.get(ix).and_then(|row| stated_date(row));
+                            let tags = self.field_tags(shell, local, dated, cx.page, pfx)?;
                             fields.push(FieldAt { at: *at, len: *len, bytes: *bytes, tags });
                         }
                         None => {
@@ -1591,6 +1604,40 @@ impl Editor<'_, '_> {
         Ok(Some(Tags { open: format!("{open}>"), close: format!("</{}>", shell.name) }))
     }
 
+    /// The tags of a field's element: those of the file's own element (`shell`), else a bare one of the field's kind (`local`). A date the row states (`dated`) is the value the
+    /// element states: the file's element as it is when it says that date already, else with that value, and a bare element states it, a time's element for a time of day alone.
+    fn field_tags(&mut self, shell: Option<&RawElement>, local: &str, dated: Option<&str>, page: &ScanPage, pfx: &Pfx) -> Result<Tags, WriteError> {
+        if let Some(shell) = shell {
+            let shell = match dated {
+                Some(date) => {
+                    self.work.charge_steps(shell.attrs.len())?;
+                    let room = (shell.attrs.len() as u64).saturating_mul(64);
+                    self.work.hold(room, "namespace bindings of a held field")?;
+                    let stated = stating(shell, date, &pfx.text, &self.scopes);
+                    self.work.release(room);
+                    stated
+                }
+                None => Cow::Borrowed(shell),
+            };
+            if let Some(tags) = self.shell_tags(&shell, None, page, pfx)? {
+                return Ok(tags);
+            }
+        }
+        let (local, value) = match dated {
+            Some(date) => {
+                self.work.charge_attribute(self.limits)?;
+                let clock = date.strip_prefix(SERIAL_ZERO_DAY);
+                if local == "time" || clock.is_some() {
+                    ("time", pfx.attr(Ns::Text, "time-value", clock.unwrap_or(date)))
+                } else {
+                    ("date", pfx.attr(Ns::Text, "date-value", date))
+                }
+            }
+            None => (local, String::new()),
+        };
+        Ok(Tags { open: format!("<{}:{local}{value}>", pfx.text), close: format!("</{}:{local}>", pfx.text) })
+    }
+
     /// The lists round the next paragraph, as the file had them while its row holds, else from the row's own bullet.
     fn levels_for(
         &mut self,
@@ -1810,8 +1857,7 @@ impl Editor<'_, '_> {
 struct FieldKind {
     /// The local name of the element: `page-number`, `page-count`, `file-name`, `date` or `time`.
     local: &'static str,
-    /// The element reads back as the row the model has: the row holds its `Value` and nothing else, and shows what the paragraph has there. A row that says more (a `Type`, a `Format`, the unit of a
-    /// date: the rows of a VSDX file) is carried by DiaCraft's extension, and the element is written all the same.
+    /// The element reads back as the whole row: only its `Value`, from the text it shows or from its date attribute. DiaCraft's extension carries rows with more, such as a `Type` or a `Format`.
     whole: bool,
 }
 
@@ -1823,10 +1869,69 @@ fn field_kind(rows: &HashMap<u32, &Row>, ix: u32, shown: &str) -> Option<FieldKi
     let value = row.cells.get("Value")?;
     let element = field_element(value.formula.text()?)?;
     let clock = element == "date" && row.cells.get("Format").and_then(|f| f.value.as_ref()).is_some_and(|f| picture_is_clock(f.text()));
-    // The row holds nothing the file has no place for, and shows the characters the paragraph has there.
+    // The field element gives the row's value through its characters or through its date attribute.
     let only_value = row.cells.len() == 1 && value.extra.is_none() && value.raw.is_empty();
     let same = value.value.as_ref().map(diacraft_doc::Value::text) == Some(shown);
-    Some(FieldKind { local: if clock { "time" } else { element }, whole: only_value && same })
+    Some(FieldKind { local: if clock { "time" } else { element }, whole: only_value && (same || stated_date(row).is_some()) })
+}
+
+/// The date a `NOW()` row states, which its element carries as its value: the reader takes it from `text:date-value` or `text:time-value`, as a `DATE` cell of the form it reads back
+/// as. `None` for a row of another formula, of no `DATE` unit or of a value in another form.
+fn stated_date(row: &Row) -> Option<&str> {
+    let value = row.cells.get("Value")?;
+    if value.formula.text().and_then(field_element) != Some("date") || value.unit.as_deref() != Some("DATE") {
+        return None;
+    }
+    let held = value.value.as_ref().map(diacraft_doc::Value::text)?;
+    (date_time(held, false).as_deref() == Some(held)).then_some(held)
+}
+
+/// The start of a date that is a time of day alone: the day the serial 0 is.
+const SERIAL_ZERO_DAY: &str = "1899-12-30T";
+
+/// The file's date or time field with the value its row states. Keep a matching value as spelled, and replace a changed one under its original name and in its original place.
+fn stating<'e>(shell: &'e RawElement, date: &str, text_prefix: &str, scopes: &Scopes) -> Cow<'e, RawElement> {
+    use super::super::kept::declared_by;
+
+    let time = local_of(&shell.name) == "time";
+    let local = if time { "time-value" } else { "date-value" };
+    // The reader puts local bindings used below the page holder on the shell. Other prefixes inherit the holder's bindings.
+    let mut text_bindings = HashMap::new();
+    for (name, value) in shell.attrs.iter() {
+        if let Some(prefix) = declared_by(name) {
+            text_bindings.insert(prefix, value == TEXT_URI);
+        } else if let Some((prefix, _)) = name.split_once(':') {
+            text_bindings.entry(prefix).or_insert_with(|| scopes.holder_binding(prefix) == Some(TEXT_URI));
+        }
+    }
+    let existing = shell
+        .attrs
+        .iter()
+        .find(|(name, _)| name.split_once(':').is_some_and(|(prefix, part)| part == local && text_bindings.get(prefix) == Some(&true)));
+    let value = if time { date.strip_prefix(SERIAL_ZERO_DAY).unwrap_or(date) } else { date };
+    let attrs = if let Some((name, held)) = existing {
+        if date_time(held, time).as_deref() == Some(date) {
+            return Cow::Borrowed(shell);
+        }
+        RawAttrs::from_pairs(shell.attrs.iter().map(|(key, old)| (key, if key == name { value } else { old })))
+    } else {
+        let mut attrs = shell.attrs.clone();
+        let mut prefix = Cow::Borrowed(prefix_of(&shell.name, text_prefix));
+        // An unprefixed field can shadow the writer's text prefix. Declare a free one on the field without rebinding any name it uses.
+        if !shell.name.contains(':') {
+            let mut suffix = 0usize;
+            while text_bindings.get(prefix.as_ref()) == Some(&false) {
+                suffix += 1;
+                prefix = Cow::Owned(format!("text{suffix}"));
+            }
+            if !text_bindings.contains_key(prefix.as_ref()) {
+                attrs.push(&format!("xmlns:{prefix}"), TEXT_URI);
+            }
+        }
+        attrs.push(&format!("{prefix}:{local}"), value);
+        attrs
+    };
+    Cow::Owned(RawElement { name: Arc::clone(&shell.name), attrs, children: Vec::new() })
 }
 
 /// A list style's content without its name, written canonically: what two list styles of one content have in common. `None` for a text that does not parse (a list style whose prefixes the
@@ -2056,5 +2161,71 @@ mod tests {
         for other in ["{<211>}", "M/d/yyyy h:mm am/pm", "yyyy-MM-dd", "dddd, MMMM dd, yyyy", "esc(0)", "@", "", "m", "'h'"] {
             assert!(!picture_is_clock(other), "{other}");
         }
+    }
+
+    /// A date that a `NOW()` row states is a field whatever the paragraph shows.
+    #[test]
+    fn a_date_row_is_a_field_of_what_it_states_and_not_of_what_it_shows() {
+        let row = |formula: &str, value: &str, unit: &str| {
+            let mut row = Row { ix: Some(0), ..Row::default() };
+            row.cells
+                .insert(diacraft_doc::CellName::new("Value"), diacraft_doc::Cell::read(Some(formula), Some(value), Some(unit), None, &mut 1_000));
+            row
+        };
+        let dated = row("NOW()", "2026-03-04T00:00:00", "DATE");
+        assert_eq!(stated_date(&dated), Some("2026-03-04T00:00:00"));
+        let rows = HashMap::from([(0, &dated)]);
+        assert_eq!(field_kind(&rows, 0, "4 March 2026"), Some(FieldKind { local: "date", whole: true }));
+        // Another formula, another unit, or a value that is not the form a date cell holds: no date is stated.
+        for (other, local) in [
+            (row("PAGENUMBER()", "2026-03-04T00:00:00", "DATE"), "page-number"),
+            (row("NOW()", "2026-03-04T00:00:00", "STR"), "date"),
+            (row("NOW()", "2026-03-04", "DATE"), "date"),
+        ] {
+            assert_eq!(stated_date(&other), None);
+            assert_eq!(field_kind(&HashMap::from([(0, &other)]), 0, "4 March 2026"), Some(FieldKind { local, whole: false }));
+        }
+    }
+
+    /// The file's element of a date or a time field states the row's date: as the file had it when it says that date, else with the date written.
+    #[test]
+    fn a_held_element_states_the_rows_date() {
+        let held = |name: &str, attrs: &[(&str, &str)]| RawElement {
+            name: Arc::from(name),
+            attrs: RawAttrs::from_pairs(attrs.iter().copied()),
+            children: Vec::new(),
+        };
+        let scopes = Scopes::default();
+        let same = held("text:date", &[("xmlns:text", TEXT_URI), ("text:date-value", "2026-03-04+01:00"), ("style:data-style-name", "N1")]);
+        assert!(matches!(stating(&same, "2026-03-04T00:00:00", "text", &scopes), Cow::Borrowed(_)));
+        let other = held("t:date", &[("xmlns:t", TEXT_URI), ("t:date-value", "2025-01-01"), ("style:data-style-name", "N1")]);
+        let made = stating(&other, "2026-03-04T00:00:00", "text", &scopes);
+        assert_eq!(
+            made.attrs.iter().collect::<Vec<_>>(),
+            [("xmlns:t", TEXT_URI), ("t:date-value", "2026-03-04T00:00:00"), ("style:data-style-name", "N1")]
+        );
+        for (field, name, old, date, wanted) in [
+            ("date", "dt:date-value", "2025-01-01", "2026-03-04T00:00:00", "2026-03-04T00:00:00"),
+            ("time", "dt:time-value", "10:11:12", "1899-12-30T15:28:00", "15:28:00"),
+        ] {
+            let foreign = format!("ext:{field}-value");
+            let other =
+                held(&format!("text:{field}"), &[(&foreign, "metadata"), (name, old), ("xmlns:dt", TEXT_URI), ("style:data-style-name", "N1")]);
+            let made = stating(&other, date, "text", &scopes);
+            assert_eq!(
+                made.attrs.iter().collect::<Vec<_>>(),
+                [(foreign.as_str(), "metadata"), (name, wanted), ("xmlns:dt", TEXT_URI), ("style:data-style-name", "N1")]
+            );
+        }
+        let time = held("text:time", &[]);
+        assert_eq!(stating(&time, "1899-12-30T15:28:00", "text", &scopes).attrs.get("text:time-value"), Some("15:28:00"));
+        assert_eq!(stating(&time, "2026-03-04T15:28:00", "text", &scopes).attrs.get("text:time-value"), Some("2026-03-04T15:28:00"));
+        // A name with no prefix takes the text namespace's.
+        assert_eq!(stating(&held("date", &[]), "2026-03-04T00:00:00", "t", &scopes).attrs.get("t:date-value"), Some("2026-03-04T00:00:00"));
+        let default_date = held("date", &[("xmlns", TEXT_URI), ("xmlns:text", "urn:example"), ("text:date-value", "metadata")]);
+        let made = stating(&default_date, "2026-03-04T00:00:00", "text", &scopes);
+        assert_eq!(made.attrs.get("text:date-value"), Some("metadata"));
+        assert_eq!(made.attrs.get("xmlns:text1"), Some(TEXT_URI));
+        assert_eq!(made.attrs.get("text1:date-value"), Some("2026-03-04T00:00:00"));
     }
 }

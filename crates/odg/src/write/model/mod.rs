@@ -37,7 +37,7 @@ mod objects;
 mod package;
 mod plan;
 mod settings;
-mod sheets;
+pub(super) mod sheets;
 
 #[cfg(kani)]
 pub(crate) use document::Left;

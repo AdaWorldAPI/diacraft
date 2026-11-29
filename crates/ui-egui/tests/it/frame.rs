@@ -7,7 +7,7 @@ use diacraft_ui_egui::{DiacraftApp, WindowButtons};
 use egui::{CursorIcon, ResizeDirection, ViewportCommand, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 
-use crate::support::{Window, button, click, drag, fast_window, move_to, window};
+use crate::support::{Window, button, click, drag, fast_window, fast_window_at, move_to, window};
 
 const SIZE: [f32; 2] = [800.0, 500.0];
 
@@ -30,13 +30,19 @@ fn resize_directions(sent: &[ViewportCommand]) -> Vec<ResizeDirection> {
 /// The empty part of the title bar moves the window.
 #[test]
 fn dragging_the_empty_title_bar_moves_the_window() {
-    let mut window = window(app_frame(), SIZE);
-    let sent = drag(&mut window, pos2(400.0, 18.0), vec2(40.0, 0.0));
-    assert_eq!(starts_drag(&sent), 1, "{sent:?}");
-    // Also on the bar's margin, above and below its row, and next to the name.
-    for y in [6.0, 30.0] {
-        let sent = drag(&mut window, pos2(300.0, y), vec2(0.0, 40.0));
-        assert_eq!(starts_drag(&sent), 1, "at y {y}: {sent:?}");
+    for scale in [1.0, 1.25] {
+        let mut window = fast_window_at(app_frame(), SIZE, scale);
+        // The row and the margin above and below it all move the window.
+        for y in [6.0, 18.0, 30.0] {
+            let sent = drag(&mut window, pos2(300.0, y), vec2(0.0, 40.0));
+            assert_eq!(starts_drag(&sent), 1, "at scale {scale}, y {y}: {sent:?}");
+        }
+        window.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().fullscreen = Some(true);
+        window.step();
+        let point = pos2(400.0, 18.0);
+        assert_eq!(starts_drag(&drag(&mut window, point, vec2(40.0, 0.0))), 0, "fullscreen at scale {scale}");
+        click(&mut window, point);
+        assert!(!click(&mut window, point).contains(&ViewportCommand::Maximized(true)), "fullscreen at scale {scale}");
     }
 }
 
@@ -81,6 +87,23 @@ fn double_clicking_the_empty_title_bar_maximizes_the_window() {
     click(&mut window, centre);
     let sent = click(&mut window, centre);
     assert!(!sent.contains(&ViewportCommand::Maximized(true)), "{sent:?}");
+}
+
+/// A host can choose minimize or no action for its custom title bar. Its ordinary window buttons keep their actions.
+#[test]
+fn double_clicking_an_app_frame_uses_the_hosts_action() {
+    let mut window = fast_window(app_frame().with_title_bar_double_click(|_| Some(ViewportCommand::Minimized(true))), SIZE);
+    let empty = pos2(400.0, 18.0);
+    click(&mut window, empty);
+    let sent = click(&mut window, empty);
+    assert!(sent.contains(&ViewportCommand::Minimized(true)) && !sent.contains(&ViewportCommand::Maximized(true)), "{sent:?}");
+
+    let mut window = fast_window(app_frame().with_title_bar_double_click(|_| None), SIZE);
+    click(&mut window, empty);
+    let sent = click(&mut window, empty);
+    assert!(!sent.contains(&ViewportCommand::Maximized(true)) && !sent.contains(&ViewportCommand::Minimized(true)), "{sent:?}");
+    let maximize = window.get_by_label("Maximize").rect().center();
+    assert!(click(&mut window, maximize).contains(&ViewportCommand::Maximized(true)));
 }
 
 #[test]

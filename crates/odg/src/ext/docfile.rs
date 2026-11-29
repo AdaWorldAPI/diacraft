@@ -1226,6 +1226,13 @@ fn group_native_of(shape: &diacraft_doc::Shape, keyed: bool, model_path: bool) -
             }
         }
     }
+    // **A turn or a flip of 0 that an instance holds over its master is the group's data**: the reader makes none for a group, whose frame is the box of
+    // its members, and without the cell the group takes its master's turn or flip.
+    for name in ["Angle", "FlipX", "FlipY"] {
+        if native.cells.get(name).is_some_and(|cell| super::native::zero_rides(shape, cell)) {
+            native.cells.remove(name);
+        }
+    }
     native
 }
 

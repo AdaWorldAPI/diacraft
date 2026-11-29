@@ -2,6 +2,7 @@
 //! are 1.2 inches wide with margins 0.1, so the usable width `A` is 1.0.
 
 use diacraft_fonts::synth::SynthFont;
+use diacraft_fonts::{Face, FontDb, FontStyle, MatchKind, ShapeParams};
 use diacraft_text::{BlockFormat, CharFormat, Laid, ParaFormat, lay_out};
 
 use crate::{cf, close, db, em_db, glyph_count, lay_text, left, line_text, pt, run};
@@ -44,6 +45,106 @@ fn wrap_trailing_spaces_stay_on_the_line_and_do_not_count() {
     assert_eq!(line_text(t, &laid.lines[1]), "bbb");
     // Counting the space would overflow at 1.1 and break inside the word: no glyph of the space, nor a split word.
     assert_eq!(glyph_count(&laid.lines[0]), 10, "the trailing space is not laid out");
+}
+
+/// `text` wrapped in [`block`]'s margins of 0.1 with a usable width `A` of `a`: the block is `a` plus both margins wide.
+fn wrap_at(text: &str, a: f64) -> Laid {
+    lay_text(&em_db(), text, &tenth(), &left(), &block(), Some(a + 0.2))
+}
+
+#[test]
+fn wrap_a_line_that_fits_without_its_trailing_space_keeps_its_last_word() {
+    // `aaaa bbbb` is 0.9 wide, and 1.0 with the space after it. Every usable width from 0.9 holds it, with the space
+    // left at the line's end; below 0.9 only `aaaa` fits. A break that counted the space would move `bbbb` down a word early at every
+    // width from 0.9 up to 1.0. At 1.2 the whole text fits.
+    let t = "aaaa bbbb cc";
+    let cases: [(f64, &[&str], &[f64]); 7] = [
+        (0.89, &["aaaa ", "bbbb cc"], &[0.4, 0.7]),
+        (0.9, &["aaaa bbbb ", "cc"], &[0.9, 0.2]),
+        (0.901, &["aaaa bbbb ", "cc"], &[0.9, 0.2]),
+        (0.95, &["aaaa bbbb ", "cc"], &[0.9, 0.2]),
+        (0.999, &["aaaa bbbb ", "cc"], &[0.9, 0.2]),
+        (1.001, &["aaaa bbbb ", "cc"], &[0.9, 0.2]),
+        (1.2, &["aaaa bbbb cc"], &[1.2]),
+    ];
+    for (a, lines, widths) in cases {
+        let laid = wrap_at(t, a);
+        assert_eq!(texts(t, &laid), lines.to_vec(), "usable width {a}");
+        for (line, w) in laid.lines.iter().zip(widths) {
+            // The width leaves the trailing space out, and a left-aligned line starts at the left margin.
+            close(line.width, *w);
+            close(line.x, 0.1);
+        }
+        assert!(!laid.overflow, "usable width {a}: no line runs past the margin");
+    }
+    // Spaces at the break all stay on the line that ends there, none counted, and the next line starts with its word.
+    let t = "aaaa bbbb   cc";
+    let laid = wrap_at(t, 0.95);
+    assert_eq!(texts(t, &laid), vec!["aaaa bbbb   ".to_owned(), "cc".to_owned()]);
+    close(laid.lines[0].width, 0.9);
+}
+
+/// Ubuntu Light, the bundled face, as the layout finds it: the same on every machine. The name is the family the face gives itself, which
+/// the layout finds as that face and not as a stand-in for it.
+fn ubuntu_light() -> (FontDb, Face, String) {
+    let db = FontDb::bundled();
+    let face = db.pick("Ubuntu Light", FontStyle::default());
+    let name = face.family().to_owned();
+    let found = db.resolve(&name, FontStyle::default());
+    assert_eq!(found.kind, MatchKind::Named, "{name} is a face of that name");
+    assert_eq!(found.face.id(), face.id(), "{name} is the bundled Ubuntu Light");
+    (db, face, name)
+}
+
+/// The sum of the shaper's nominal advances of `text` in font units.
+fn units(face: &Face, text: &str) -> i64 {
+    face.shape(text, &ShapeParams::default()).iter().map(|g| i64::from(g.x_advance)).sum()
+}
+
+#[test]
+fn wrap_in_a_real_face_breaks_where_its_shaped_advances_say_between_the_two_candidate_breaks() {
+    // In a face whose advances are not all one: the bundled Ubuntu Light at 12 pt, margins of 4 pt.
+    let (db, face, name) = ubuntu_light();
+    let t = "Order received and payment";
+    // The advances the shaper gives, recorded: 1,000 units to the em, and a line's width the sum of its words' and spaces' (no kerning).
+    let upem = face.units_per_em();
+    assert_eq!(upem, 1000.0);
+    let words = ["Order", " ", "received", "and", "payment"].map(|w| units(&face, w));
+    assert_eq!(words, [2653, 228, 3778, 1661, 3933], "Ubuntu Light's advances");
+    assert_eq!(units(&face, t), 2653 + 228 + 3778 + 228 + 1661 + 228 + 3933);
+    assert_eq!(units(&face, "Order received"), 6659);
+    // At 12 pt, a sixth of an inch to the em: the first line is 6,659 units, 1.109833 inch, and the space after it 0.038 inch.
+    let size = pt(12.0);
+    let inch = |u: i64| u as f64 / upem * size;
+    let first = inch(6659);
+    let space = inch(228);
+    close(first, 1.109_833_3);
+    close(space, 0.038);
+    let one = inch(2653);
+    let rest = inch(1661 + 228 + 3933);
+    let c = cf(&name, 12.0);
+    let block = BlockFormat { left_margin: pt(4.0), right_margin: pt(4.0), vertical_align: 0, height: Some(1.0), ..BlockFormat::default() };
+    let lay = |a: f64| lay_text(&db, t, &c, &left(), &block, Some(a + pt(8.0)));
+    // Just below the first line's width only `Order` fits; from it up past the trailing space `Order received` does, its space hanging.
+    for (a, lines, widths) in [
+        (first - 1e-4, vec!["Order ", "received and "], vec![one, inch(3778 + 228 + 1661)]),
+        (first + 1e-4, vec!["Order received ", "and payment"], vec![first, rest]),
+        (first + space / 2.0, vec!["Order received ", "and payment"], vec![first, rest]),
+        (first + space - 1e-4, vec!["Order received ", "and payment"], vec![first, rest]),
+        (first + space + 1e-4, vec!["Order received ", "and payment"], vec![first, rest]),
+    ] {
+        let laid = lay(a);
+        let got = texts(t, &laid);
+        assert_eq!(
+            got.iter().take(lines.len()).map(String::as_str).collect::<Vec<_>>(),
+            lines,
+            "usable width {a} (first line {first}, space {space})"
+        );
+        for (line, w) in laid.lines.iter().zip(&widths) {
+            close(line.width, *w);
+            close(line.x, pt(4.0));
+        }
+    }
 }
 
 #[test]

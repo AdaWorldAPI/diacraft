@@ -182,7 +182,7 @@ fn shape_anchors(
 ) -> Result<Vec<Anchor>, Problem> {
     let (id, at) = shape;
     // A shape whose layers allow no glue is glued to by no new end: refused in words, whatever else the end asks.
-    if let Some(layer) = reader.doc().shape(at).and_then(|shape| super::layers::glue_barred(reader.doc(), page, shape)) {
+    if let Some(layer) = super::layers::glue_barred(reader.worked(), page, at) {
         return Err(Problem::bad(super::layers::glue_words(id, &layer)));
     }
     let points = reader.connection_points(at);
@@ -572,7 +572,7 @@ fn reglue_anchors(
     if let Some(done) = made.get(&id) {
         return done.clone();
     }
-    let barred = reader.doc().shape(at).is_some_and(|shape| super::layers::glue_barred(reader.doc(), page, shape).is_some());
+    let barred = super::layers::glue_barred(reader.worked(), page, at).is_some();
     let anchors: Option<Vec<Anchor>> = if barred {
         None
     } else {

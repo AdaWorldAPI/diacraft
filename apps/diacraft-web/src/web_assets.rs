@@ -1,4 +1,4 @@
-//! The browser's side of the window's assets: fetching the splash picture, the cover and the licence list from the hashed files of the site beside the app. It exists on `wasm32` only, and
+//! The browser's side of the window's assets: fetching the splash picture, cover, window illustrations and licence list from the hashed files of the site beside the app. It exists on `wasm32` only, and
 //! is, with `web.rs` and `web_files.rs`, a place that touches the browser. `assets.rs` holds what does not need a browser (reading the manifest).
 //!
 //! **Same origin, and nothing else.** The files are named by the manifest the page's loader handed over (`diacraft_manifest`, set by `start.js` from `app/manifest.json`), each by a plain name under
@@ -37,7 +37,7 @@ enum Slot {
 }
 
 struct State {
-    slots: [(Asset, Slot); 3],
+    slots: [(Asset, Slot); Asset::ALL.len()],
     /// What the manifest says, read the first time an asset is asked for.
     table: Option<Table>,
     /// The window's context, to wake it when an asset has come: known from the first time the window asks for one.

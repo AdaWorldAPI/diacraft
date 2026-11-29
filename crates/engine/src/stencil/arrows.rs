@@ -4,7 +4,7 @@ use super::{MasterSpec, More, Outline, pt};
 pub(super) static MASTERS: [MasterSpec; 8] = [
     MasterSpec {
         id: "arrows.right",
-        name: "Right Arrow",
+        name: super::names::master("arrows.right"),
         width: 1.6,
         height: 0.8,
         identity: (5, 1),
@@ -14,7 +14,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.left",
-        name: "Left Arrow",
+        name: super::names::master("arrows.left"),
         width: 1.6,
         height: 0.8,
         identity: (5, 2),
@@ -24,7 +24,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.up",
-        name: "Up Arrow",
+        name: super::names::master("arrows.up"),
         width: 0.8,
         height: 1.6,
         identity: (5, 3),
@@ -34,7 +34,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.down",
-        name: "Down Arrow",
+        name: super::names::master("arrows.down"),
         width: 0.8,
         height: 1.6,
         identity: (5, 4),
@@ -44,7 +44,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.left-right",
-        name: "Left-Right Arrow",
+        name: super::names::master("arrows.left-right"),
         width: 1.8,
         height: 0.8,
         identity: (5, 5),
@@ -65,7 +65,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.up-down",
-        name: "Up-Down Arrow",
+        name: super::names::master("arrows.up-down"),
         width: 0.8,
         height: 1.8,
         identity: (5, 6),
@@ -86,7 +86,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.four-way",
-        name: "Four-Way Arrow",
+        name: super::names::master("arrows.four-way"),
         width: 1.4,
         height: 1.4,
         identity: (5, 7),
@@ -121,7 +121,7 @@ pub(super) static MASTERS: [MasterSpec; 8] = [
     },
     MasterSpec {
         id: "arrows.bent",
-        name: "Bent Arrow",
+        name: super::names::master("arrows.bent"),
         width: 1.4,
         height: 1.1,
         identity: (5, 8),

@@ -93,7 +93,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 1),
         id: "chen.entity",
-        name: "Entity",
+        name: super::names::master("chen.entity"),
         width: 1.4,
         height: 0.7,
         outline: Outline::Polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
@@ -103,7 +103,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 2),
         id: "chen.relationship",
-        name: "Relationship",
+        name: super::names::master("chen.relationship"),
         width: 1.4,
         height: 0.8,
         outline: Outline::Code { build: kit::diamond, text: DIAMOND_TEXT },
@@ -113,7 +113,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 3),
         id: "chen.attribute",
-        name: "Attribute",
+        name: super::names::master("chen.attribute"),
         width: 1.2,
         height: 0.6,
         outline: Outline::Ellipse,
@@ -123,7 +123,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 4),
         id: "chen.key-attribute",
-        name: "Key Attribute",
+        name: super::names::master("chen.key-attribute"),
         width: 1.2,
         height: 0.6,
         outline: Outline::Ellipse,
@@ -133,7 +133,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 5),
         id: "chen.weak-entity",
-        name: "Weak Entity",
+        name: super::names::master("chen.weak-entity"),
         width: 1.4,
         height: 0.7,
         outline: Outline::Paths { paths: &WEAK_ENTITY, text: TextBox::FULL },
@@ -143,7 +143,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 6),
         id: "chen.associative-entity",
-        name: "Associative Entity",
+        name: super::names::master("chen.associative-entity"),
         width: 2.0,
         height: 1.0,
         outline: Outline::Paths { paths: &ASSOCIATIVE_ENTITY, text: DIAMOND_TEXT },
@@ -153,7 +153,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 7),
         id: "chen.identifying-relationship",
-        name: "Identifying Relationship",
+        name: super::names::master("chen.identifying-relationship"),
         width: 1.4,
         height: 0.8,
         outline: Outline::Paths { paths: &IDENTIFYING_RELATIONSHIP, text: INNER_DIAMOND_TEXT },
@@ -163,7 +163,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 8),
         id: "chen.multivalued-attribute",
-        name: "Multivalued Attribute",
+        name: super::names::master("chen.multivalued-attribute"),
         width: 1.2,
         height: 0.6,
         outline: Outline::Paths { paths: &MULTIVALUED_ATTRIBUTE, text: TextBox::FULL },
@@ -173,7 +173,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 9),
         id: "chen.derived-attribute",
-        name: "Derived Attribute",
+        name: super::names::master("chen.derived-attribute"),
         width: 1.2,
         height: 0.6,
         outline: Outline::Ellipse,
@@ -183,7 +183,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 10),
         id: "chen.link",
-        name: "Link",
+        name: super::names::master("chen.link"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(LINK),
@@ -193,7 +193,7 @@ pub(super) static MASTERS: [MasterSpec; 11] = [
     MasterSpec {
         identity: (SERIES, 11),
         id: "chen.total-participation",
-        name: "Total Participation",
+        name: super::names::master("chen.total-participation"),
         width: 1.5,
         height: 0.0,
         outline: Outline::Connector(TOTAL_PARTICIPATION),

@@ -4,10 +4,10 @@
 //! The order is (2024 to 2026) and R5 (the Quick Access Toolbar holds Save, Undo and Redo by
 //! default). The search box and the account do nothing yet, so they are drawn quiet.
 
-use egui::{Align, Align2, Frame, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align, Align2, Frame, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2};
 use serde_json::json;
 
-use crate::app::{DiacraftApp, TOP_BAR_MARGIN, TOP_BAR_ROW_HEIGHT, drags_sent, handed_to_os, window_button};
+use crate::app::{DiacraftApp, TOP_BAR_MARGIN, TOP_BAR_ROW_HEIGHT, handed_to_os, window_button};
 use crate::icons::{self, Base, Icon};
 use crate::theme::{self, Tokens, size};
 use crate::widgets::{self, paint_input, text_width, tip};
@@ -33,16 +33,37 @@ impl DiacraftApp {
                 // The whole strip, margin included; registered before the controls, which lie over it and take their own presses.
                 let width = ui.ctx().content_rect().x_range();
                 let (above, below) = (f32::from(TOP_BAR_MARGIN.top), f32::from(TOP_BAR_MARGIN.bottom));
-                let drags_before = drags_sent(ui.ctx());
-                craft_window::title_bar::empty_area(ui, Rect::from_x_y_ranges(width, (bar.top() - above)..=(bar.bottom() + below)));
-                if drags_sent(ui.ctx()) > drags_before {
-                    handed_to_os(ui.ctx());
-                }
+                self.empty_title_bar(ui, Rect::from_x_y_ranges(width, (bar.top() - above)..=(bar.bottom() + below)));
             }
             self.title_bar_row(ui, &t, bar);
         });
         let rect = panel.response.rect;
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, t.separator));
+    }
+
+    fn empty_title_bar(&self, ui: &mut Ui, rect: Rect) {
+        let id = ui.scope_id().with("empty_title_bar");
+        // Sense only clicks: a draggable background would steal drags that started on a button, and the strip is not a Tab stop.
+        let strip = ui.interact(rect, id, Sense::CLICK);
+        if ui.input(|i| i.viewport().fullscreen == Some(true)) {
+            return;
+        }
+        if strip.double_clicked()
+            && let Some(action) = (self.title_bar_double_click)(ui.input(|i| i.viewport().maximized.unwrap_or(false)))
+        {
+            ui.ctx().send_viewport_cmd(action);
+        }
+        // A click-only widget can lose its response when a press turns into a drag. Remember who received the press.
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            ui.data_mut(|d| d.insert_temp(id, strip.is_pointer_button_down_on()));
+        }
+        if ui.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging() && i.pointer.delta() != Vec2::ZERO)
+            && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false))
+        {
+            ui.data_mut(|d| d.remove::<bool>(id));
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            handed_to_os(ui.ctx());
+        }
     }
 
     fn title_bar_row(&mut self, ui: &mut Ui, t: &Tokens, bar: Rect) {

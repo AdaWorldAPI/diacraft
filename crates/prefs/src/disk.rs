@@ -115,8 +115,11 @@ pub(super) fn open<T: Prefs>(options: OpenOptions) -> Opened<T> {
             }
         }
     }
-    let (store, load) = SettingsStore::<T>::open_with(craft_settings::OpenOptions::new(location).probe(probe).debounce(debounce));
+    let (mut store, load) = SettingsStore::<T>::open_with(craft_settings::OpenOptions::new(location).probe(probe).debounce(debounce));
     notes.extend(notes_of(&load));
+    if let Some(reset) = super::text::recover_sections(store.get(), &load.section_errors, "config.toml", &mut notes) {
+        store.set(reset);
+    }
     let read_only = load.read_only.as_ref().map(ReadOnlyReason::to_string);
     let files: DirOrMemory = match store.dir() {
         Some(dir) => std::sync::Arc::new(DirFiles { root: dir.join(PROOFING_DIR) }),
@@ -182,13 +185,6 @@ fn notes_of(load: &LoadReport) -> Vec<String> {
     if load.broken_moved_to.is_some() {
         let moved = load.broken_moved_to.as_ref().map(|p| shown(&p.display().to_string(), 200)).unwrap_or_default();
         notes.push(format!("config.toml is not valid TOML; it was moved to {moved} and the defaults are in use"));
-    }
-    for error in &load.section_errors {
-        notes.push(format!(
-            "the [{}] part of config.toml does not fit ({}); its defaults are in use",
-            shown(&error.section, 40),
-            shown(&error.message, 160)
-        ));
     }
     match &load.read_only {
         Some(ReadOnlyReason::NewerSchema { file, app }) => notes.push(newer_note(*file, *app)),

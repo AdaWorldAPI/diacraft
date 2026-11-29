@@ -21,9 +21,10 @@ pub const MAX_HANDLES: usize = 16;
 /// The longest extension (with its dot) a browser's file chooser accepts in its list of types: a longer one makes the whole request fail.
 const MAX_ACCEPT_EXTENSION: usize = 16;
 
-/// The extensions of DiaCraft's own files, and of VSDX and OpenDocument drawings, stencils and templates: what `file.open` takes (a test holds this to the engine's own list).
-const DRAWING_EXTENSIONS: [&str; 12] =
-    ["diacraft", "diacraft-template", "diacraft-stencil", "vsdx", "vsdm", "vssx", "vssm", "vstx", "vstm", "odg", "otg", "fodg"];
+/// The extensions of DiaCraft's own files, of VSDX and OpenDocument drawings, stencils and templates, and of draw.io diagrams (`.drawio` and `.dio`, as the desktop's Open dialog
+/// lists them): what `file.open` takes (a test holds this to the engine's own list).
+const DRAWING_EXTENSIONS: [&str; 14] =
+    ["diacraft", "diacraft-template", "diacraft-stencil", "vsdx", "vsdm", "vssx", "vssm", "vstx", "vstm", "odg", "otg", "fodg", "drawio", "dio"];
 
 /// The extensions of the stencil files `stencil.open` takes.
 const STENCIL_EXTENSIONS: [&str; 3] = ["diacraft-stencil", "vssx", "vssm"];
@@ -174,14 +175,34 @@ mod tests {
         for extension in extensions(Want::Stencil) {
             assert!(names(stencil, extension), ".{extension} is not in the engine's doc of stencil.open: {stencil}");
         }
-        assert_eq!(extensions(Want::Drawing).len(), 12);
+        assert_eq!(extensions(Want::Drawing).len(), 14);
         assert!(extensions(Want::Picture).contains(&"png") && extensions(Want::Picture).contains(&"jpeg"));
+    }
+
+    /// The browser's Open accepts draw.io diagrams as the desktop's dialog lists them: `.drawio` and `.dio`, and no `.xml` (owner, 2026-11-26: `file.open` reads
+    /// one called anything by its bytes, and a chooser lists only the two). The browser's drop takes any file, so a diagram dropped on the page opens whatever it is called.
+    #[test]
+    fn the_browsers_open_takes_draw_io_diagrams_by_their_two_types() {
+        let drawings = extensions(Want::Drawing);
+        assert!(drawings.contains(&"drawio") && drawings.contains(&"dio"), "{drawings:?}");
+        assert!(!drawings.contains(&"xml"), "{drawings:?}");
+        assert!(
+            !extensions(Want::Stencil).contains(&"drawio") && !extensions(Want::Picture).contains(&"drawio"),
+            "a diagram is no stencil and no picture"
+        );
+        let listed = listable(drawings);
+        assert!(
+            listed.contains(&".drawio".to_owned()) && listed.contains(&".dio".to_owned()),
+            "the File System Access API's list takes both: {listed:?}"
+        );
+        assert!(input_accept(Want::Drawing).contains(",.drawio,.dio"), "{}", input_accept(Want::Drawing));
+        assert!(!input_accept(Want::Stencil).contains("drawio") && !input_accept(Want::Picture).contains("dio"));
     }
 
     #[test]
     fn the_accept_list_of_an_input_has_dots_and_commas() {
         assert!(input_accept(Want::Drawing).starts_with(".diacraft,.diacraft-template,"));
-        assert!(input_accept(Want::Drawing).ends_with(",.odg,.otg,.fodg"));
+        assert!(input_accept(Want::Drawing).ends_with(",.odg,.otg,.fodg,.drawio,.dio"));
         assert_eq!(input_accept(Want::Stencil), ".diacraft-stencil,.vssx,.vssm");
     }
 

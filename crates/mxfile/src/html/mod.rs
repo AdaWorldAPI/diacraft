@@ -25,6 +25,7 @@ pub mod entity;
 mod label;
 mod lexer;
 
+pub(crate) use css::{first_family, link_of};
 pub use css::{html_font_px, legacy_font_size};
 pub use label::{read_html, read_plain};
 

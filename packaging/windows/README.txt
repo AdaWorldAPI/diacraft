@@ -1,6 +1,6 @@
 DiaCraft @NAME@ for Windows (@ARCH@: 64-bit @CPU@)
 
-DiaCraft is a free, open-source diagram editor. It opens and saves .diacraft, .vsdx and .odg drawings.
+DiaCraft is a free, open-source diagram editor. It opens and saves .diacraft, .vsdx, .vssx, .vstx and .odg drawings.
 This is an early release: expect rough edges, and keep copies of drawings that matter to you.
 Project page, documentation and bug reports: @REPO_URL@
 
@@ -17,7 +17,7 @@ double-click diacraft.exe. To open a drawing, drag the file onto diacraft.exe, o
 
 There is an installer too, diacraft-@NAME@-windows-@FILEARCH@.msi, on the release page. It installs DiaCraft for you alone
 (no administrator rights) into %LocalAppData%\Programs\DiaCraft, with a Start menu shortcut and diacraft-cli on your
-PATH, and lists DiaCraft in Open with for .diacraft, .vsdx and .odg files, without making it the program they open
+PATH, and lists DiaCraft in Open with for .diacraft, .vsdx, .vssx, .vstx and .odg files, without making it the program they open
 with. A later installer replaces it, and Settings, Apps, Installed apps removes it.
 
 This download is not signed yet. The first time you start it, Windows may say "Windows protected your PC"
@@ -39,7 +39,8 @@ If the window does not open
   DiaCraft draws its window on your graphics card, and tries what your computer has in turn: its usual choice, then DirectX 12 alone, then the software mode (the
   processor draws, which is slow and works with no graphics driver, as in a virtual machine or a Remote Desktop session), then OpenGL alone. It opens on the first that
   works, and the status bar says when that was not the usual one. If none works, it shows a message box, "DiaCraft could not start", that says why, where the log is
-  and what to try. If you see neither a window nor a box, the program was stopped before it ran (see SmartScreen above, or a security program).
+  and what to try. If you see neither a window nor a box, the program was stopped before it ran (see SmartScreen above, or a security program), or it crashed or
+  stopped answering while it opened. Start it again: once a window opens, the status bar says that an earlier start did not finish and where the logs are.
   To try by hand, open a Command Prompt in DiaCraft's folder and run
       set WGPU_BACKEND=dx12
       diacraft.exe

@@ -7,20 +7,24 @@
 //! each change named.
 //!
 //! **Room for the other designs' keys.** [`WindowPrefs`] holds the engine's sections (`[proofing]`, `[autocorrect]`, `[language]`: the command line and the MCP server read the
-//! same ones) and the window's own, which are fields of [`InterfacePrefs`] (`[interface]`) and of sections beside it. The display language and region
-//! tip and search settings (`screentip_style`, `shapes_window_tips`, `other_tips`, `tip_keys`, `collapse_search`, `recent_search`, `last_seen_version`) and CPDOUBLE's minimum distance
-//! each add their fields there, with `#[serde(default)]` and a default, and change nothing in the store. A key a build does not know stays in the file.
+//! same ones) and the window's own, which are fields of [`InterfacePrefs`] (`[interface]`) and of sections beside it: CPDOUBLE's minimum distance is one
+//! (`connection_min_gap`), and the Shapes window's tips another (`shapes_window_tips`). The display language and region and the other tip and search settings (`screentip_style`, `other_tips`,
+//! `tip_keys`, `collapse_search`, `recent_search`, `last_seen_version`) each add their fields there, with `#[serde(default)]` and a default, and change nothing in the
+//! store. A key a build does not know stays in the file.
 
+use diacraft_engine::draw::conn_points::{DEFAULT_MIN_GAP, MAX_MIN_GAP, MIN_MIN_GAP};
 pub use diacraft_engine::prefs::{
     Change, Edit, FileHost, FileKind, FileName, LocaleSource, MemoryHost, PrefsError, PrefsHost, Profile, ProfileChange, Report, Tick, changes_json,
 };
 use diacraft_engine::prefs::{EnginePrefs, Prefs, SCHEMA_VERSION, Settings};
+use diacraft_units::Unit;
 use serde::{Deserialize, Serialize};
 
 use crate::app::DiacraftApp;
+use crate::measure::length_text;
 
 /// What the window keeps in `config.toml`: the engine's sections and its own.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowPrefs {
     /// `[proofing]`, `[autocorrect]` and `[language]`, as the command line and the MCP server read them.
@@ -31,9 +35,43 @@ pub struct WindowPrefs {
 }
 
 /// `[interface]`: the settings of the window that are not the engine's. Fields are added here by the designs that need them (see the module).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct InterfacePrefs {}
+pub struct InterfacePrefs {
+    /// The least distance between the points a doubling of connection points makes, in paper inches, from [`MIN_MIN_GAP`] to [`MAX_MIN_GAP`] (File, Options, Advanced;  `window.connectionMinGap`).
+    /// A file that has none reads the default, 3 mm.
+    pub connection_min_gap: f64,
+    /// Show Shapes window ScreenTips (File, Options, Advanced; `window.shapesTips`): a master's tile shows its name in a tooltip. A file that has none
+    /// reads the default, on.
+    pub shapes_window_tips: bool,
+}
+
+impl Default for InterfacePrefs {
+    fn default() -> InterfacePrefs {
+        InterfacePrefs { connection_min_gap: DEFAULT_MIN_GAP, shapes_window_tips: true }
+    }
+}
+
+impl InterfacePrefs {
+    /// Brings every value into range, and says, in words for the person, what it changed: nothing for values in range.
+    fn bring_into_range(&mut self) -> Vec<String> {
+        let min_gap = bounded_min_gap(self.connection_min_gap);
+        if min_gap == self.connection_min_gap {
+            return Vec::new();
+        }
+        self.connection_min_gap = min_gap;
+        vec![format!(
+            "the minimum distance between doubled connection points (interface.connection_min_gap) was not a distance {}; it is {} now",
+            crate::edit::min_gap_range(),
+            length_text(min_gap, Unit::Millimetre)
+        )]
+    }
+}
+
+/// `inches` as a minimum distance the setting takes: the nearest end of the range for a number outside it, and the default for one that is no number (a file may say `nan`).
+fn bounded_min_gap(inches: f64) -> f64 {
+    if inches.is_finite() { inches.clamp(MIN_MIN_GAP, MAX_MIN_GAP) } else { DEFAULT_MIN_GAP }
+}
 
 impl Settings for WindowPrefs {
     const APP_ID: &'static str = EnginePrefs::APP_ID;
@@ -50,8 +88,10 @@ impl Prefs for WindowPrefs {
     }
 
     fn sanitize(&mut self) -> Vec<String> {
-        // The engine's sections are brought into range here; a field of the window's own that needs a bound adds its check below.
-        self.engine.bring_into_range()
+        // The engine's sections are brought into range here, and then the window's own: a field of the window's that needs a bound adds its check to `InterfacePrefs`.
+        let mut notes = self.engine.bring_into_range();
+        notes.extend(self.interface.bring_into_range());
+        notes
     }
 }
 

@@ -1,16 +1,19 @@
 //! The grid and the rulers: overlays on the drawing area, turned on and off from the View tab.
 //!
-//! The rules are: (a fixed grid falls at the origin plus
-//! whole multiples of the spacing), (a variable grid's pitch is 1/8 inch times a power of 2, at least
-//! so many pixels apart for its density), (zero is the ruler origin, and labels read the
-//! distance from it in the page's unit at the drawing's scale) and (ticks at least so many pixels apart for the
-//! ruler's density, a number at some of them). The variable grid's pitch and the ruler's ticks are project rules no source gives. **The grid's lines are the
-//! engine's** (`diacraft_engine::snap::GridCells::grid`: taken in drawing inches, so that a 1:100 drawing's grid follows
-//! its scale), the lines a drag snaps to; this file draws them. The ruler's ticks lie at whole multiples of a pitch **counted
-//! from the ruler's zero** ([`ruler_ticks`]), so its numbers are whole round numbers of the page's unit, whatever the origin
-//! and the scale. Neither overlay is page content, so `render` and exports draw neither.
+//! **The grid's lines are the engine's** (`diacraft_engine::snap::GridCells::look`): the finest pitch and the major of each axis in the page's unit,
+//! at the zoom and the display's scaling, and which of the four
+//! grays each line takes. They are the lines a drag snaps to; this file draws them: **each line is one
+//! device pixel wide and solid** at every display scaling, and a line that falls between two pixels is shared by both, each taking the part of the
+//! line it covers, so that the two darken the paper by what one pixel would: the lines are not moved to whole pixels. The grid is
+//! clipped to the page, drawn under the shapes, and only the lines of the part of the page in view are drawn, however far
+//! the zoom goes. The rulers follow (zero is the ruler origin, and labels read the distance from it in the page's unit at the
+//! drawing's scale) and ticks at least so many pixels apart for the ruler's density, a number at some of them, a project rule no source
+//! gives; the ruler's ticks lie at whole multiples of a pitch **counted from the ruler's zero** ([`ruler_ticks`]), so its numbers are whole round
+//! numbers of the page's unit, whatever the origin and the scale. Neither overlay is page content, so `render` and exports draw neither.
 
+use diacraft_engine::snap::{GridLook, Marks};
 use diacraft_units::Unit;
+use egui::epaint::Mesh;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use super::page_drawing::{PageFrame, PageSettings};
@@ -31,6 +34,9 @@ const MAX_DOUBLINGS: i32 = 24;
 /// The most lines or ticks one axis draws: a hostile spacing or zoom cannot make a frame draw millions.
 const MAX_MARKS: usize = 4_000;
 
+/// A share of a device pixel below which a line leaves the pixel as it is: under one level of opacity in 255, and a fifth of a level of gray.
+const LEAST_COVER: f32 = 1.0 / 255.0;
+
 /// The least distance between two ticks, in points, at the ruler's density: 32 gives 8, 16 gives 16, 8 gives 32.
 /// Any other density reads as 16.
 fn ruler_min_points(density: f64) -> f64 {
@@ -42,20 +48,11 @@ fn ruler_min_points(density: f64) -> f64 {
     }
 }
 
-/// One axis of the grid: where its lines fall.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GridAxis {
-    /// The distance between two lines, in paper inches.
-    pub pitch: f64,
-    /// Where a line falls, in paper inches: lines are at `origin + k * pitch` for whole `k`.
-    pub origin: f64,
-}
-
 /// The values `origin + k * pitch` that lie in `lo..=hi`, at most [`MAX_MARKS`] of them, each with its `k`.
-fn marks(axis: GridAxis, lo: f64, hi: f64) -> impl Iterator<Item = (i64, f64)> {
+fn marks(axis: Marks, lo: f64, hi: f64) -> impl Iterator<Item = (i64, f64)> {
     let pitch = if axis.pitch > 0.0 && axis.pitch.is_finite() { axis.pitch } else { BASE_PITCH };
     let first = ((lo - axis.origin) / pitch).ceil();
-    let first = if first.is_finite() { first.clamp(-1.0e9, 1.0e9) as i64 } else { 0 };
+    let first = if first.is_finite() { first.clamp(-1.0e15, 1.0e15) as i64 } else { 0 };
     (0..MAX_MARKS as i64).map_while(move |i| {
         let k = first.checked_add(i)?;
         let v = axis.origin + k as f64 * pitch;
@@ -63,45 +60,88 @@ fn marks(axis: GridAxis, lo: f64, hi: f64) -> impl Iterator<Item = (i64, f64)> {
     })
 }
 
-/// The lines of the grid the window draws on one axis: the snap's (`diacraft_engine::snap::GridCells::grid`), which follow the drawing's
-/// units and scale (in drawing inches), so that a drag snaps to the lines that are drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The grid the window draws on each axis: the snap's (`diacraft_engine::snap::GridCells::look`), which follows the drawing's units and
+/// scale and the display's scaling, so that a drag snaps to the lines that are drawn. `None` on an axis with no line (a fixed
+/// grid of spacing 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GridLines {
-    /// Where the lines fall, in paper inches; `None` on an axis with no line (a fixed grid of spacing 0).
-    pub x: Option<GridAxis>,
-    pub y: Option<GridAxis>,
-    /// Drawing inches to a paper inch: a line at a whole drawing inch stands out when the lines are closer than an inch of the drawing.
-    pub k: f64,
+    pub x: Option<GridLook>,
+    pub y: Option<GridLook>,
+    /// The screen's device pixels to a point (egui's `pixels_per_point`): each line is one of them wide.
+    pub ppp: f32,
 }
 
-/// Paints the grid `lines` over the page `frame`, clipped to the page and to the drawing area.
+/// The device pixels a line one device pixel wide centred `at` device pixels along covers, and how much of each: **one pixel, whole,
+/// when the line is centred on it**, else the two it straddles, whose shares add up to one. Pixel `j` spans `j` to `j + 1`; a share under
+/// [`LEAST_COVER`] is left out. `None` for a place that is no number.
+pub fn line_pixels(at: f64) -> Option<[(i64, f32); 2]> {
+    let start = at - 0.5;
+    if !start.is_finite() || start.abs() > 1.0e15 {
+        return None;
+    }
+    let first = start.floor();
+    let into = (start - first) as f32;
+    Some([(first as i64, 1.0 - into), (first as i64 + 1, into)])
+}
+
+/// Adds one line of level `level`, one device pixel wide, across the whole of `span` (points), at `at` device pixels along the other axis, to `mesh`:
+/// each pixel it covers a quad of the level's gray made as transparent as the pixel is uncovered (`horizontal`: the line runs along x, and `at` is down).
+fn add_line(mesh: &mut Mesh, at: f64, span: (f32, f32), ppp: f32, t: &Tokens, level: usize, horizontal: bool) {
+    let Some(pixels) = line_pixels(at) else { return };
+    for (pixel, share) in pixels {
+        if share < LEAST_COVER {
+            continue;
+        }
+        let (from, to) = (pixel as f32 / ppp, (pixel as f32 + 1.0) / ppp);
+        let rect = if horizontal {
+            Rect::from_min_max(pos2(span.0, from), pos2(span.1, to))
+        } else {
+            Rect::from_min_max(pos2(from, span.0), pos2(to, span.1))
+        };
+        mesh.add_colored_rect(rect, t.grid_share(level, share));
+    }
+}
+
+/// Paints the grid `lines` over the page `frame`, clipped to the page and to the drawing area, on a screen of `lines.ppp` device pixels to a point: the
+/// lines of each gray in one mesh, the lightest first, so that a darker line is over a lighter one where two cross. → how many lines were drawn across
+/// and down.
 pub fn paint_grid(painter: &Painter, t: &Tokens, view: &View, area: Rect, frame: &PageFrame, s: &PageSettings, lines: &GridLines) -> (usize, usize) {
     let clip = frame.rect.intersect(area);
     if clip.width() <= 0.0 || clip.height() <= 0.0 {
         return (0, 0);
     }
+    let ppp = if lines.ppp.is_finite() && lines.ppp > 0.0 { lines.ppp } else { 1.0 };
     let painter = painter.with_clip_rect(clip);
     let (w, h) = s.size;
-    let k = if lines.k.is_finite() && lines.k > 0.0 { lines.k } else { 1.0 };
-    // Whole inches of the drawing stand out when the lines are closer than an inch of it.
-    let line_for = |v: f64, pitch: f64| {
-        let (v, pitch) = (v * k, pitch * k);
-        let whole = pitch < 1.0 - 1e-9 && (v - v.round()).abs() < 1e-6;
-        Stroke::new(1.0, if whole { t.grid_major } else { t.grid_line })
-    };
+    // Only the lines of the part of the page in view: at a high zoom the page holds far more lines than the screen shows.
+    let (lo, hi) = view.visible(area);
+    let (x0, x1) = (lo.0.max(0.0), hi.0.min(w));
+    let (y0, y1) = (lo.1.max(0.0), hi.1.min(h));
+    let mut meshes: [Mesh; 4] = Default::default();
     let (mut across, mut down) = (0, 0);
-    if let Some(ax) = lines.x {
-        for (_, x) in marks(ax, 0.0, w) {
-            let sx = view.to_screen(area, (x, 0.0)).x;
-            painter.line_segment([pos2(sx, clip.top()), pos2(sx, clip.bottom())], line_for(x, ax.pitch));
+    if let Some(look) = lines.x {
+        for (i, x) in marks(look.lines, x0, x1) {
+            let at = f64::from(view.to_screen(area, (x, 0.0)).x) * f64::from(ppp);
+            let level = look.tone(i);
+            if let Some(mesh) = meshes.get_mut(level) {
+                add_line(mesh, at, (clip.top(), clip.bottom()), ppp, t, level, false);
+            }
             across += 1;
         }
     }
-    if let Some(ay) = lines.y {
-        for (_, y) in marks(ay, 0.0, h) {
-            let sy = view.to_screen(area, (0.0, y)).y;
-            painter.line_segment([pos2(clip.left(), sy), pos2(clip.right(), sy)], line_for(y, ay.pitch));
+    if let Some(look) = lines.y {
+        for (i, y) in marks(look.lines, y0, y1) {
+            let at = f64::from(view.to_screen(area, (0.0, y)).y) * f64::from(ppp);
+            let level = look.tone(i);
+            if let Some(mesh) = meshes.get_mut(level) {
+                add_line(mesh, at, (clip.left(), clip.right()), ppp, t, level, true);
+            }
             down += 1;
+        }
+    }
+    for mesh in meshes.into_iter().rev() {
+        if !mesh.is_empty() {
+            painter.add(Shape::mesh(mesh));
         }
     }
     (across, down)
@@ -324,8 +364,51 @@ mod tests {
 
     #[test]
     fn the_lines_of_an_axis_fall_at_the_origin_plus_whole_pitches() {
-        let lines: Vec<f64> = marks(GridAxis { pitch: 0.5, origin: 0.25 }, 0.0, 2.0).map(|m| m.1).collect();
+        let lines: Vec<f64> = marks(Marks { pitch: 0.5, origin: 0.25 }, 0.0, 2.0).map(|m| m.1).collect();
         assert_eq!(lines, vec![0.25, 0.75, 1.25, 1.75]);
+        // Far along a page, the lines of a part of it are found without counting from its edge.
+        let far: Vec<i64> = marks(Marks { pitch: 0.01, origin: 0.0 }, 290.0, 290.05).map(|m| m.0).collect();
+        assert_eq!(far, vec![29_000, 29_001, 29_002, 29_003, 29_004, 29_005]);
+    }
+
+    /// A line one device pixel wide fills the pixel it is centred on, and shares itself between the two it straddles, never three.
+    #[test]
+    fn a_line_covers_one_device_pixel_or_shares_one_between_two() {
+        let covered = |at: f64| line_pixels(at).unwrap();
+        assert_eq!(covered(10.5), [(10, 1.0), (11, 0.0)], "centred on pixel 10");
+        let [(a, sa), (b, sb)] = covered(11.0);
+        assert_eq!((a, b), (10, 11));
+        assert!((sa - 0.5).abs() < 1e-6 && (sb - 0.5).abs() < 1e-6, "between 10 and 11: half each");
+        let [(_, sa), (_, sb)] = covered(10.8);
+        assert!((sa - 0.7).abs() < 1e-5 && (sb - 0.3).abs() < 1e-5 && (sa + sb - 1.0).abs() < 1e-6);
+        // At the left of the screen too.
+        assert_eq!(covered(-0.5), [(-1, 1.0), (0, 0.0)]);
+        for hostile in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1.0e300] {
+            assert!(line_pixels(hostile).is_none());
+        }
+        // The shares darken the paper by what one pixel would: two pixels of 218 made half as opaque add up to the 37 levels of one.
+        let t = Tokens::light();
+        let drop = |share: f32| 255.0 - (f32::from(t.grid_share(0, share).r()) + 255.0 * (1.0 - share));
+        assert!((drop(0.5) * 2.0 - 37.0).abs() <= 2.0, "{}", drop(0.5));
+        assert!((drop(0.3) + drop(0.7) - 37.0).abs() <= 2.0);
+    }
+
+    /// The meshes of one painted line: one quad a covered pixel, the width of one device pixel, at both scalings.
+    #[test]
+    fn a_painted_line_is_one_device_pixel_wide_at_any_scaling() {
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let t = Tokens::light();
+            let mut mesh = Mesh::default();
+            add_line(&mut mesh, 100.5, (0.0, 50.0), ppp, &t, 0, false);
+            assert_eq!(mesh.vertices.len(), 4, "{ppp}: one pixel, one quad");
+            let xs: Vec<f32> = mesh.vertices.iter().map(|v| v.pos.x).collect();
+            let width = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
+            assert!((width * ppp - 1.0).abs() < 1e-4, "{ppp}: {width} points is one device pixel");
+            let mut shared = Mesh::default();
+            add_line(&mut shared, 100.0, (0.0, 50.0), ppp, &t, 0, true);
+            assert_eq!(shared.vertices.len(), 8, "{ppp}: between two pixels, two quads");
+            assert!(shared.vertices.iter().all(|v| v.color.a() < 255 && v.color.a() > 100), "half each: {:?}", shared.vertices[0].color);
+        }
     }
 
     #[test]
@@ -357,11 +440,11 @@ mod tests {
 
     #[test]
     fn marks_are_capped_and_survive_hostile_numbers() {
-        assert_eq!(marks(GridAxis { pitch: 1e-12, origin: 0.0 }, 0.0, 1e9).count(), MAX_MARKS);
+        assert_eq!(marks(Marks { pitch: 1e-12, origin: 0.0 }, 0.0, 1e9).count(), MAX_MARKS);
         // A pitch that is not a number reads as the base pitch; an origin that is not a number leaves nothing to count from.
-        assert_eq!(marks(GridAxis { pitch: f64::NAN, origin: 0.0 }, 0.0, 10.0).count(), 81);
-        assert_eq!(marks(GridAxis { pitch: 1.0, origin: f64::NAN }, 0.0, 10.0).count(), 0);
-        assert_eq!(marks(GridAxis { pitch: 1.0, origin: 0.0 }, f64::NAN, 3.0).count(), 4);
+        assert_eq!(marks(Marks { pitch: f64::NAN, origin: 0.0 }, 0.0, 10.0).count(), 81);
+        assert_eq!(marks(Marks { pitch: 1.0, origin: f64::NAN }, 0.0, 10.0).count(), 0);
+        assert_eq!(marks(Marks { pitch: 1.0, origin: 0.0 }, f64::NAN, 3.0).count(), 4);
     }
 
     /// The labels of the ticks, with where each falls.

@@ -375,37 +375,38 @@ fn paragraphs_of(content: &str) -> String {
     content[start..end].to_owned()
 }
 
-/// Item 3 (LOW): a retext that keeps a span and replaces the characters up to the paragraph's end left the space the old run ended with (`World ` for `Hello `), which
-/// ODF 1.3's white-space rules drop and DiaCraft reads back right. The replaced bytes now go on to the end of the node. A space that is a character (a run's space
-/// before the next run, or before the edit) stays, and so does a paragraph the edit did not touch.
+/// Item 3 (LOW): a retext that keeps a span and replaces the characters up to the paragraph's end left the white space the old run ended with in the file. Where that
+/// white space lays the file out (it holds a line feed), the reader drops it, and the replaced bytes go on to the end of the node. A space alone at the end is a
+/// character of the text: a replacement that includes it takes it, and a range that ends before it keeps it. A space that is a character before the
+/// next run, or before the edit, stays, and so does a paragraph the edit did not touch.
 #[test]
 fn item3_a_retext_that_reaches_the_end_of_a_run_takes_the_space_the_old_run_ended_with() {
     let bold = |text: &str| format!("<text:span text:style-name=\"T1\">{text}</text:span>");
+    let spaced = format!("<text:p>{}</text:p>", bold("Hello "));
+    let laid_out = format!("<text:p>{}</text:p>", bold("Hello\n"));
+    let alone = |text: &str| format!("<text:p>{}</text:p>", bold(text));
+    let two_spans = format!("<text:p>{}{}</text:p>", bold("Hello"), bold(" there "));
     let cases: Vec<(&str, String, Value, String)> = vec![
+        ("the whole text of a span", spaced.clone(), json!({ "text": "World" }), alone("World")),
+        ("a range that includes the space", spaced.clone(), json!({ "text": "World", "start": 0, "end": 6 }), alone("World")),
+        ("a range that ends before the space", spaced.clone(), json!({ "text": "World", "start": 0, "end": 5 }), alone("World ")),
+        ("text typed before the space", spaced.clone(), json!({ "text": "!", "start": 5, "end": 5 }), alone("Hello! ")),
+        ("text typed after the space", spaced.clone(), json!({ "text": "!", "start": 6, "end": 6 }), alone("Hello !")),
         (
-            "the whole text of a span",
-            format!("<text:p>{}</text:p>", bold("Hello ")),
-            json!({ "text": "World" }),
-            format!("<text:p>{}</text:p>", bold("World")),
-        ),
-        (
-            "the characters of a span",
-            format!("<text:p>{}</text:p>", bold("Hello ")),
-            json!({ "text": "World", "start": 0, "end": 5 }),
-            format!("<text:p>{}</text:p>", bold("World")),
-        ),
-        (
-            "text typed at the end of a span",
-            format!("<text:p>{}</text:p>", bold("Hello ")),
-            json!({ "text": "!", "start": 5, "end": 5 }),
-            format!("<text:p>{}</text:p>", bold("Hello!")),
-        ),
-        (
-            "the last characters of the last of two spans",
-            format!("<text:p>{}{}</text:p>", bold("Hello"), bold(" there ")),
+            "the last characters of the last of two spans, before its space",
+            two_spans.clone(),
             json!({ "text": "you", "start": 6, "end": 11 }),
+            format!("<text:p>{}{}</text:p>", bold("Hello"), bold(" you ")),
+        ),
+        (
+            "the last characters of the last of two spans and its space",
+            two_spans,
+            json!({ "text": "you", "start": 6, "end": 12 }),
             format!("<text:p>{}{}</text:p>", bold("Hello"), bold(" you")),
         ),
+        ("the whole text of a span laid out by a line feed", laid_out.clone(), json!({ "text": "World" }), alone("World")),
+        ("the characters of a span before a line feed", laid_out.clone(), json!({ "text": "World", "start": 0, "end": 5 }), alone("World")),
+        ("text typed at the end of a span before a line feed", laid_out, json!({ "text": "!", "start": 5, "end": 5 }), alone("Hello!")),
         (
             "a space that is a character: the run is followed by another",
             format!("<text:p>Hello {}</text:p>", bold("x")),
@@ -422,7 +423,7 @@ fn item3_a_retext_that_reaches_the_end_of_a_run_takes_the_space_the_old_run_ende
             "a paragraph the edit does not touch",
             format!("<text:p>{}</text:p><text:p>{}</text:p>", bold("one "), bold("two ")),
             json!({ "text": "uno", "start": 0, "end": 3 }),
-            format!("<text:p>{}</text:p><text:p>{}</text:p>", bold("uno"), bold("two ")),
+            format!("<text:p>{}</text:p><text:p>{}</text:p>", bold("uno "), bold("two ")),
         ),
     ];
     for (name, paragraphs, params, saved_as) in cases {

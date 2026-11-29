@@ -44,7 +44,7 @@ use crate::part::{Master, Page, Style};
 use crate::shape::{MAX_SHAPE_DEPTH, Shape, ShapeList};
 use crate::shared::SharedVec;
 use crate::sheet::{CellAddr, Lookup, Row, RowKey, Section, SectionKey, Sheet};
-use crate::sheet_ref::{Owner, ShapeRef, SheetRef, Visit, chain_in, shape_in, walk};
+use crate::sheet_ref::{Owner, ShapeRef, SheetRef, Visit, chain_in, find_shape_in, shape_in, walk};
 use crate::value::ValueKind;
 
 /// Most styles a walk along a style link visits. Real files reach the root in 5 steps at most.
@@ -556,6 +556,12 @@ impl<'a> Resolver<'a> {
             Owner::Page(id) => self.page(id).map(|p| &p.shapes),
             Owner::Master(id) => self.master(id).map(|m| &m.shapes),
         }
+    }
+
+    /// Finds the first shape with `id` in document order, using the indexed owner and the same bounded walk as [`Document::find_shape`].
+    pub fn find_shape(&self, owner: Owner, id: u32) -> Option<ShapeRef> {
+        let path = find_shape_in(self.shapes(owner)?, id)?;
+        Some(ShapeRef { owner, path })
     }
 
     /// The shape at `at`, through the maps of pages and masters.

@@ -127,6 +127,143 @@ fn bytes_that_do_not_decode_are_a_placeholder_and_a_report_and_never_a_panic() {
     }
 }
 
+/// Four blocks of two by two pixels, each of a colour no other part of the frame has: plum at the top left, teal top right, amber bottom
+/// left, violet bottom right.
+const KNOWN: [[u8; 4]; 4] = [[170, 30, 110, 255], [20, 150, 190, 255], [240, 180, 20, 255], [90, 60, 200, 255]];
+
+fn known_pixel(x: u32, y: u32) -> [u8; 4] {
+    KNOWN[usize::from(x >= 2) + 2 * usize::from(y >= 2)]
+}
+
+/// A zlib stream that holds `data` as it is: two bytes of header, one stored block (the only and last one), and the Adler-32 of the data in
+/// the last four bytes.
+fn stored_zlib(data: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(data.len()).expect("a short block");
+    let (a, b) = data.iter().fold((1u32, 0u32), |(a, b), byte| {
+        let a = (a + u32::from(*byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    let mut out = vec![0x78, 0x01, 0x01];
+    out.extend(length.to_le_bytes());
+    out.extend((!length).to_le_bytes());
+    out.extend_from_slice(data);
+    out.extend(((b << 16) | a).to_be_bytes());
+    out
+}
+
+/// A PNG whose header says 4 by 4 and whose zlib stream holds `rows` rows of [`known_pixel`]: three `IDAT` chunks of 25 bytes or less up to
+/// the last byte of the pixels, a fourth with the stream's checksum alone, and a text chunk after them.
+fn known_png_in_pieces(rows: u32) -> Vec<u8> {
+    // Each row is its filter byte (0: none) and its four pixels.
+    let data: Vec<u8> = (0..rows).flat_map(|y| std::iter::once(0).chain((0..4).flat_map(move |x| known_pixel(x, y)))).collect();
+    let stream = stored_zlib(&data);
+    let (pixels, checksum) = stream.split_at(stream.len() - 4);
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, 4, 4);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("a header");
+        for piece in pixels.chunks(25).chain([checksum]) {
+            writer.write_chunk(png::chunk::IDAT, piece).expect("a pixel chunk");
+        }
+        writer.write_chunk(png::chunk::tEXt, b"Comment\0after the pixels").expect("a text chunk");
+    }
+    out
+}
+
+/// The chunks of a whole PNG after its signature: each one's type, where it ends in the file, and its bytes (length, type, data and CRC).
+fn chunks(png: &[u8]) -> Vec<([u8; 4], usize, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 8;
+    while at < png.len() {
+        let length = u32::from_be_bytes(png[at..at + 4].try_into().expect("four bytes")) as usize;
+        let whole = &png[at..at + 12 + length];
+        at += whole.len();
+        out.push((whole[4..8].try_into().expect("four bytes"), at, whole));
+    }
+    out
+}
+
+/// A PNG made of the signature and these chunks, with nothing after them.
+fn png_from<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut out = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
+    parts.into_iter().for_each(|p| out.extend_from_slice(p));
+    out
+}
+
+fn draw_png(bytes: Vec<u8>) -> Pic {
+    draw(&one_page(vec![picture(1.0, 1.0, 2.0, 2.0, foreign("Bitmap", "image/png", bytes))]))
+}
+
+/// Whether the frame holds the pale box of a picture that is not drawn, and says so.
+fn shows_placeholder(pic: &Pic) -> bool {
+    pic.r.count(SkipKind::PictureUndecoded) == 1 && pic.is(2.0, 2.6, (232, 232, 232), 3)
+}
+
+/// Whether the frame holds the four known colours where the four blocks are, and nothing is left out.
+fn shows_known_picture(pic: &Pic) -> bool {
+    let corners = [(1.25, 2.75, KNOWN[0]), (2.75, 2.75, KNOWN[1]), (1.25, 1.25, KNOWN[2]), (2.75, 1.25, KNOWN[3])];
+    pic.r.skipped.is_empty() && corners.into_iter().all(|(x, y, [r, g, b, _])| pic.is(x, y, (r, g, b), 3))
+}
+
+#[test]
+fn a_png_cut_short_draws_whole_once_every_pixel_is_in_a_whole_chunk() {
+    // Every length of two files, from nothing to the whole. The pixel data ends with the last chunk that holds a byte of a pixel. From there
+    // on the end chunk and anything else may be missing or cut: the one thing refused is a cut inside a later chunk of the pixel stream
+    // (here the one with the checksum) after its length and type, which is a chunk of pixel data cut short.
+    let mut wrong = Vec::new();
+    for (name, whole) in [("one pixel chunk", png_of(4, 4, known_pixel)), ("pixel chunks, checksum chunk and text", known_png_in_pieces(4))] {
+        assert_eq!(&whole[whole.len() - 8..whole.len() - 4], b"IEND", "{name}");
+        let data: Vec<(usize, usize)> =
+            chunks(&whole).into_iter().filter(|(kind, ..)| kind == b"IDAT").map(|(_, end, c)| (end - c.len(), end)).collect();
+        // The checksum chunk of the second file holds no pixel; the one chunk of the first holds them all.
+        let (pixels_end, refused) = match data.as_slice() {
+            [(_, end)] => (*end, 0..0),
+            [.., (_, end), (from, to)] => (*end, *from + 8..*to),
+            [] => panic!("{name}: no pixel chunk"),
+        };
+        let full = draw_png(whole.clone());
+        assert!(shows_known_picture(&full), "{name}: the whole file: {:?}", full.r.skipped);
+        for length in 0..=whole.len() {
+            let pic = draw_png(whole[..length].to_vec());
+            let drawn = length >= pixels_end && !refused.contains(&length);
+            let right = if drawn { shows_known_picture(&pic) && pic.r.rgba_premul == full.r.rgba_premul } else { shows_placeholder(&pic) };
+            if !right {
+                let expected = if drawn { "the whole picture" } else { "the placeholder" };
+                wrong.push(format!(
+                    "{name}: the first {length} of {} bytes (pixels to byte {pixels_end}), not {expected}: {:?}",
+                    whole.len(),
+                    pic.r.skipped
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} lengths draw wrongly:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn a_png_with_damaged_or_short_pixel_data_and_no_end_chunk_stays_a_placeholder() {
+    let whole = known_png_in_pieces(4);
+    let parts = chunks(&whole);
+    // The header and the three chunks that hold the pixels.
+    let sound: Vec<&[u8]> = parts[..4].iter().map(|(_, _, c)| *c).collect();
+    assert!(shows_known_picture(&draw_png(png_from(sound.clone()))), "sound as far as it goes, so each damage below is the only one");
+    // The CRC of the middle pixel chunk is wrong.
+    let mut bad_crc = png_from(sound.clone());
+    let at = parts[2].1 - 1;
+    bad_crc[at] ^= 1;
+    // The middle pixel chunk is gone.
+    let gap = png_from([sound[0], sound[1], sound[3]]);
+    // A whole, sound stream of two rows under a header of four: the other two are not made up.
+    let short = known_png_in_pieces(2);
+    let two_rows = png_from(chunks(&short).iter().filter(|(kind, ..)| kind != b"tEXt" && kind != b"IEND").map(|(_, _, c)| *c));
+    for (name, bytes) in [("a wrong CRC", bad_crc), ("a chunk gone from the middle", gap), ("two rows for four", two_rows)] {
+        let pic = draw_png(bytes);
+        assert!(shows_placeholder(&pic), "{name}: {:?}", pic.r.skipped);
+    }
+}
+
 #[test]
 fn a_bmp_is_read_bottom_up_and_a_huge_one_is_refused_before_its_pixels_are_allocated() {
     // 2 by 2, 24 bits, bottom row first: blue, yellow; then red, green. Rows are padded to four bytes.

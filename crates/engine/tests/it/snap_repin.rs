@@ -99,14 +99,15 @@ fn with_the_ruler_off_a_grid_line_that_would_flip_the_box_leaves_the_side_where_
 
 #[test]
 fn a_grid_line_that_leaves_the_box_a_size_is_still_met_from_far_away_and_outranks_a_nearer_ruler_line() {
-    // The control of V26: limits a fallback, not the nearest line of a kind. Shape 1 is (1, 1) to (2, 2) and its right side is dragged to x = 4.5: the nearest grid line, x = 8, is 3.5
-    // inches away and leaves the box a width, so it is taken although the ruler line at x = 4 is 0.5 away (a grid line ranks before a ruler line). Unchanged by the pin: green on both.
+    // The control of V26: limits a fallback, not the nearest line of a kind. Shape 1 is (1, 1) to (2, 2) and its right side is dragged to x = 3: the nearest grid line that leaves the box
+    // a width, x = 5 (lines 5 inches apart at 3 points to an inch), is 2 inches away, so it is taken although the ruler line at x = 4 is 1 inch away (a grid line ranks
+    // before a ruler line). Unchanged by the pin: green on both.
     let mut s = session_of(page_of_shapes(vec![rect(1, 1.0, 1.0, 2.0, 2.0)]));
     // The grid and the ruler reach as far as a strength goes (999 points, the most), so the line 3.5 inches off is within the grid's reach at 3 points to an inch.
     run(&mut s, "snap.set", json!({"grid": true, "ruler": true, "strength_grid": 999, "strength_ruler": 999}));
-    let r = run(&mut s, "shape.resize", json!({"id": 1, "x": 1.0, "y": 1.0, "width": 3.5, "height": 1.0, "snap": {"zoom": 3.0}}));
+    let r = run(&mut s, "shape.resize", json!({"id": 1, "x": 1.0, "y": 1.0, "width": 2.0, "height": 1.0, "snap": {"zoom": 3.0}}));
     let b = box_in(&s, 1);
-    assert!(close(b.x0, 1.0, 1e-9) && close(b.x1, 8.0, 1e-9), "{b:?} {r}");
+    assert!(close(b.x0, 1.0, 1e-9) && close(b.x1, 5.0, 1e-9), "{b:?} {r}");
     let hits = r["snap"]["hits"].as_array().unwrap();
     assert_eq!(hits.len(), 1, "{r}");
     assert_eq!((hits[0]["target"].clone(), hits[0]["axis"].clone()), (json!("grid"), json!("x")), "{r}");

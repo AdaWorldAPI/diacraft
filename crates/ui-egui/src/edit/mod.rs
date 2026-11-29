@@ -32,6 +32,7 @@ pub mod scene;
 mod select_look;
 pub mod snapping;
 mod text;
+mod text_view;
 pub(crate) mod tiles;
 
 use egui::{Pos2, Rect, Ui};
@@ -165,6 +166,8 @@ pub struct EditState {
     gesture: Option<gesture::Gesture>,
     tile: Option<TileDrag>,
     text: Option<text::TextEditing>,
+    /// What the text editor draws with, and what it drew (`text_view.rs`).
+    text_canvas: text_view::TextCanvas,
     after: Option<After>,
     /// Where the pointer was over the page (inches) in the last frame, for the highlight of the connection point under it.
     hover: Option<P>,
@@ -218,8 +221,11 @@ impl EditState {
     /// page it is for.
     pub fn reset(&mut self) {
         let (tool, reader, given, pen) = (self.tool, std::mem::take(&mut self.reader), self.reader_given, self.last_pen);
+        // The text editor's renderer holds the faces: it stays, and what it drew of the drawing goes.
+        let mut text_canvas = std::mem::take(&mut self.text_canvas);
+        text_canvas.forget();
         *self = EditState::default();
-        (self.tool, self.reader, self.reader_given, self.last_pen) = (tool, reader, given, pen);
+        (self.tool, self.reader, self.reader_given, self.last_pen, self.text_canvas) = (tool, reader, given, pen, text_canvas);
     }
 
     /// Gives the drag's snap another reader of pages (a test's).
@@ -677,6 +683,10 @@ impl DiacraftApp {
         };
         if self.ui.edit.text.is_none() {
             self.canvas_pointer(&ctx, response, cx, &Pointer { latest: pointer, over, pressed, down, released, mods });
+            // An editor this frame's pointer opened (a double click, the Text tool) is drawn in the same frame, with its selection.
+            if self.ui.edit.text.is_some() {
+                self.text_box_input(&ctx, cx, false, over);
+            }
         }
         self.canvas_cursor(&ctx, cx, over);
     }
@@ -705,7 +715,7 @@ impl DiacraftApp {
                 if response.double_clicked() && self.ui.edit.tool == Tool::Pointer {
                     self.keep_group_for_double_click();
                 }
-                self.finish_gesture(cx, at, pointer.mods);
+                self.finish_gesture(ctx, cx, at, pointer.mods);
             } else {
                 ctx.request_repaint();
             }
@@ -762,8 +772,8 @@ impl DiacraftApp {
         }
     }
 
-    /// The distance between two lines of the grid as the view draws it, on each axis, in paper inches: the step of an arrow key and of the places a
-    /// click on a tile tries. The grid is the snap's (the drawing's units and scale); an axis with no line steps by an eighth of an inch.
+    /// The distance between two lines of the grid as the view draws it, on each axis, in paper inches: the step of the places a click on a tile tries. The
+    /// grid is the snap's (the drawing's units and scale, and the display's scaling); an axis with no line steps by an eighth of an inch.
     fn grid_pitch(&mut self, cx: &Cx) -> (f64, f64) {
         let [x, y] = self.grid_marks(cx.page, cx.view.scale());
         let pitch = |m: Option<diacraft_engine::snap::Marks>| m.map_or(0.125, |m| m.pitch);

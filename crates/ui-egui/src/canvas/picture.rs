@@ -673,6 +673,26 @@ mod tests {
         assert!((two.covers.x1 - one.covers.x1).abs() < 1e-9 && (two.covers.y0 - one.covers.y0).abs() < 1e-9);
     }
 
+    /// At the top of the zoom range a Letter page is far larger than any texture (11 inches at 999% are 10,550 points, 13,187 device pixels at 125%
+    /// display scaling and 21,100 at 200%), and the picture is still the drawing area and its margin, its pixels to the inch the zoom's.
+    #[test]
+    fn at_800_and_999_percent_the_image_is_the_area_whatever_the_page() {
+        for zoom in [8.0, 9.99] {
+            for ppp in [1.0_f32, 1.25, 2.0] {
+                let scale = 96.0 * zoom;
+                let page_rect = Rect::from_min_size(pos2(-4000.0, -3000.0), vec2((11.0 * scale) as f32, (8.5 * scale) as f32));
+                let p = plan(&Want { page_rect, scale, ppp, ..want() }).unwrap();
+                let ((w, h), side) = ((p.width as f32, p.height as f32), MAX_SIDE_PX);
+                assert!(w <= (1200.0 * ppp).ceil() + 1.0 && h <= (900.0 * ppp).ceil() + 1.0, "{w} by {h} at {zoom} and {ppp}");
+                assert!(w <= side && h <= side && w * h <= MAX_PIXELS + 2.0 * (w + h), "{w} by {h} at {zoom} and {ppp}");
+                assert!(p.covers.holds(&p.needed, 1e-9), "{p:?}");
+                assert!((p.to_px[0] - scale * f64::from(ppp)).abs() < 1e-9, "the zoom's pixels to an inch at {zoom} and {ppp}");
+                // What it covers is a few inches of the page, not the page.
+                assert!(p.covers.x1 - p.covers.x0 < 2.0 && p.covers.y1 - p.covers.y0 < 1.5, "{:?} at {zoom} and {ppp}", p.covers);
+            }
+        }
+    }
+
     #[test]
     fn a_small_pan_stays_inside_the_image_and_a_large_one_does_not() {
         let p = plan(&want()).unwrap();

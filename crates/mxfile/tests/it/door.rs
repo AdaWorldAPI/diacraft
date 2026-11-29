@@ -3,31 +3,37 @@
 //! Three seeds are built in code by the testkit's encoder (a plain page, a compressed page and a file of two pages: vertices, an edge with a point, a container and a label of HTML).
 //! Every class of the testkit's catalogue that needs no package is applied (see `vsdx`'s `door.rs` for the list): bytes flipped, overwritten, cut and spliced; XML with a flood of
 //! attributes, copies, entity references, numbers past every range, text that is no number, loops of `parent`, `source` and `target`, and a chain of cells that are each in the one
-//! before. The engine does not open draw.io files yet, so the door here is the reader itself: the drawing it makes is written as a `.diacraft` file, which goes through the
-//! engine's open, one page drawn, a move, the saves and the opens of what they wrote (`diacraft_testkit::door::document_door`).
+//! before. The engine opens draw.io files, so the door is the engine's: a mutant is opened by `file.open`, by what its bytes say, which reads it, works every page out and
+//! routes the connectors, and one that gets in has its first page drawn, a shape moved, the saves made and the opens of what they wrote (`diacraft_testkit::door::engine_door`).
 //!
-//! The reader is held to its own meter on every mutant, whether it reads or refuses: the work it counted (`ReadWork::total`, the sum of the units each loop charges before it runs) is
-//! within `Limits::max_read_work`.
+//! Before the engine meets a mutant the reader reads it on its own and is held to its own meter, whether it reads or refuses: the work it counted (`ReadWork::total`, the sum of the units
+//! each loop charges before it runs) is within `Limits::max_read_work`.
 //!
 //! `DIACRAFT_DOOR_CASES=5000` looks further; `DIACRAFT_DOOR_CASE=17 DIACRAFT_DOOR_DUMP=1` replays one case and keeps its file. `docs/development.md`, "Hostile-file sweeps".
 
 use std::sync::Arc;
 
 use diacraft_mxfile::{Limits, ReadWork, read_counted};
-use diacraft_testkit::door::{Config, Door, document_door, seeds, sweep};
+use diacraft_testkit::door::{Config, Door, engine_door, seeds, sweep};
 
 /// The cases a run makes for the format when the environment says nothing.
 const CASES: usize = 300;
 
+/// The reader's own meter on a read of `bytes`: the work it counted is within the limit, whether it read or refused.
+fn held_to_its_work(bytes: &[u8]) {
+    let limits = Limits::default();
+    let mut work = ReadWork::default();
+    // The read's result is the engine's to judge below; the meter is what is held here.
+    let _ = read_counted(bytes, &limits, &mut work);
+    assert!(work.total() <= limits.max_read_work, "{} steps of work against a limit of {}", work.total(), limits.max_read_work);
+}
+
 fn door() -> Door {
-    let parse = |bytes: &[u8]| {
-        let limits = Limits::default();
-        let mut work = ReadWork::default();
-        let read = read_counted(bytes, &limits, &mut work);
-        assert!(work.total() <= limits.max_read_work, "{} steps of work against a limit of {}", work.total(), limits.max_read_work);
-        read.map(|read| read.doc).map_err(|e| e.to_string())
+    let pipeline = |bytes: &[u8], extension: &str, case: usize| {
+        held_to_its_work(bytes);
+        engine_door(bytes, extension, case)
     };
-    Door { name: "mxfile", seeds: seeds::drawio(), pipeline: Arc::new(move |bytes, _extension, case| document_door(&parse, bytes, case)) }
+    Door { name: "mxfile", seeds: seeds::drawio(), pipeline: Arc::new(pipeline) }
 }
 
 #[test]

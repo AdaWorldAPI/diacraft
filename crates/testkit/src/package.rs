@@ -772,7 +772,7 @@ impl VsdxBuilder {
         pkg = pkg
             .part(document, &self.document_type, self.document_xml())
             .rel("/", "rId1", &format!("{VIS}document"), &format!("{DIR_REL}/document.xml"))
-            .part("/docProps/core.xml", CT_CORE, self.core.clone().unwrap_or_else(default_core))
+            .part("/docProps/core.xml", CT_CORE, self.core.clone().unwrap_or_else(|| default_core(self.document_type.contains("stencil"))))
             .rel("/", "rId2", &format!("{PK}core-properties"), "docProps/core.xml")
             .part("/docProps/app.xml", CT_APP, self.app.clone().unwrap_or_else(default_app))
             .rel("/", "rId3", &format!("{OD}extended-properties"), "docProps/app.xml");
@@ -949,8 +949,12 @@ fn merge(mut into: Pkg, extra: &Pkg) -> Pkg {
     into
 }
 
-fn default_core() -> String {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>Test drawing</dc:title></cp:coreProperties>".to_owned()
+fn default_core(stencil: bool) -> String {
+    // A stencil package states no title unless a test gives it one: a window names a titled stencil by its title.
+    let title = if stencil { "" } else { "<dc:title>Test drawing</dc:title>" };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">{title}</cp:coreProperties>"
+    )
 }
 
 fn default_app() -> String {

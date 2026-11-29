@@ -61,6 +61,7 @@ const SECTION: &str = "s-";
 /// foreign names, an `fp-` name this build does not know and `version` are kept as the file has them.
 pub(crate) fn owned(local: &str) -> bool {
     matches!(local, VERSION_ATTR | ID | NAME | NAME_U | MASTER | MASTER_SHAPE | TYPE | CELLS | CONNECTS | TEXT | GONE | VSDX | FOREIGN)
+        || local == super::member_positions::ATTR
         || section_of_attr(local).is_some()
         || super::fingerprint::Key::parse(local).is_some()
 }

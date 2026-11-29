@@ -279,8 +279,12 @@ fn the_notice_keeps_its_first_sentence_and_names_the_owners_of_the_other_marks()
         "Visio is a trademark of the Microsoft group of companies. OpenDocument Format (ODF) is an OASIS Standard. LibreOffice is a registered trademark of The \
          Document Foundation. OpenOffice and Apache OpenOffice are registered trademarks of The Apache Software Foundation. ArchiMate is a registered trademark \
          of The Open Group. UML and BPMN are trademarks of the Object Management Group. draw.io is a registered trademark of draw.io Ltd. DiaCraft is not \
-         affiliated with or endorsed by Microsoft, OASIS, The Document Foundation, The Apache Software Foundation, The Open Group, the Object Management \
-         Group or draw.io Ltd."
+         affiliated with or endorsed by Microsoft, OASIS, The Document Foundation, The Apache Software Foundation, The Open Group, the Object Management Group \
+         or draw.io Ltd."
+    );
+    assert!(
+        TRADEMARK.contains(" draw.io is a registered trademark of draw.io Ltd. "),
+        "the name in lower case, as its owner asks, at the start of the sentence too"
     );
 }
 

@@ -48,7 +48,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "id: whole number, the connector; leg: whole number, the leg to move, counted from 0 at the begin (see connector_path); \
              to: number, the line the leg goes to, in inches on the page: the height of a level leg, the place along x of an upright one; \
              page: whole number, optional, the id of the page (default: the first page with the connector); \
-             snap: true or {zoom, view}, optional, snap the leg's line by the document's Snap & Glue settings, as the middle of the leg moving along the one axis it can move on \
+             snap: true or {zoom, scaling, view}, optional, snap the leg's line by the document's Snap & Glue settings, as the middle of the leg moving along the one axis it can move on \
              (the grid, the guides and the other shapes pull it), and the answer then has `to`, the line it went to, and `snap`",
             has_document,
             edit_path

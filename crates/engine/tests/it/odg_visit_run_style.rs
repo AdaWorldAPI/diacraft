@@ -215,3 +215,100 @@ fn a_visited_drawing_that_is_edited_keeps_the_properties_of_both_spans() {
     run(&mut s, "file.save_as", json!({ "path": dir.path("e.odg") }));
     assert_eq!(problems("edited", &dir.read("e.odg")), Vec::<String>::new());
 }
+
+/// What `T1` of the mixed-script vector states: a Western language and country, and no language for the Asian letters.
+const MIXED: [(&str, &str); 3] = [("fo:language", "de"), ("fo:country", "DE"), ("style:language-asian", "zxx")];
+
+/// The two texts of the mixed-script vector: CJK letters among digits, brackets and spaces.
+const MIXED_TEXTS: [&str; 2] = ["7 \u{6CB3}\u{5DDD}(9) 4", "5 \u{6E56}\u{7554}(8) 2"];
+
+/// The second shape's own graphic style of the `sized` way: a fill, and a size for its text.
+const SIZED: &str = concat!(
+    r##"<style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#336699"/>"##,
+    r#"<style:text-properties fo:font-size="12pt"/></style:style>"#
+);
+
+/// How the two shapes of the mixed-script drawing differ: not at all (`alike`), a paragraph of bare text before the first one's span (`lead`), or a graphic style of the second one's own that
+/// states a size (`sized`). The last two put the two spans on rows of other cells.
+const WAYS: [&str; 3] = ["alike", "lead", "sized"];
+
+/// The mixed-script drawing: two shapes of `kind` that differ the `way` says, each with one span of `T1` (`MIXED`).
+fn mixed_drawing(kind: &str, way: &str) -> Drawing {
+    let [first, second] = MIXED_TEXTS;
+    let before = if way == "lead" { "Pier</text:p><text:p>" } else { "" };
+    let a = shape(kind, 3, &format!("{before}{}", span("T1", first)));
+    let mut b = shape(kind, 7, &span("T1", second));
+    let mut styles = text_style("T1", &MIXED);
+    if way == "sized" {
+        b = b.replacen("draw:layer=", r#"draw:style-name="gr1" draw:layer="#, 1);
+        styles.push_str(SIZED);
+    }
+    let mut d = Drawing::new().page(&format!("{a}{b}"));
+    d.auto = styles;
+    d
+}
+
+/// What is wrong with the way `file` writes the mixed-script drawing of shapes of `kind` that differ the `way` says: both shapes are there, the bare paragraph is when the drawing has one, and
+/// each of the two texts is on a span whose style states every property of `MIXED`.
+fn mixed_problems(what: &str, kind: &str, way: &str, file: &[u8]) -> Vec<String> {
+    let content = part_of(file, "content.xml");
+    let spans = spans_of(&content);
+    let mut found = Vec::new();
+    let shapes = content.matches(&format!("<draw:{kind} ")).count();
+    if shapes != MIXED_TEXTS.len() {
+        found.push(format!("{what}: {shapes} shapes, not {}", MIXED_TEXTS.len()));
+    }
+    if way == "lead" && content.matches(">Pier</text:p>").count() != 1 {
+        found.push(format!("{what}: the bare paragraph is not there once: {content}"));
+    }
+    for text in MIXED_TEXTS {
+        let Some((_, Some(name))) = spans.iter().find(|(t, _)| t == text) else {
+            found.push(format!("{what}: the span of {text:?} is not there or names no style: {spans:?}"));
+            continue;
+        };
+        match text_properties(&content, name) {
+            Ok(props) => {
+                for (k, v) in MIXED {
+                    if attr(&props, k).as_deref() != Some(v) {
+                        found.push(format!("{what}: the span of {text:?} (style {name}) has {k} = {:?}, not {v}: {props}", attr(&props, k)));
+                    }
+                }
+            }
+            Err(e) => found.push(format!("{what}: the span of {text:?} (style {name}): {e}")),
+        }
+    }
+    if spans.len() != MIXED_TEXTS.len() {
+        found.push(format!("{what}: {} spans, not {}: {spans:?}", spans.len(), MIXED_TEXTS.len()));
+    }
+    found
+}
+
+/// Open, Save As `.diacraft`, reopen and Save As `.odg` keeps both languages, both shapes and every text of two spans of mixed scripts that share one style, as a package
+/// and as a flat drawing, on the first visit and the second. The class was closed; the crate-level twin is in the odg crate's `visit_run_style.rs`.
+#[test]
+fn a_visit_keeps_both_languages_of_mixed_script_spans_that_share_a_style() {
+    let mut found = Vec::new();
+    for (kind, way) in ["line", "rect"].into_iter().flat_map(|kind| WAYS.map(|way| (kind, way))) {
+        let d = mixed_drawing(kind, way);
+        let flat = d.flat_xml(DRAWING).into_bytes();
+        let packed = package(
+            DRAWING,
+            vec![
+                ("content.xml".to_owned(), d.content_xml().into_bytes()),
+                ("styles.xml".to_owned(), d.styles_xml().into_bytes()),
+                ("meta.xml".to_owned(), d.meta_xml().into_bytes()),
+            ],
+        );
+        for (route, name, source) in [("package", "v.odg", packed), ("flat", "v.fodg", flat)] {
+            let what = format!("{route}, {kind}, {way}");
+            let b = visit(&Dir::new(), name, &source);
+            found.extend(mixed_problems(&what, kind, way, &b));
+            let again = visit(&Dir::new(), "v.odg", &b);
+            found.extend(mixed_problems(&format!("{what}, second visit"), kind, way, &again));
+            if part_of(&again, "content.xml") != part_of(&b, "content.xml") {
+                found.push(format!("{what}: a second visit is not the same content"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}

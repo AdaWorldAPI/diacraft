@@ -23,6 +23,7 @@ mod on {
         static STAMP_ITEMS: Cell<u64> = const { Cell::new(0) };
         static PLACES_READ: Cell<u64> = const { Cell::new(0) };
         static FOLLOW_KEYS: Cell<u64> = const { Cell::new(0) };
+        static LIST_READS: Cell<u64> = const { Cell::new(0) };
     }
 
     /// Starts every count over.
@@ -37,6 +38,18 @@ mod on {
         STAMP_ITEMS.with(|c| c.set(0));
         PLACES_READ.with(|c| c.set(0));
         FOLLOW_KEYS.with(|c| c.set(0));
+        LIST_READS.with(|c| c.set(0));
+    }
+
+    /// The elements read out of shared lists ([`SharedVec`](crate::SharedVec): the shapes of pages, masters and groups, and the other lists of the model): every element an iteration
+    /// or a lookup by place gives, and every one taken to be changed. So a command that walks a page of M shapes reads M of them, whatever walked it.
+    #[must_use]
+    pub fn list_reads() -> u64 {
+        LIST_READS.with(Cell::get)
+    }
+
+    pub(crate) fn list_read() {
+        LIST_READS.with(|c| c.set(c.get().saturating_add(1)));
     }
 
     /// The lookups and walks resolvers built, over all resolvers (each is one bump of a [`ResolverStats`](crate::ResolverStats) count).
@@ -150,12 +163,13 @@ mod on {
 
 #[cfg(feature = "test-support")]
 pub(crate) use on::{
-    find_visit, follow_key_reads, limit_item, place_reads, resolver_built, row_table_built, rows_merge, section_examined, sections_merge, stamp_item,
+    find_visit, follow_key_reads, limit_item, list_read, place_reads, resolver_built, row_table_built, rows_merge, section_examined, sections_merge,
+    stamp_item,
 };
 #[cfg(feature = "test-support")]
 pub use on::{
-    finds_visited, follow_keys, limit_items, places_read, reset, resolver_builds, row_tables_built, rows_merged, sections_examined, sections_merged,
-    stamp_items,
+    finds_visited, follow_keys, limit_items, list_reads, places_read, reset, resolver_builds, row_tables_built, rows_merged, sections_examined,
+    sections_merged, stamp_items,
 };
 
 #[cfg(not(feature = "test-support"))]
@@ -178,3 +192,6 @@ pub(crate) fn stamp_item() {}
 pub(crate) fn place_reads(_nodes: usize) {}
 #[cfg(not(feature = "test-support"))]
 pub(crate) fn follow_key_reads(_keys: usize) {}
+#[cfg(not(feature = "test-support"))]
+#[inline]
+pub(crate) fn list_read() {}

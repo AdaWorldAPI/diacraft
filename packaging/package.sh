@@ -102,6 +102,7 @@ linux)
     done
     cp "$root/packaging/linux/app.diacraft.desktop" "$dir/"
     cp "$root/assets/branding/diacraft-icon-256.png" "$dir/app.diacraft.png"
+    stage_documents "$dir/documents"
     cp "$root/packaging/linux/install.sh" "$dir/install.sh"
     chmod 755 "$dir/install.sh"
     render_readme "$root/packaging/linux/README.txt" "$dir/README.txt"
@@ -192,6 +193,11 @@ macos)
     done
     iconutil -c icns "$iconset" -o "$app/Contents/Resources/DiaCraft.icns"
 
+    # Copy these before signing. Prefix document names so they cannot collide with DiaCraft.icns on a case-insensitive volume.
+    for type in diacraft vsdx vssx vstx odg; do
+        cp "$root/packaging/macos/icons/$type.icns" "$app/Contents/Resources/Document-$type.icns"
+    done
+
     # Signing: ad hoc unless an identity is given. An arm64 program must carry a signature to run at all.
     identity=${MACOS_SIGN_IDENTITY:--}
     sign_options=()
@@ -224,20 +230,13 @@ macos)
 
     # The disk image: the same folder, with a link to Applications beside the app, so that the app is dragged onto it. ditto copies what a bundle needs
     # (permissions, the signature, extended attributes). The image is a compressed (UDZO) HFS+ volume, which every macOS the app runs on mounts. A person who opens it sees
-    # the app, the link, the command line, the licences and the README, in the order Finder gives them: there is no background picture, which a Finder script would draw.
+    # The staged HFS+ volume holds a two-density background and Finder icon locations for the app and the Applications link.
     dmg=$out/$base.dmg
     dmg_root=$stage/dmg-root
     mkdir -p "$dmg_root"
     ditto "$dir" "$dmg_root"
     ln -s /Applications "$dmg_root/Applications"
-    rm -f "$dmg"
-    attempt=1
-    # hdiutil sometimes answers "Resource busy" on a runner that has just made another image: it is asked again, twice at most.
-    until hdiutil create -quiet -volname DiaCraft -fs HFS+ -format UDZO -srcfolder "$dmg_root" -ov "$dmg"; do
-        [ "$attempt" -lt 3 ] || die "hdiutil could not make the disk image"
-        attempt=$((attempt + 1))
-        sleep 5
-    done
+    bash "$root/packaging/macos/make-image.sh" "$stage" "$dmg_root" "$dmg"
     if [ "$identity" != "-" ]; then
         # A signed image is the one that can be notarised and stapled (docs/releasing.md, "Signing"): ad hoc, it has nothing to add to the signed app inside.
         codesign --force --sign "$identity" --timestamp "$dmg"

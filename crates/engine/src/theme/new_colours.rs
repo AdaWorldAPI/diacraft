@@ -11,7 +11,7 @@
 
 use diacraft_calc::{Budget, CellAddress, EvalCtx, Evaluator, Value as Calc};
 use diacraft_doc::{
-    Cell, CellAddr, CellEdit, CellWrite, Document, FormulaSlot, MAX_SHAPE_DEPTH, Owner, Resolver, RowKey, Shape, ShapeRef, Sheet, SheetRef, Value,
+    Cell, CellAddr, CellEdit, CellWrite, Document, FormulaSlot, MAX_SHAPE_DEPTH, Resolver, RowKey, Shape, ShapeRef, Sheet, SheetRef, Value,
     WriteOrigin,
 };
 
@@ -71,7 +71,7 @@ fn places(at: &ShapeRef, shape: &Shape) -> Vec<ShapeRef> {
 
 /// Works out for the new shape `id` of `page`, and the members it lists, the colours its masters give by a formula of `THEMEVAL`, now that the shape follows the page's theme.
 pub(super) fn settle(doc: &mut Document, page: u32, id: u32) -> Result<(), Problem> {
-    let Some(top) = doc.find_shape(Owner::Page(page), id) else { return Ok(()) };
+    let Some(top) = crate::draw::page_index::find_shape(doc, page, id) else { return Ok(()) };
     let Some(shape) = doc.shape(&top) else { return Ok(()) };
     // First the cells that read the theme, by the masters alone: a shape whose masters have none (nearly every shape) costs no evaluator.
     let reading: Vec<(ShapeRef, ShapeRef, Vec<CellAddr>)> = {
@@ -121,7 +121,7 @@ pub(super) fn settle(doc: &mut Document, page: u32, id: u32) -> Result<(), Probl
 mod tests {
     use std::sync::Arc;
 
-    use diacraft_doc::ShapeList;
+    use diacraft_doc::{Owner, ShapeList};
 
     use super::*;
     use crate::stencil::{ensure_master, find_master};

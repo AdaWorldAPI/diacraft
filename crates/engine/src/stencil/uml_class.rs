@@ -246,7 +246,7 @@ const NOTE_LINK: ConnectorLook = ConnectorLook {
 };
 
 /// The filled diamond of composition is a hidden master the connector brings into the drawing.
-const FILLED_DIAMOND: LineEnd = LineEnd::Master { id: "line-end.filled-diamond", name: "Filled Diamond" };
+const FILLED_DIAMOND: LineEnd = LineEnd::Master { id: "line-end.filled-diamond", name: super::names::master("line-end.filled-diamond") };
 static COMPOSITION_MORE: More = More { dress: None, hidden: false, brings: &["line-end.filled-diamond"] };
 
 /// A one-dimensional master: 1.5 inches long.
@@ -279,12 +279,12 @@ const fn classifier(
 
 /// The masters in the order the Shapes window lists them: the first four that are no lines are the Quick Shapes.
 pub(super) static MASTERS: [MasterSpec; 15] = [
-    classifier("uml-class.class", "Class", 1, (1.6, 1.2), &CLASS_MEMBERS, &CLASS_MORE),
-    classifier("uml-class.interface", "Interface", 2, (1.6, 1.24), &INTERFACE_MEMBERS, &CLASSIFIER_MORE),
-    classifier("uml-class.enumeration", "Enumeration", 3, (1.6, 0.96), &ENUMERATION_MEMBERS, &CLASSIFIER_MORE),
+    classifier("uml-class.class", super::names::master("uml-class.class"), 1, (1.6, 1.2), &CLASS_MEMBERS, &CLASS_MORE),
+    classifier("uml-class.interface", super::names::master("uml-class.interface"), 2, (1.6, 1.24), &INTERFACE_MEMBERS, &CLASSIFIER_MORE),
+    classifier("uml-class.enumeration", super::names::master("uml-class.enumeration"), 3, (1.6, 0.96), &ENUMERATION_MEMBERS, &CLASSIFIER_MORE),
     MasterSpec {
         id: "uml-class.package",
-        name: "Package",
+        name: super::names::master("uml-class.package"),
         width: 2.4,
         height: 1.6,
         identity: (SERIES, 4),
@@ -292,11 +292,11 @@ pub(super) static MASTERS: [MasterSpec; 15] = [
         points: &PACKAGE_POINTS,
         more: &PACKAGE_MORE,
     },
-    classifier("uml-class.data-type", "Data Type", 5, (1.6, 0.96), &DATA_TYPE_MEMBERS, &CLASSIFIER_MORE),
-    classifier("uml-class.object", "Object", 6, (1.6, 0.8), &OBJECT_MEMBERS, &CLASSIFIER_MORE),
+    classifier("uml-class.data-type", super::names::master("uml-class.data-type"), 5, (1.6, 0.96), &DATA_TYPE_MEMBERS, &CLASSIFIER_MORE),
+    classifier("uml-class.object", super::names::master("uml-class.object"), 6, (1.6, 0.8), &OBJECT_MEMBERS, &CLASSIFIER_MORE),
     MasterSpec {
         id: "uml-class.note",
-        name: "Note",
+        name: super::names::master("uml-class.note"),
         width: 1.4,
         height: 0.8,
         identity: (SERIES, 7),
@@ -304,14 +304,44 @@ pub(super) static MASTERS: [MasterSpec; 15] = [
         points: &SIDES,
         more: &NOTE_MORE,
     },
-    line("uml-class.association", "Association", 8, relationship(LineEnd::None, LineEnd::None, 1), &More::NONE),
-    line("uml-class.directed-association", "Directed Association", 9, relationship(LineEnd::None, LineEnd::Number(3), 1), &More::NONE),
-    line("uml-class.aggregation", "Aggregation", 10, relationship(LineEnd::Number(22), LineEnd::None, 1), &More::NONE),
-    line("uml-class.composition", "Composition", 11, relationship(FILLED_DIAMOND, LineEnd::None, 1), &COMPOSITION_MORE),
-    line("uml-class.generalization", "Generalization", 12, relationship(LineEnd::None, LineEnd::Number(16), 1), &More::NONE),
-    line("uml-class.realization", "Realization", 13, relationship(LineEnd::None, LineEnd::Number(16), 2), &More::NONE),
-    line("uml-class.dependency", "Dependency", 14, relationship(LineEnd::None, LineEnd::Number(3), 2), &More::NONE),
-    line("uml-class.note-link", "Note Link", 15, NOTE_LINK, &More::NONE),
+    line("uml-class.association", super::names::master("uml-class.association"), 8, relationship(LineEnd::None, LineEnd::None, 1), &More::NONE),
+    line(
+        "uml-class.directed-association",
+        super::names::master("uml-class.directed-association"),
+        9,
+        relationship(LineEnd::None, LineEnd::Number(3), 1),
+        &More::NONE,
+    ),
+    line(
+        "uml-class.aggregation",
+        super::names::master("uml-class.aggregation"),
+        10,
+        relationship(LineEnd::Number(22), LineEnd::None, 1),
+        &More::NONE,
+    ),
+    line(
+        "uml-class.composition",
+        super::names::master("uml-class.composition"),
+        11,
+        relationship(FILLED_DIAMOND, LineEnd::None, 1),
+        &COMPOSITION_MORE,
+    ),
+    line(
+        "uml-class.generalization",
+        super::names::master("uml-class.generalization"),
+        12,
+        relationship(LineEnd::None, LineEnd::Number(16), 1),
+        &More::NONE,
+    ),
+    line(
+        "uml-class.realization",
+        super::names::master("uml-class.realization"),
+        13,
+        relationship(LineEnd::None, LineEnd::Number(16), 2),
+        &More::NONE,
+    ),
+    line("uml-class.dependency", super::names::master("uml-class.dependency"), 14, relationship(LineEnd::None, LineEnd::Number(3), 2), &More::NONE),
+    line("uml-class.note-link", super::names::master("uml-class.note-link"), 15, NOTE_LINK, &More::NONE),
 ];
 
 /// The search words of the master with this id, space separated, or `""`. The names a drawing of the reference app carries for these figures (the inventory's C67 and C75: Member,

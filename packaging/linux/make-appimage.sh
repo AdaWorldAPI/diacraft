@@ -63,13 +63,14 @@ docs=$dir/usr/share/doc/diacraft
 install -d -m 755 "$dir/usr/bin" "$dir/usr/share/applications" "$dir/usr/share/icons/hicolor/256x256/apps" "$docs"
 
 install -m 755 "$bin/diacraft" "$bin/diacraft-cli" "$dir/usr/bin/"
-# The entry as it is in the other downloads: `Exec=diacraft %F`, which AppRun finds in usr/bin. appimagetool wants one at the top of the AppDir, and the icon beside it,
+# The entry as it is in the other downloads: `Exec=diacraft -- %f`, which AppRun finds in usr/bin. appimagetool wants one at the top of the AppDir, and the icon beside it,
 # named as the entry's Icon (app.diacraft); the same two are put where a desktop's own tools look.
 install -m 644 "$root/packaging/linux/app.diacraft.desktop" "$dir/app.diacraft.desktop"
 install -m 644 "$root/packaging/linux/app.diacraft.desktop" "$dir/usr/share/applications/app.diacraft.desktop"
 install -m 644 "$root/assets/branding/diacraft-icon-256.png" "$dir/app.diacraft.png"
 install -m 644 "$root/assets/branding/diacraft-icon-256.png" "$dir/usr/share/icons/hicolor/256x256/apps/app.diacraft.png"
 ln -s app.diacraft.png "$dir/.DirIcon"
+stage_documents "$dir/usr/share"
 add_licences "$docs"
 chmod 644 "$docs"/*
 need_licences "$docs"

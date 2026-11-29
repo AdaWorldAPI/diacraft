@@ -12,6 +12,9 @@
 //! (`diacraft.exe` has no console), told in a message box that says why, where the log is and what to try. **A graphics driver that crashes or blocks during the adapter test** does not keep
 //! the next start from opening: the test is logged first, made on a thread the start gives up on, and remembered in the settings folder, so the adapter is left out (`graphics`, `marker`;
 //! `--reset-graphics` tests it again).
+//!
+//! **A start that crashes or hangs before its window is ready is reported by the next one** (`sentinel`): nothing runs on the way out of such a start, so each start is
+//! marked until its window is ready or its error is told.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
@@ -27,6 +30,7 @@ use diacraft_desktop::failure::{self, Cause};
 use diacraft_desktop::fallback::{self, Climb, Rung, Step};
 use diacraft_desktop::graphics::{GraphicsEnv, Memory, System};
 use diacraft_desktop::marker::{self, Store};
+use diacraft_desktop::sentinel::{self, Sentinel};
 use diacraft_desktop::{control_server, dialogs, logging, printing, startup};
 use diacraft_engine::guard;
 use diacraft_ui_egui::prefs_host::{Profile, WindowPrefs};
@@ -96,9 +100,14 @@ struct Launch {
     roots: Option<Arc<diacraft_engine::file_access::AutomationRoots>>,
     control_port: Option<u16>,
     path: Option<String>,
+    /// Document requests belong to this launch, so a graphics retry keeps files received before a window exists.
+    #[cfg(not(target_arch = "wasm32"))]
+    document_opens: diacraft_ui_egui::DocumentOpens,
     /// The notices the window starts with besides the control server's and the graphics': the window icon's, and the settings'.
     notes: [Option<String>; 2],
     profile: Profile<WindowPrefs>,
+    /// This start's mark (`sentinel`): the window takes it away once it is ready, and says which earlier starts did not finish.
+    start: Arc<Sentinel>,
 }
 
 fn run(options: &Options) -> ExitCode {
@@ -109,6 +118,8 @@ fn run(options: &Options) -> ExitCode {
     };
     start_logging();
     say_build();
+    // From here to a window that is ready, a start that crashes, or hangs until it is ended, is reported by the next one (`sentinel`).
+    let start = Arc::new(Sentinel::begin(start_marks().as_deref(), env!("CARGO_PKG_VERSION")));
     match &roots {
         Some(roots) => log::info!("the control channel is kept to the folders granted: {}", roots.describe()),
         None if options.control_port.is_some() => log::info!(
@@ -126,14 +137,19 @@ fn run(options: &Options) -> ExitCode {
     let choice = craft_window::Choice::probe(craft_window::Prefix::new("DIACRAFT"));
     let frame = choice.into_frame();
     log::info!("window frame: {frame:?}");
-    let (viewport, icon_notice) = window_viewport();
+    let (viewport, icon_notice) = window_viewport(&frame);
+    #[cfg(not(target_arch = "wasm32"))]
+    let document_opens = diacraft_ui_egui::DocumentOpens::default();
     let launch = RefCell::new(Some(Launch {
         fonts,
         roots,
         control_port: options.control_port,
         path: options.path.clone(),
+        #[cfg(not(target_arch = "wasm32"))]
+        document_opens: document_opens.clone(),
         notes: [icon_notice, prefs_note],
         profile,
+        start: Arc::clone(&start),
     }));
     // The window's graphics are tried one way after another until a window opens (`fallback`): a try that fails before the app is built leaves `launch` as it was, and the adapter it
     // chose is left out of the next.
@@ -142,7 +158,14 @@ fn run(options: &Options) -> ExitCode {
     let rungs = fallback::ladder(System::this(), &env);
     // A panic that ends the window (a graphics driver's, say) is caught here, and told like any other start that failed: never a crash with nothing said.
     let climbed = fallback::climb(&rungs, |rung| {
-        let native_options = native_options(&viewport, &frame, rung, &env, &memory);
+        let native_options = native_options(
+            &viewport,
+            rung,
+            &env,
+            &memory,
+            #[cfg(target_os = "macos")]
+            document_opens.clone(),
+        );
         let outcome = guard::catch_panic(|| eframe::run_native("DiaCraft", native_options, Box::new(|cc| create_app(&launch, &frame, rung, cc))));
         let step = fallback::step_of(outcome, launch.borrow().is_none());
         if matches!(step, Step::Retry(_))
@@ -152,20 +175,33 @@ fn run(options: &Options) -> ExitCode {
         }
         step
     });
-    let scripted = options.control_port.is_some();
-    match climbed {
-        Climb::Opened => ExitCode::SUCCESS,
-        Climb::Failed(reasons) => {
-            failure::exit_with_left_out(Cause::Window(reasons), scripted, memory.left_out().iter().map(marker::describe).collect())
+    let (cause, left_out) = match climbed {
+        Climb::Opened => {
+            // A window that was closed before it had drawn its frames started all the same.
+            start.ready();
+            return ExitCode::SUCCESS;
         }
-        Climb::Panicked(message) => failure::exit_with(Cause::Panic(message), scripted),
-    }
+        Climb::Failed(reasons) => (Cause::Window(reasons), memory.left_out().iter().map(marker::describe).collect()),
+        Climb::Panicked(message) => (Cause::Panic(message), Vec::new()),
+    };
+    // The person is told how this start ended, so the next one does not report it. Earlier ones it was to report were shown in no window, and stay.
+    start.failed();
+    failure::exit_with_left_out(cause, options.control_port.is_some(), left_out)
+}
+
+/// Where the marks of starts that are not over go: beside the log, and nowhere when the run keeps none (`DIACRAFT_NO_PREFS`).
+fn start_marks() -> Option<PathBuf> {
+    logging::log_dir().filter(|_| logging::prefs_enabled()).map(|dir| dir.join(sentinel::FOLDER))
 }
 
 /// The window's description: title, size, app id and icon, and its notice when the icon did not load.
-fn window_viewport() -> (egui::ViewportBuilder, Option<String>) {
-    let viewport =
-        egui::ViewportBuilder::default().with_title("DiaCraft").with_inner_size(WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE).with_app_id(APP_ID);
+fn window_viewport(frame: &craft_window::Frame) -> (egui::ViewportBuilder, Option<String>) {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("DiaCraft")
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(MIN_WINDOW_SIZE)
+        .with_app_id(APP_ID)
+        .with_decorations(frame.decorations());
     let (viewport, icon_notice) = match diacraft_ui_egui::branding::window_icon() {
         Ok(icon) => (viewport.with_icon(icon), None),
         Err(error) => {
@@ -178,15 +214,15 @@ fn window_viewport() -> (egui::ViewportBuilder, Option<String>) {
     (viewport, icon_notice)
 }
 
-/// eframe's options for one try: the window's `viewport` drawn as `frame` says, and the graphics of `rung` (`fallback::configure_rung`).
+/// eframe's options for one try, with the same viewport and the graphics of `rung` (`fallback::configure_rung`).
 fn native_options(
     viewport: &egui::ViewportBuilder,
-    frame: &craft_window::Frame,
     rung: Rung,
     env: &GraphicsEnv,
     memory: &Arc<Memory>,
+    #[cfg(target_os = "macos")] document_opens: diacraft_ui_egui::DocumentOpens,
 ) -> eframe::NativeOptions {
-    let mut native_options = eframe::NativeOptions { viewport: craft_window::decorate(viewport.clone(), frame), ..eframe::NativeOptions::default() };
+    let mut native_options = eframe::NativeOptions { viewport: viewport.clone(), ..eframe::NativeOptions::default() };
     // On macOS and Windows, the GPU that draws the window is checked to run commands first, and on macOS it is the power-saving one
     // (`graphics`). A try after the usual one chooses its own way (`fallback`).
     native_options.wgpu_options = fallback::configure_rung(native_options.wgpu_options, System::this(), env, rung, Arc::clone(memory));
@@ -195,9 +231,13 @@ fn native_options(
     // and the window asks about unsaved changes first (`save.rs`, `watch_close`).
     #[cfg(target_os = "macos")]
     {
-        native_options.event_loop_builder = Some(Box::new(|builder| {
+        native_options.event_loop_builder = Some(Box::new(move |builder| {
             use winit::platform::macos::EventLoopBuilderExtMacOS;
             builder.with_close_requested_on_terminate(true);
+            builder.with_open_document_handler(move |delivery| match delivery {
+                Ok(path) => document_opens.push(&path),
+                Err(error) => document_opens.reject(&error.to_string()),
+            });
         }));
     }
     native_options
@@ -232,18 +272,29 @@ fn create_app(
     if let Some(path) = launch.path {
         app = app.opening_at_start(path);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app = app.with_document_opens(launch.document_opens, &cc.egui_ctx);
+    }
     let [icon_notice, prefs_note] = launch.notes;
-    if let Some(notice) = join_notices([notice, icon_notice, prefs_note, fallback_notice(cc, rung)]) {
+    // First: a start that did not finish is what a person is most likely looking for, and the status bar cuts a long notice at its end.
+    if let Some(notice) = join_notices([launch.start.notice(), notice, icon_notice, prefs_note, fallback_notice(cc, rung)]) {
         app = app.with_notice(notice);
     }
     app = app.with_prefs(launch.profile);
     if let Some(buttons) = window_buttons(frame) {
         app = app.with_window_buttons(buttons);
+        #[cfg(target_os = "macos")]
+        {
+            app = app.with_title_bar_double_click(mac_title_bar_double_click);
+        }
     }
     // The splash popup over the first frames, unless `DIACRAFT_NO_SPLASH` is set: the window, the file and the fonts load behind it.
     if splash_enabled() {
         app = app.with_start_splash();
     }
+    // The window is ready once it has drawn: this start's mark goes then.
+    sentinel::watch(&cc.egui_ctx, launch.start);
     Ok(Box::new(app))
 }
 
@@ -287,7 +338,7 @@ fn open_prefs() -> (Profile<WindowPrefs>, Option<String>, Option<PathBuf>) {
 }
 
 /// The notices the window starts with, one sentence: those there are, in order.
-fn join_notices(parts: [Option<String>; 4]) -> Option<String> {
+fn join_notices(parts: [Option<String>; 5]) -> Option<String> {
     let parts: Vec<String> = parts.into_iter().flatten().collect();
     (!parts.is_empty()).then(|| parts.join("; "))
 }
@@ -322,9 +373,40 @@ fn start_logging() {
 fn window_buttons(frame: &craft_window::Frame) -> Option<WindowButtons> {
     let layout = frame.layout()?;
     let button = |b: &craft_window::Button| match b {
-        craft_window::Button::Minimize => WindowButton::Minimize,
-        craft_window::Button::Maximize => WindowButton::Maximize,
-        craft_window::Button::Close => WindowButton::Close,
+        craft_window::Button::Minimize => Some(WindowButton::Minimize),
+        craft_window::Button::Maximize => Some(WindowButton::Maximize),
+        craft_window::Button::Close => Some(WindowButton::Close),
+        // A future desktop button has no drawing or action here yet.
+        _ => None,
     };
-    Some(WindowButtons { left: layout.left.iter().map(button).collect(), right: layout.right.iter().map(button).collect() })
+    Some(WindowButtons { left: layout.left.iter().filter_map(button).collect(), right: layout.right.iter().filter_map(button).collect() })
+}
+
+/// The Apple title-bar preference also applies when this app was asked to draw the frame.
+#[cfg(target_os = "macos")]
+fn mac_title_bar_double_click(maximized: bool) -> Option<egui::ViewportCommand> {
+    use objc2_foundation::{NSUserDefaults, ns_string};
+
+    let action = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleActionOnDoubleClick"));
+    match action.as_deref() {
+        Some(value) if value.isEqualToString(ns_string!("Minimize")) => Some(egui::ViewportCommand::Minimized(true)),
+        Some(value) if value.isEqualToString(ns_string!("None")) => None,
+        _ => Some(egui::ViewportCommand::Maximized(!maximized)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_frame_decides_native_decorations_and_app_buttons() {
+        for (frame, desktop) in [(craft_window::Frame::Desktop, true), (craft_window::Frame::App(Default::default()), false)] {
+            let (viewport, _) = window_viewport(&frame);
+            assert_eq!(viewport.decorations, Some(desktop));
+            assert_eq!(viewport.title.as_deref(), Some("DiaCraft"));
+            assert_eq!(viewport.app_id.as_deref(), Some(APP_ID));
+            assert_eq!(window_buttons(&frame).is_none(), desktop);
+        }
+    }
 }

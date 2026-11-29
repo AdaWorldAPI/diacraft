@@ -1,3 +1,26 @@
 # Tips: key <TAB> description <TAB> keywords. The key is the id of a ribbon control (CamelCase) or of a command (dotted). The description is one
 # or two short sentences, at most 400 characters. The keywords are words separated by spaces, at most 32: the words people would type.
 # In a column, \n is a new line, \t a tab and \\ a backslash. A row that breaks a rule is refused by `cargo xtask help check`.
+file.open	Opens a drawing file. You can also drop a file onto the desktop window. If your drawing has changes, DiaCraft asks whether to save them first: Cancel keeps it, and Don't Save opens the dropped file. A .drawio or .dio diagram opens as a new drawing, and a card says what was left out.	open file drop drawing import diagram drawio dio
+view.zoom	Sets the zoom of the drawing to a percentage from 1 to the page's top (at least 1000), about the middle of the drawing area or a point you give.	zoom percent percentage magnification scale size
+view.zoomIn	Zooms in to the next zoom of the list that is at least a quarter larger, about the middle of the drawing area, up to the page's top.	zoom in magnify larger closer enlarge
+view.zoomOut	Zooms out to the next zoom of the list that is at least a fifth smaller, about the middle of the drawing area, down to 1%.	zoom out smaller farther reduce
+ZoomDialog	Opens the Zoom dialog on the zoom the drawing has now: choose a listed zoom, Page width or Whole page, or type a whole percentage from 1 to the page's top.	zoom dialog percentage magnification whole page page width
+ZoomFitToWindow	Shows the whole page in the drawing area, centred. The page stays fitted as the window is resized, until you zoom or move it.	fit fit to window whole page zoom
+ZoomPageWidth	Makes the page as wide as the drawing area, from its top.	page width fit width zoom
+ShowGrid	Shows or hides the drawing grid on the page. The grid's lines follow the zoom and the page's units, and shapes snap to the lines you see.	grid gridlines lines show hide snap spacing subdivisions
+ShapesWindow	Shows or hides the Shapes window, which holds the stencils and their shapes.	shapes window stencils masters show hide pane
+window.stencil	Shows the shapes of one stencil in the Shapes window.	stencil show shapes switch
+shapes.openStencil	Opens a stencil file and shows its shapes.	open stencil file shapes masters
+shapes.closeStencil	Closes the stencil. Choose More Shapes to reopen a built-in stencil, including when the list is empty.	close stencil remove list
+shapes.moveStencil	Moves a stencil up or down in the title list of the Shapes window.	reorder move stencil up down order
+shapes.insertSelected	Inserts up to 256 selected shapes in the middle of the view in one undo step.	insert place selected shapes masters keyboard
+shapes.search	Searches every stencil for shapes whose names or search words hold the words.	search find shapes stencils
+stencil.add_quick	Adds a shape to its stencil's Quick Shapes, above the line.	quick shapes add favourite
+stencil.remove_quick	Moves a shape back below the line, out of the Quick Shapes.	quick shapes remove
+stencil.reset	Gives a stencil its first Quick Shapes again.	reset stencil quick shapes
+window.shapesFloat	Floats the Shapes window over the drawing, or docks it at the left.	float dock shapes window pane
+window.shapesTips	Shows or hides the name under the pointer on shapes in the Shapes window.	screentips tooltips names shapes window
+TextTool	Click a blank part of the page or drag a box, then type at the blinking caret. Leaving the box empty discards it.	text box type label insert caret
+text.box	Adds a text box centred at a place on the page, with a size and its text.	text box add insert label
+shape.set_text	Sets the text of a shape, or replaces a range of its characters, keeping the rest of its formatting.	text label type edit characters

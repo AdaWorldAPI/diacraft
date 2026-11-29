@@ -41,7 +41,7 @@ fn no_formula_and_no_text_crosses() {
         <x:Foreign xmlns:x="urn:SECRETNS">SECRETFOREIGN</x:Foreign></Shape>"##;
     let bytes = VsdxBuilder::new()
         .app("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>SECRETAPP</Application><Company>SECRETCOMPANY</Company></Properties>")
-        .core("<cp:coreProperties xmlns:cp=\"urn:x\" xmlns:dc=\"urn:y\"><dc:title>SECRETTITLE</dc:title><dc:creator>SECRETAUTHOR</dc:creator></cp:coreProperties>")
+        .core("<cp:coreProperties xmlns:cp=\"urn:x\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>SECRETTITLE</dc:title><dc:creator>SECRETAUTHOR</dc:creator></cp:coreProperties>")
         .master(MasterSpec::new(1, "SECRETMASTER").shapes(r#"<Shape ID="4"><Cell N="SECRETM" V="SECRETMV" F="SECRETMF()"/></Shape>"#))
         .page(PageSpec::new(1, "SECRETPAGE").shapes(shape_xml).sheet(r#"<Cell N="SECRETPAGECELL" V="SECRETPV" F="1+1"/>"#))
         .more_styles(r#"<StyleSheet ID="9" Name="SECRETSTYLE" NameU="SECRETSTYLEU"><Cell N="SECRETSC" V="SECRETSV" F="SECRETSF()"/></StyleSheet>"#)

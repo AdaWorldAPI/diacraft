@@ -489,6 +489,8 @@ impl DiacraftApp {
     pub(crate) fn drawing_replaced(&mut self) {
         self.ui.generation = self.ui.generation.wrapping_add(1);
         self.forget_save_questions();
+        // The card of an import was about the drawing that is gone.
+        self.forget_import_note();
         self.forget_edits();
         self.ui.panes.size = Default::default();
         self.ui.panes.pan_zoom.forget_picture();

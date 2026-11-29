@@ -57,6 +57,8 @@ mimalloc = { workspace = true }
 # asked about (`main.rs`). winit's own trait for it; the version is the one eframe uses.
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { workspace = true }
+# The user's system preference for double-clicks in a window's title bar.
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSUserDefaults", "std"] }
 
 [dev-dependencies]
 # The live window test (`tests/it/window.rs`) reads the screenshot it asks for.

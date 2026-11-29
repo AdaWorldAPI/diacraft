@@ -49,7 +49,8 @@ pub fn make(args: &ExportArgs) -> Result<(Value, Option<&'static str>), Failure>
     let bytes = read_file(Path::new(&args.file), max).map_err(|e| Failure::Message(format!("cannot read the drawing: {e}")))?;
     let cannot = |e: &dyn std::fmt::Display| Failure::Message(format!("cannot open the drawing: {}", shown(&e.to_string(), MOST_SHOWN)));
     // The file's own bytes decide, as for `file.open`, and in its order: a `.diacraft` file is read by its own reader (within what the process leaves of the memory budget), then an
-    // OpenDocument drawing, then a VSDX package.
+    // OpenDocument drawing, then a draw.io file (finished as `file.open` finishes it), then a VSDX package.
+    let name = Path::new(&args.file).file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let (doc, input) = if diacraft_engine::nativefile::sniff(&bytes).is_some() {
         let limits = diacraft_engine::nativefile::Limits::beside(diacraft_engine::memory::held());
         let read = diacraft_engine::nativefile::read_native(&bytes, &limits).map_err(|e| cannot(&e))?;
@@ -57,10 +58,13 @@ pub fn make(args: &ExportArgs) -> Result<(Value, Option<&'static str>), Failure>
     } else if diacraft_odg::sniff(&bytes).is_some() {
         let (doc, _report) = diacraft_engine::odgfile::read_odg(&bytes, &diacraft_odg::Limits::default()).map_err(|e| cannot(&e))?;
         (doc, Some("odg"))
+    } else if let Some((doc, _imported)) = diacraft_engine::drawiofile::read_unattended(&bytes, name).map_err(|e| cannot(&e))? {
+        (doc, Some("drawio"))
     } else {
         let (doc, report) = diacraft_vsdx::read(&bytes, &limits).map_err(|e| cannot(&e))?;
         (doc, report.variant.map(|variant| variant.extension()))
     };
+    drop(bytes);
     let count = doc.pages.len();
     // A page that is not asked for is the first one that is not a background: a file lists its background pages first, and the picture of a drawing is not the picture of its frame. `--page N`
     // is the page's place in the drawing as the file lists it, so `--page 1` is the background page such a file lists first.

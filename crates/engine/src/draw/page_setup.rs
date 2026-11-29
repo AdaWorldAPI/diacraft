@@ -210,12 +210,12 @@ pub(crate) fn geometry(doc: &Document, reader: &Reader<'_>, page: u32) -> Result
     Ok(Geometry { width, height, k, paper })
 }
 
-/// The unit a cell shows in, or empty.
+/// The unit a cell shows in, or empty: the `U` of the cell that holds its value, or, for a formula with no saved value, of the cell that holds the formula.
 fn unit_of(reader: &Reader<'_>, sheet: &SheetRef, name: &str) -> String {
     reader
         .resolver()
         .resolve(sheet, &CellAddr::direct(name))
-        .and_then(|found| found.value.cell.and_then(|c| c.unit.as_deref().map(str::to_owned)))
+        .and_then(|found| found.value.cell.or(found.formula.cell).and_then(|c| c.unit.as_deref().map(str::to_owned)))
         .unwrap_or_default()
 }
 

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use diacraft_doc::{Document, Page};
 
 /// The element a page of the document came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageSource {
     /// The `draw:page` with this ordinal among the drawing's pages, from 0.
     Page(usize),
@@ -36,6 +36,8 @@ pub struct PageShapes {
     pub source: PageSource,
     /// The ordinal of each modelled shape's element, by the shape's `ID`.
     ordinals: HashMap<u32, u32>,
+    /// Group element ordinals with a member carrying evidence of its formula-controlled native position.
+    pub(crate) marked_groups: std::collections::HashSet<u32>,
     /// The ordinals of the elements kept unmodelled, in document order.
     kept: Vec<u32>,
     /// Drawing shape elements numbered on the page.
@@ -98,6 +100,7 @@ impl Eq for SavedPage {}
 impl PageShapes {
     pub(crate) fn new(source: PageSource) -> PageShapes {
         PageShapes {
+            marked_groups: Default::default(),
             source,
             ordinals: HashMap::new(),
             kept: Vec::new(),
@@ -182,6 +185,7 @@ impl PageShapes {
     /// shape elements the page holds, and the high-water mark (which a deleted shape's `ID` stays in, so that it is not given out again).
     pub(crate) fn from_parts(source: PageSource, ordinals: HashMap<u32, u32>, kept: Vec<u32>, elements: u32, high_water: u32) -> PageShapes {
         PageShapes {
+            marked_groups: Default::default(),
             source,
             ordinals,
             kept,

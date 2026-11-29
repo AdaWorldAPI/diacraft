@@ -1,8 +1,8 @@
 //! After an edit: recalculate what it changed through `calc`, then route again the connectors it moved.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use diacraft_calc::{Budget, Changes, PageNames};
+use diacraft_calc::{Budget, Changes, PageNames, PartNames};
 use diacraft_doc::{CellAddr, Document, Lookup, Owner, Resolver, SectionKey, ShapeRef, SheetRef, Value};
 
 use crate::calc_index::{changes_between, commit_changed};
@@ -208,16 +208,20 @@ pub(crate) fn route_recalculated(doc: &mut Document, was: &Document, page: u32) 
 /// refused, as a recalculation that passes its budget is.
 pub(crate) fn route_recalculated_pages(doc: &mut Document, was: &Document) -> Result<(), Problem> {
     let _call = CallScope::enter();
+    let pages = changed_pages(was, doc);
+    // A budget is handed out only where a page was changed.
+    if pages.is_empty() {
+        return Ok(());
+    }
     let mut steps = Budget::DEFAULT_STEPS;
     note_granted(steps);
-    let pages = changed_pages(was, doc);
     route_recalculated_on_within(doc, was, &pages, &mut steps)
 }
 
 /// [`route_recalculated_within`] for each of `pages`, **one after the other within the same `steps`**: each takes its own off what is left, so that the pages together pass what one page
-/// may and not what each of them may. **The commits the routings make draw on the same budget** ([`crate::calc_index::SharedSteps`]: a routing that runs out of steps is no error of its own, it
-/// leaves the routes as they were, so the steps it took are taken off by the commit and not by the routing), and a call that has spent them is refused in the words of a recalculation that
-/// passes its budget: at the next page that has a shape to route, or at the end of the last.
+/// may and not what each of them may. **Every commit of the call draws on the same budget** ([`crate::calc_index::SharedSteps`], which holds the commits that are not handed `steps` too). A
+/// routing that runs out of steps while it works out what reads its routes is no error of its own, and what it took is spent; a call that has spent them all is refused in the words of a
+/// recalculation that passes its budget: at the next page that has a shape to route, or at the end of the last.
 pub(crate) fn route_recalculated_on_within(doc: &mut Document, was: &Document, pages: &[u32], steps: &mut u64) -> Result<(), Problem> {
     let _shared = crate::calc_index::SharedSteps::enter(*steps);
     // The cells the readers of the pages work out (an end that holds a formula and no saved value) draw on one budget for the call too, and not the 8 million each reader has.
@@ -269,7 +273,7 @@ fn route_after_sharing(
     steps: &mut u64,
 ) -> Result<(), Problem> {
     let limit = EDIT.with(|edit| edit.borrow().as_ref().map(|edit| edit.tries)).unwrap_or(MAX_ROUTED_PER_EDIT);
-    let rerouted = route_after_within(doc, before, page, touched, extra, forced, Routing { steps, limit, strict: false })?;
+    let rerouted = route_after_within(doc, before, page, touched, extra, forced, Routing { steps, limit, strict: false, anchors: None })?;
     EDIT.with(|edit| {
         if let Some(edit) = edit.borrow_mut().as_mut() {
             edit.tries = edit.tries.saturating_sub(rerouted.attempted);
@@ -432,6 +436,9 @@ pub(super) struct Routing<'a> {
     pub steps: &'a mut u64,
     pub limit: usize,
     pub strict: bool,
+    /// Where the own label of a connector is to sit along its new route, by the connector's `ID`: an import's (`route_imported`). A connector with no entry has its label put on the
+    /// middle leg of its route, as every connector DiaCraft routes does.
+    pub anchors: Option<&'a HashMap<u32, label::Anchored>>,
 }
 
 /// What [`route_after_within`] did: the connectors the edit moved that it did not route again because `limit` was reached (a refit of a group says them),
@@ -441,10 +448,13 @@ pub(super) struct Routing<'a> {
 pub(super) struct Rerouted {
     pub left: Vec<u32>,
     pub attempted: usize,
+    /// How many of the connectors tried came back with a route that was written.
+    pub routed: usize,
 }
 
-/// [`route_after`] within what `routing` allows: the recalculations it makes take their steps off, a budget that runs out is the refusal in words, and past
-/// `limit` attempts the connectors that are left, which the edit moved and which are not routed again, are returned with the count of the attempts.
+/// [`route_after`] within what `routing` allows: the recalculations it makes take their steps off, **whether or not they finish** (a call that routes again has only what the steps before it left), a
+/// budget that runs out is the refusal in words, except while what reads the new routes is worked out and `strict` is not set, and past `limit` attempts the connectors that are left, which the
+/// edit moved and which are not routed again, are returned with the count of the attempts.
 pub(super) fn route_after_within(
     doc: &mut Document,
     before: &Document,
@@ -454,7 +464,7 @@ pub(super) fn route_after_within(
     forced: &[u32],
     routing: Routing<'_>,
 ) -> Result<Rerouted, Problem> {
-    let Routing { steps, limit, strict } = routing;
+    let Routing { steps, limit, strict, anchors } = routing;
     let _call = CallScope::enter();
     // The shapes changed are found in one walk of the page, and the connectors linked to them and the shapes those are glued to in one more: not a search
     // each, which was a walk of the page each (the re-review: a guide that carries a thousand shapes puts them all here).
@@ -509,7 +519,10 @@ pub(super) fn route_after_within(
                 Fate::Route => plan_route(&reader, page, next.id, at, next.check, &mut index, &located)?,
             };
             if let Some(plan) = planned {
-                labels.extend(label::writes_for(&reader, &plan.at, &plan.routed, plan.routed.ours));
+                match anchors.and_then(|held| held.get(&plan.id)) {
+                    Some(anchor) => labels.extend(label::anchored_writes(&reader, &plan.at, &plan.routed, anchor)),
+                    None => labels.extend(label::writes_for(&reader, &plan.at, &plan.routed, plan.routed.ours)),
+                }
                 plans.push(plan);
             }
         }
@@ -518,34 +531,82 @@ pub(super) fn route_after_within(
     let routable_cells = write_planned(doc, page, &mut plans)?;
     let mut label_cells: Vec<(SheetRef, CellAddr)> = labels.iter().map(|(sheet, write)| (sheet.clone(), write.addr.clone())).collect();
     label::write(doc, labels)?;
+    crate::drawiofile::room::observe(doc)?;
     // The cells that made a connector of ours one the VSDX application routes are worked out with the labels: a formula may read them.
     label_cells.extend(routable_cells);
     let routed_ids: Vec<u32> = plans.iter().map(|plan| plan.id).collect();
     note_routed(routed_ids.len());
     // The jumps of the connectors routed and of those they cross.
     if !routed_ids.is_empty() {
-        jumps::refresh(doc, before, page, &routed_ids, false)?;
+        let hopped = jumps::rewrite(doc, before, page, &routed_ids, false)?;
+        crate::drawiofile::room::observe(doc)?;
         // The routes are written after the recalculation of the edit, so what reads one (a shape tied to it by `POINTALONGPATH`, a text that shows its length) is worked out again now,
-        // with what reads the label cells that were written: the drawing holds what a full evaluation gives, and the shape follows the route in the edit that moved it.
-        // Past the steps the edit has left it is no refusal of the edit (a refit of a group, which is strict, refuses): what reads a route holds what it held, as it did before it was worked out here.
-        match recalculate_routes(doc, page, &plans, label_cells, steps) {
+        // with what reads the label cells that were written and the routes the jumps wrote, in one commit within the steps the call has: the drawing holds what a full evaluation gives, and
+        // the shape follows the route in the edit that moved it. Past the steps left it is no refusal of the edit (a refit of a group, which is strict, refuses): what was not
+        // reached holds what it held, as it did before it was worked out here, and the steps taken are spent.
+        match recalculate_routes(doc, page, &plans, hopped, label_cells, steps) {
             Err(problem) if strict => return Err(problem),
             Ok(()) | Err(_) => {}
         }
     }
-    Ok(Rerouted { left, attempted })
+    Ok(Rerouted { left, attempted, routed: routed_ids.len() })
 }
 
-/// The cells that read the routes of `plans` (any cell of each connector's first `Geometry` section, which was written whole: the cells that read the whole path and those that read one
-/// row's `X`, the rows the route gained and the ones it lost) and the cells in `cells` (the label cells that were written with them), and what reads those, worked out within the
-/// `steps` left, which it takes its own off.
-fn recalculate_routes(doc: &mut Document, page: u32, plans: &[Planned], cells: Vec<(SheetRef, CellAddr)>, steps: &mut u64) -> Result<(), Problem> {
-    let sections = plans.iter().map(|plan| (SheetRef::Shape(plan.at.clone()), SectionKey::new("Geometry", Some(0)))).collect();
+/// What the routing of an import did on a page: the connectors tried, and how many of them were given a route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Imported {
+    pub attempted: usize,
+    pub routed: usize,
+}
+
+/// **The routing of an import** (the design's 5.3): the connectors `forced` on page `page` are routed as `connector.reset` routes them (their ends placed where the engine's rule
+/// puts them, the route makes, the cells that read the routes worked out again), within the `steps` left, which it takes its own off. The own label of a connector in `anchors`
+/// is put where the file puts it along the new route, and not on the middle leg. The page is as it was where this refuses. The caller says how many connectors it may route: `forced` is
+/// all of them, and none is left to a limit here.
+pub(crate) fn route_imported(
+    doc: &mut Document,
+    page: u32,
+    forced: &[u32],
+    anchors: &HashMap<u32, label::Anchored>,
+    steps: &mut u64,
+) -> Result<Imported, Problem> {
+    require_page(doc, page)?;
+    // The drawing as the import found it: a clone shares what it holds, and it is what the ends that move are compared with.
+    let before = doc.clone();
+    let _snapshot = crate::drawiofile::room::snapshot(&before);
+    let routing = Routing { steps, limit: forced.len(), strict: false, anchors: Some(anchors) };
+    match route_after_within(doc, &before, page, &[], &[], forced, routing) {
+        Ok(done) => Ok(Imported { attempted: done.attempted, routed: done.routed }),
+        Err(problem) => {
+            *doc = before;
+            Err(problem)
+        }
+    }
+}
+
+/// The cells that read the routes of `plans` and of the connectors `hopped`, whose routes the jump pass wrote (any cell of each connector's first `Geometry` section, which was written
+/// whole: the cells that read the whole path and those that read one row's `X`, the rows the route gained and the ones it lost) and the cells in `cells` (the label cells that were written
+/// with them), and what reads those, worked out within the `steps` left, which it takes its own off.
+fn recalculate_routes(
+    doc: &mut Document,
+    page: u32,
+    plans: &[Planned],
+    hopped: Vec<ShapeRef>,
+    cells: Vec<(SheetRef, CellAddr)>,
+    steps: &mut u64,
+) -> Result<(), Problem> {
+    // A connector the command routed that was given a jump is in both lists, and its route is listed once.
+    let mut listed: HashSet<ShapeRef> = HashSet::new();
+    let sections = plans
+        .iter()
+        .map(|plan| plan.at.clone())
+        .chain(hopped)
+        .filter(|at| listed.insert(at.clone()))
+        .map(|at| (SheetRef::Shape(at), SectionKey::new("Geometry", Some(0))))
+        .collect();
     // Nothing may read them: a page that no cell reads a route on is not worked out, and the edit made the one commit it made.
     let changes = Changes { cells, sections, only_if_read: true, ..Changes::default() };
-    let used = commit_within(doc, page, &changes, *steps)?;
-    *steps = steps.saturating_sub(used);
-    Ok(())
+    commit_within(doc, page, &changes, steps)
 }
 
 // How many connectors a call routed, for the tests that hold a refit to a count. Not kept outside tests.
@@ -624,9 +685,34 @@ pub fn settle_pages(doc: &mut Document, before: &Document) -> Result<(), Problem
     })
 }
 
-/// [`settle_text`] within `steps` of the evaluator, **the routing of the pages it reached included**: → the steps it took. A budget that runs out is the refusal [`commit_within`] gives. The fields of a
-/// reached page are refreshed by this, so that what their texts' commits take comes off the budget the routing of the pages the first commit reached shares.
-pub(super) fn settle_text_within(doc: &mut Document, page: u32, at: &ShapeRef, steps: u64) -> Result<u64, Problem> {
+/// After a command gave masters or styles other names (one renamed, added or taken away: a drop that brings a master, a paste that brings one, the `Theme` style made): the cells whose
+/// formulas read those names are worked out in one commit, in the budget of the evaluator, and **the connectors glued to the shapes of every page they moved are routed again** (
+/// gap F40). `before` is the document as the command found it: what was given another reading is found by comparing the lists of masters and styles ([`PartNames::between`]), which costs a
+/// comparison by pointer of each for a change that gave nothing another reading, and nothing is worked out for such a change. A commit the budget does not cover refuses the command, in words,
+/// with nothing changed.
+pub(crate) fn settle_part_names(doc: &mut Document, before: &Document) -> Result<(), Problem> {
+    let names = PartNames::between(before, doc);
+    if names.is_empty() {
+        return Ok(());
+    }
+    // As for the pages ([`settle_pages`]): the page of the commit is only the one its graph is made for.
+    let Some(first) = doc.pages.iter().next().map(|p| p.id) else { return Ok(()) };
+    let changes = Changes { part_names: names, ..Changes::default() };
+    commit_routing(doc, first, &changes, None).map_err(|problem| {
+        if problem.bad_params || !problem.message.contains("too large to recalculate") {
+            return problem;
+        }
+        Problem::failed(format!(
+            "the cells that read masters and styles by name are too large to work out again after this change (they share {} steps of the evaluator): nothing was changed",
+            Budget::DEFAULT_STEPS
+        ))
+    })
+}
+
+/// [`settle_text`] within `steps` of the evaluator, **the routing of the pages it reached included**, which it takes what it took off, whether or not it finished. A budget that runs out is the
+/// refusal [`commit_within`] gives. The fields of a reached page are refreshed by this, so that what their texts' commits take comes off the budget the routing of the pages the first commit
+/// reached shares.
+pub(super) fn settle_text_within(doc: &mut Document, page: u32, at: &ShapeRef, steps: &mut u64) -> Result<(), Problem> {
     require_page(doc, page)?;
     let changes = Changes { cells: vec![(SheetRef::Shape(at.clone()), CellAddr::direct("TheText"))], ..Changes::default() };
     commit_within(doc, page, &changes, steps)
@@ -683,9 +769,9 @@ pub(super) fn settle_kept(doc: &mut Document, page: u32, changes: &Changes) -> R
     commit(doc, page, changes)
 }
 
-/// [`settle_kept`] within `steps` of the evaluator's budget (the memory is the default): the caller shares one budget among many commits and takes from it what
-/// each used. → the steps this one took. A budget that runs out is the refusal [`commit`] gives.
-pub(super) fn settle_kept_within(doc: &mut Document, page: u32, changes: &Changes, steps: u64) -> Result<u64, Problem> {
+/// [`settle_kept`] within `steps` of the evaluator's budget (the memory is the default): the caller shares one budget among many commits, and each takes what it used off, whether or not it
+/// finished. A budget that runs out is the refusal [`commit`] gives.
+pub(super) fn settle_kept_within(doc: &mut Document, page: u32, changes: &Changes, steps: &mut u64) -> Result<(), Problem> {
     require_page(doc, page)?;
     crate::snap::hold::release_broken(doc, page, changes.cells.as_slice())?;
     commit_within(doc, page, changes, steps)
@@ -710,24 +796,29 @@ pub(super) fn recalculate_sections(
     commit(doc, page, &Changes { cells, sections, only_if_read: true, ..Changes::default() })
 }
 
-/// The commit of `changes` within `steps`: → the steps it took, **the routing of the connectors of the pages it reached included** (the commits a refit of a group and the placing of a
-/// glued end make reached the pages that read what they wrote, and left their connectors where they were), which takes its steps from the same budget.
-fn commit_within(doc: &mut Document, page: u32, changes: &Changes, steps: u64) -> Result<u64, Problem> {
+/// The commit of `changes` within `steps`, **the routing of the connectors of the pages it reached included** (the commits a refit of a group and the placing of a
+/// glued end make reached the pages that read what they wrote, and left their connectors where they were), which takes its steps from the same budget. **What it takes comes off `steps` whether
+/// or not it finishes**: after a commit that passed its budget the call has only what that commit did not take.
+fn commit_within(doc: &mut Document, page: u32, changes: &Changes, steps: &mut u64) -> Result<(), Problem> {
     let _call = CallScope::enter();
     // A drawing of one page has no other page for a commit to reach, and keeps no copy of the document for it.
     let was = (doc.pages.len() >= 2).then(|| doc.clone());
-    let budget = Budget { steps, bytes: Budget::DEFAULT_BYTES };
+    crate::drawiofile::room::observe(doc)?;
+    let _snapshot = was.as_ref().and_then(crate::drawiofile::room::snapshot);
+    let budget = Budget { steps: *steps, bytes: Budget::DEFAULT_BYTES };
     let report = commit_changed(doc, &budget, crate::measure::eval_options(), page, changes);
+    *steps = steps.saturating_sub(report.stats.steps);
+    crate::drawiofile::room::observe(doc)?;
     if report.budget_exhausted || report.memory_exhausted {
         return Err(Problem::failed("the page is too large to recalculate"));
     }
-    let mut used = report.stats.steps;
-    if let Some(was) = was {
-        let mut left = steps.saturating_sub(used);
-        route_reached_within(doc, &was, Some(page), &mut left)?;
-        used = steps.saturating_sub(left);
+    match was {
+        Some(was) => {
+            let reached = reached_pages(&was, doc, Some(page));
+            route_reached_within(doc, &was, reached, steps)
+        }
+        None => Ok(()),
     }
-    Ok(used)
 }
 
 /// The recalculation of what the edit changed, compared with `before`.
@@ -739,9 +830,7 @@ fn recalculate(doc: &mut Document, before: &Document, page: u32) -> Result<(), P
 /// [`recalculate`] within the `steps` left, which it takes its own off.
 fn recalculate_within(doc: &mut Document, before: &Document, page: u32, steps: &mut u64) -> Result<(), Problem> {
     let changes = changes_between(before, doc, page);
-    let used = commit_within(doc, page, &changes, *steps)?;
-    *steps = steps.saturating_sub(used);
-    Ok(())
+    commit_within(doc, page, &changes, steps)
 }
 
 /// The recalculation of the cells `changes` names and what reads them, **and the routing of the connectors glued to the shapes of the other pages that it moved**: this is the settle step
@@ -754,20 +843,21 @@ pub(crate) fn commit(doc: &mut Document, page: u32, changes: &Changes) -> Result
 /// [`commit`] that leaves the routes of the page `own` to the caller (`None`: of no page): the connectors of every other page the commit worked a cell out on are routed again.
 fn commit_routing(doc: &mut Document, page: u32, changes: &Changes, own: Option<u32>) -> Result<(), Problem> {
     let _call = CallScope::enter();
-    // A drawing of one page has no other page for a commit to reach, and keeps no copy of the document for it.
-    let was = (doc.pages.len() >= 2).then(|| doc.clone());
+    // Only a caller that handles the sole page itself can skip the comparison after the commit.
+    let was = (own.is_none() || doc.pages.len() >= 2).then(|| doc.clone());
     let report = commit_changed(doc, &Budget::default(), crate::measure::eval_options(), page, changes);
     if report.budget_exhausted || report.memory_exhausted {
         return Err(Problem::failed("the page is too large to recalculate"));
     }
-    match was {
-        Some(was) => {
-            let mut steps = Budget::DEFAULT_STEPS;
-            note_granted(steps);
-            route_reached_within(doc, &was, own, &mut steps)
-        }
-        None => Ok(()),
+    let Some(was) = was else { return Ok(()) };
+    let reached = reached_pages(&was, doc, own);
+    // A budget is handed out only where a page is reached.
+    if reached.is_empty() {
+        return Ok(());
     }
+    let mut steps = Budget::DEFAULT_STEPS;
+    note_granted(steps);
+    route_reached_within(doc, &was, reached, &mut steps)
 }
 
 /// [`commit`] for a commit that has no page of its own to leave to its caller (the cells of the sheets no page holds, `unpaged::work_out`): the connectors of **every** page it reached are routed again.
@@ -775,15 +865,19 @@ pub(super) fn commit_reaching_all(doc: &mut Document, page: u32, changes: &Chang
     commit_routing(doc, page, changes, None)
 }
 
-/// After a commit: the connectors glued to a shape of a page other than `except` whose pose, size or outline cells the commit worked out are routed again, as after a change made to the
-/// shape itself, and **the fields in the text of the shapes of those pages whose cells the commit worked out are refreshed**, as those of the edited page are.
-/// `was` is the document before the commit. The pages are found by pointer (a page the commit did not write is the same allocation), and a page is compared with its own copy before, so the cost
-/// is what the commit wrote. **The pages share one budget of the evaluator's steps, `steps`** (a page of its own is `Budget::DEFAULT_STEPS`, and the pages a commit reached together are no more),
-/// each routing and each refresh of fields taking off what it used; once it is spent the commit is refused, as a recalculation that passes its budget is, and the tries are the edit's, shared with
-/// every other routing ([`MAX_ROUTED_PER_EDIT`]), as are the shapes whose fields are refreshed ([`super::fields::MAX_AUTO_SHAPES`] in all). **A routing or a refresh that is itself a commit that
-/// reaches pages** (a glued end placed, the text of a field worked out) routes the pages it reaches in its turn, to at most [`MAX_REACH_DEPTH`] deep.
-fn route_reached_within(doc: &mut Document, was: &Document, except: Option<u32>, steps: &mut u64) -> Result<(), Problem> {
-    let reached: Vec<u32> = changed_pages(was, doc).into_iter().filter(|id| Some(*id) != except).collect();
+/// The pages a commit reached: those other than `except` that differ from `was`, the document before it. They are found by pointer (a page the commit did not write is the same allocation).
+fn reached_pages(was: &Document, doc: &Document, except: Option<u32>) -> Vec<u32> {
+    changed_pages(was, doc).into_iter().filter(|id| Some(*id) != except).collect()
+}
+
+/// After a commit: the connectors glued to a shape of one of the pages `reached` ([`reached_pages`]) whose pose, size or outline cells the commit worked out are routed again, as after a change
+/// made to the shape itself, and **the fields in the text of the shapes of those pages whose cells the commit worked out are refreshed**, as those of the edited page are.
+/// `was` is the document before the commit. A page is compared with its own copy before, so the cost is what the commit wrote. **The pages share one budget of the evaluator's
+/// steps, `steps`** (a page of its own is `Budget::DEFAULT_STEPS`, and the pages a commit reached together are no more), each routing and each refresh of fields taking off what it used; once it
+/// is spent the commit is refused, as a recalculation that passes its budget is, and the tries are the edit's, shared with every other routing ([`MAX_ROUTED_PER_EDIT`]), as are the shapes whose
+/// fields are refreshed ([`super::fields::MAX_AUTO_SHAPES`] in all). **A routing or a refresh that is itself a commit that reaches pages** (a glued end placed, the text of a field worked out)
+/// routes the pages it reaches in its turn, to at most [`MAX_REACH_DEPTH`] deep.
+fn route_reached_within(doc: &mut Document, was: &Document, reached: Vec<u32>, steps: &mut u64) -> Result<(), Problem> {
     if reached.is_empty() {
         return Ok(());
     }
@@ -793,6 +887,7 @@ fn route_reached_within(doc: &mut Document, was: &Document, except: Option<u32>,
         )));
     };
     let base = comparison_base(was, doc);
+    let _snapshot = crate::drawiofile::room::snapshot(&base);
     for id in reached {
         let changes = changes_between(&base, doc, id);
         // A field shows what the cell it reads is now: the shapes of the page whose cells the commit worked out.
@@ -842,6 +937,12 @@ pub(crate) fn has_error(reader: &Reader<'_>, sheet: &diacraft_doc::SheetRef, nam
 }
 
 #[cfg(test)]
+mod budget_tests;
+
+#[cfg(test)]
+mod name_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -872,7 +973,7 @@ mod tests {
     }
 
     /// Page 1 ("One") holds shape 3, whose width the fields read; each of the `pages` pages after it holds a shape 10 with a field whose row reads that width through `Pages[One]!`.
-    fn pages_with_fields(pages: u32) -> Document {
+    pub(super) fn pages_with_fields(pages: u32) -> Document {
         use diacraft_doc::{RowKey, TextPart};
         use diacraft_testkit::build::{DocBuilder, PageBuilder, ShapeBuilder};
         let mut b = DocBuilder::new().page(1, PageBuilder::new().name("One").shape(ShapeBuilder::new(3).cell("Width", "5")));
@@ -891,7 +992,7 @@ mod tests {
     }
 
     /// The width of shape 3 written as 7, and what that changed on page 1.
-    fn written_width(doc: &mut Document) -> Changes {
+    pub(super) fn written_width(doc: &mut Document) -> Changes {
         use diacraft_doc::{CellEdit, Value, WriteOrigin};
         let at = ShapeRef::top(Owner::Page(1), 0);
         doc.write_cell(&SheetRef::Shape(at.clone()), &CellAddr::direct("Width"), CellEdit::Value(Value::from_text("7")), WriteOrigin::Drawing)
@@ -900,7 +1001,7 @@ mod tests {
     }
 
     /// The text of the field of shape 10 of page `page`.
-    fn field_text(doc: &Document, page: u32) -> String {
+    pub(super) fn field_text(doc: &Document, page: u32) -> String {
         let shape = doc.shape(&ShapeRef::top(Owner::Page(page), 0)).unwrap();
         shape
             .text
@@ -924,11 +1025,12 @@ mod tests {
         let mut doc = pages_with_fields(40);
         let changes = written_width(&mut doc);
         diacraft_calc::work::reset();
-        let used = commit_within(&mut doc, 1, &changes, Budget::DEFAULT_STEPS).unwrap();
-        let committed = diacraft_calc::work::steps();
+        let mut left = Budget::DEFAULT_STEPS;
+        commit_within(&mut doc, 1, &changes, &mut left).unwrap();
+        let (charged, committed) = (Budget::DEFAULT_STEPS - left, diacraft_calc::work::steps());
         assert_eq!(diacraft_calc::work::commits(), 41, "the commit of the write and one for the text of each field");
         assert_eq!(field_text(&doc, 41), "7", "the fields of the reached pages are refreshed");
-        assert!(used >= committed, "what the call reports ({used}) is at least what its commits took ({committed})");
+        assert!(charged >= committed, "what the call is charged ({charged}) is at least what its commits took ({committed})");
     }
 
     /// A budget the commit of the write fits and the fields of forty pages pass: **the call is refused in words, within the budget**, as a routing that passes it is.
@@ -937,15 +1039,19 @@ mod tests {
         let mut measured = pages_with_fields(40);
         let changes = written_width(&mut measured);
         diacraft_calc::work::reset();
-        commit_within(&mut measured, 1, &changes, Budget::DEFAULT_STEPS).unwrap();
+        let mut left = Budget::DEFAULT_STEPS;
+        commit_within(&mut measured, 1, &changes, &mut left).unwrap();
         // The steps of all the commits, the first and the forty after it: half of them is more than the first takes and less than all.
         let budget = diacraft_calc::work::steps() / 2;
         let mut doc = pages_with_fields(40);
         written_width(&mut doc);
         diacraft_calc::work::reset();
-        let refused = commit_within(&mut doc, 1, &changes, budget).unwrap_err();
+        let mut left = budget;
+        let refused = commit_within(&mut doc, 1, &changes, &mut left).unwrap_err();
         assert!(refused.message.contains("too large to recalculate"), "{}", refused.message);
-        assert!(diacraft_calc::work::steps() <= budget, "the commits took {} steps of {budget}", diacraft_calc::work::steps());
+        let (charged, committed) = (budget - left, diacraft_calc::work::steps());
+        assert!(committed <= budget, "the commits took {committed} steps of {budget}");
+        assert!(charged >= committed, "a refused call is charged ({charged}) what its commits took ({committed})");
     }
 
     /// The outermost call of a thread outside an edit gives the allowance, and a call inside it does not give it again.

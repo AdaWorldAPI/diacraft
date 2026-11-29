@@ -438,6 +438,8 @@ impl<'p> Reader<'p> {
         self.read_properties(&root_rels, &mut doc)?;
         self.read_windows(&doc_rels)?;
         self.read_diacraft(&doc_rels, &mut doc)?;
+        // After DiaCraft's record has been judged: a file with none is read by its anchors (`comments.rs`).
+        crate::comments::finish_threads(&mut doc.comments);
         self.read_held(&mut doc)?;
         Ok(doc)
     }

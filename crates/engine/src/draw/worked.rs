@@ -256,6 +256,11 @@ impl<'a> Worked<'a> {
         }
     }
 
+    /// The document this reader reads.
+    pub fn document(&self) -> &'a Document {
+        self.doc
+    }
+
     /// The number the cell at `addr` of `sheet` holds, found through `res`: its saved value, or for a cell that holds a formula and no value saved anywhere on the way to it what the
     /// formula works out to. `None` for a cell that is found nowhere, that holds no number, and one whose formula gives none.
     pub fn number_at(&self, res: &Resolver<'_>, sheet: &SheetRef, addr: &CellAddr) -> Option<f64> {

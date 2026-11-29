@@ -9,6 +9,7 @@
 //! - [`logging`]: the logger, with its rotating, size-limited log file.
 //! - [`marker`]: what a start remembers about graphics tests that never returned (a driver that crashes or blocks), so that the next start leaves that adapter out.
 //! - [`printing`]: the system's printers and the jobs sent to them, over `craft-print`.
+//! - [`sentinel`]: the mark a start leaves until its window is ready, and the report of an earlier start that crashed or hung before that.
 //! - [`startup`]: the one font database and the first drawing, before any command.
 //!
 //! `main.rs` wires them to `eframe`: it starts the logger, reads the command line, starts the control
@@ -25,4 +26,5 @@ pub mod graphics;
 pub mod logging;
 pub mod marker;
 pub mod printing;
+pub mod sentinel;
 pub mod startup;

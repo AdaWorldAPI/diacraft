@@ -109,12 +109,83 @@ pub(crate) fn writes_for(reader: &Reader<'_>, at: &ShapeRef, routed: &Routed, ou
             put(name, CellEdit::Value(Value::from_text(&number_text(half))));
         }
     }
-    let background = reader
-        .resolver()
-        .resolve(&sheet, &CellAddr::direct("TextBkgnd"))
-        .and_then(|f| f.value.cell.and_then(|c| c.value.as_ref().map(|v| v.text().to_owned())));
+    // A background that is a formula and no saved value is what the formula works out to, so one that paints is kept and not written over.
+    let addr = CellAddr::direct("TextBkgnd");
+    let background = reader.resolver().resolve(&sheet, &addr).and_then(|found| reader.worked().text_of(&sheet, &addr, &found));
     if paints_nothing(background.as_deref()) {
         put("TextBkgnd", CellEdit::Value(Value::from_text(LABEL_BACKGROUND)));
+    }
+    writes
+}
+
+/// How many of draw.io's pixels make an inch: a label's distance along a route is a whole number of them (the mapping spec).
+const PX_PER_INCH: f64 = 100.0;
+
+/// Where the own label of an imported connector sits along its route (the design's 5.3; `Report::to_route`'s `Anchor`): the share `t` of the way's length (0 to 1), the distance
+/// `d` to the **left** of the way's direction in inches, and `offset`, added on the page after, in inches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Anchored {
+    pub t: f64,
+    pub d: f64,
+    pub offset: P,
+}
+
+/// The point of the polyline `points` that `anchor` names, and nothing for a route with no point. The distance along is `t` of the length **rounded to a whole px**, as the reader puts a
+/// label where the file does; the point is `d` to the left of the leg that holds it, then `offset`. A route of no length has its label at its first point; a number that is not
+/// finite is 0, and `t` is 0.5.
+pub(crate) fn anchored_point(points: &[P], anchor: &Anchored) -> Option<P> {
+    let first = *points.first()?;
+    let legs: Vec<(P, P, f64)> = points
+        .windows(2)
+        .filter_map(|w| Some((*w.first()?, *w.get(1)?)))
+        .map(|(a, b)| (a, b, (b.0 - a.0).hypot(b.1 - a.1)))
+        .filter(|leg| leg.2 > 0.0)
+        .collect();
+    let total: f64 = legs.iter().map(|leg| leg.2).sum();
+    let t = if anchor.t.is_finite() { anchor.t.clamp(0.0, 1.0) } else { 0.5 };
+    let wanted = ((t * total * PX_PER_INCH).round() / PX_PER_INCH).clamp(0.0, total);
+    // The first leg that reaches `wanted` holds the place (the corner between two belongs to the leg that ends there, and the start to the first). Every leg has a length.
+    let mut walked = 0.0;
+    let mut placed: Option<(P, P)> = None;
+    for (a, b, len) in &legs {
+        if walked + len >= wanted {
+            let f = ((wanted - walked) / len).clamp(0.0, 1.0);
+            placed = Some(((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f), ((b.0 - a.0) / len, (b.1 - a.1) / len)));
+            break;
+        }
+        walked += len;
+    }
+    let ((x, y), direction) = placed.unwrap_or((first, (0.0, 0.0)));
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let (d, ox, oy) = (finite(anchor.d), finite(anchor.offset.0), finite(anchor.offset.1));
+    // The left of the way, for a page whose y runs up: the direction turned a quarter the other way round.
+    Some((x - direction.1 * d + ox, y + direction.0 * d + oy))
+}
+
+/// The cells the own label of the connector at `at` is given at its anchor along `routed`: `TxtPinX` and `TxtPinY`, the point `anchor` names in the connector's own frame, and
+/// `TxtAngle`, which keeps the text upright. **Nothing else is written**: the block's size, its pin's place in it and its background are what the file says (an import's `TxtLocPinX` is
+/// a formula of `TxtWidth`, and a label the file gave no background gets none, where gives white). None for a route with no point.
+pub(crate) fn anchored_writes(reader: &Reader<'_>, at: &ShapeRef, routed: &Routed, anchor: &Anchored) -> Vec<(SheetRef, CellWrite)> {
+    let Some(place) = anchored_point(&routed.points, anchor) else { return Vec::new() };
+    let sheet = SheetRef::Shape(at.clone());
+    let local = routed.pose.down(place);
+    let wanted = [
+        ("TxtPinX", local.0, false),
+        ("TxtPinY", local.1, false),
+        ("TxtAngle", upright(routed.pose.angle, routed.pose.flip_x != routed.pose.flip_y), true),
+    ];
+    let mut writes: Vec<(SheetRef, CellWrite)> = Vec::new();
+    for (name, value, angle) in wanted {
+        let held = reader.number(&sheet, name);
+        let differs = if angle { wrapped(held - value).abs() > SAME } else { (held - value).abs() > SAME };
+        if value.is_finite() && differs {
+            let write = CellWrite {
+                addr: CellAddr::direct(name),
+                edit: CellEdit::Value(Value::from_text(&number_text(value))),
+                origin: WriteOrigin::Drawing,
+            };
+            writes.push((sheet.clone(), write));
+        }
     }
     writes
 }
@@ -170,6 +241,54 @@ mod tests {
         assert!((upright(0.5, true) - 0.5).abs() < 1e-12);
         // Brought into range: minus three quarters of a turn is a quarter turn the other way.
         assert!((upright(-3.0 * std::f64::consts::FRAC_PI_2, false) + std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+    }
+
+    fn anchor(t: f64, d: f64, offset: P) -> Anchored {
+        Anchored { t, d, offset }
+    }
+
+    #[test]
+    fn an_anchor_is_a_share_along_the_way_and_a_distance_to_the_left_of_it_and_then_an_offset() {
+        // A way east of four inches: half along, a tenth of an inch to the left, which is north on a page whose y runs up.
+        let east = [(0.0, 0.0), (4.0, 0.0)];
+        assert!(near(anchored_point(&east, &anchor(0.5, 0.1, (0.0, 0.0))), (2.0, 0.1)));
+        // Drawn the other way the same share is the same place and the left of the way is south.
+        let west = [(4.0, 0.0), (0.0, 0.0)];
+        assert!(near(anchored_point(&west, &anchor(0.25, 0.1, (0.0, 0.0))), (3.0, -0.1)));
+        // The offset is added on the page, whatever the way's direction.
+        assert!(near(anchored_point(&east, &anchor(0.0, 0.0, (0.2, -0.05))), (0.2, -0.05)));
+        // A bent way of two inches: three quarters along is half way up the second leg, and the left of a way going up is west.
+        let bent = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)];
+        assert!(near(anchored_point(&bent, &anchor(0.75, 0.1, (0.0, 0.0))), (0.9, 0.5)));
+        // The corner belongs to the leg that ends there: the share a half of the bent way is the corner, seen from the first leg, going east.
+        assert!(near(anchored_point(&bent, &anchor(0.5, 0.1, (0.0, 0.0))), (1.0, 0.1)));
+    }
+
+    #[test]
+    fn the_distance_along_is_a_whole_px_of_a_hundred_to_the_inch() {
+        // 2.236 inches is 223.6 px, half of it 111.8 px, which draw.io rounds to 112 px: 1.12 inches, and not 1.118.
+        let way = [(0.0, 0.0), (2.236, 0.0)];
+        assert!(near(anchored_point(&way, &anchor(0.5, 0.0, (0.0, 0.0))), (1.12, 0.0)));
+    }
+
+    #[test]
+    fn a_share_out_of_range_or_no_number_and_a_way_that_is_nothing_are_read_as_they_are_elsewhere() {
+        let way = [(0.0, 0.0), (4.0, 0.0)];
+        assert!(near(anchored_point(&way, &anchor(-3.0, 0.0, (0.0, 0.0))), (0.0, 0.0)), "before the start is the start");
+        assert!(near(anchored_point(&way, &anchor(9.0, 0.0, (0.0, 0.0))), (4.0, 0.0)), "past the end is the end");
+        assert!(
+            near(anchored_point(&way, &anchor(f64::NAN, f64::INFINITY, (f64::NAN, 0.0))), (2.0, 0.0)),
+            "no number is the middle, no distance, no offset"
+        );
+        assert_eq!(anchored_point(&[], &anchor(0.5, 0.0, (0.0, 0.0))), None);
+        assert!(
+            near(anchored_point(&[(1.0, 2.0)], &anchor(0.5, 0.3, (0.1, 0.1))), (1.1, 2.1)),
+            "one point is a way of no length: the point, then the offset"
+        );
+        assert!(near(anchored_point(&[(1.0, 2.0), (1.0, 2.0)], &anchor(0.5, 0.3, (0.0, 0.0))), (1.0, 2.0)), "and two that are one");
+        // A leg of no length in front of the way is passed over, and the way's direction is the first leg that has one.
+        let jog = [(0.0, 0.0), (0.0, 0.0), (0.0, 2.0)];
+        assert!(near(anchored_point(&jog, &anchor(0.5, 0.1, (0.0, 0.0))), (-0.1, 1.0)));
     }
 
     #[test]

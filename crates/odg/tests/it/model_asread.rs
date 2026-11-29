@@ -37,6 +37,31 @@ fn part(bytes: &[u8], name: &str) -> String {
     String::from_utf8(package.part(name).unwrap().to_vec()).unwrap()
 }
 
+#[test]
+fn a_model_save_draws_the_cached_inherited_padding_and_carries_the_cells() {
+    let style = r#"<style:style style:name="gr1" style:family="graphic"><style:graphic-properties fo:padding="2.54cm"/></style:style>"#;
+    let (_, mut doc) = read_back(&Drawing::a4().auto(style).page(&crate::visit_styles::rect("gr1")));
+    let page = Arc::make_mut(doc.pages.get_mut(0).unwrap());
+    let shape = Arc::make_mut(page.shapes.get_mut(0).unwrap());
+    let sheet = Arc::make_mut(&mut shape.sheet);
+    for (name, value) in [("TopMargin", Some("0.5")), ("LeftMargin", None), ("RightMargin", Some("2"))] {
+        let cell = sheet.cells.get_mut(name).unwrap();
+        cell.formula = diacraft_doc::FormulaSlot::Inherit;
+        cell.value = value.map(Value::from_text);
+    }
+    sheet.cells.get_mut("RightMargin").unwrap().raw.push("Custom", "keep");
+    let expected = shape.sheet.clone();
+    let saved = write_with(&doc, None, &WriteOptions::default()).unwrap();
+    let content = part(&saved.bytes, "content.xml");
+    assert!(content.contains(r#"fo:padding-top="1.27cm""#) && content.contains(r#"fo:padding-bottom="2.54cm""#), "{content}");
+    assert!(!content.contains("fo:padding-left=") && !content.contains("fo:padding-right="), "{content}");
+    let (back, _) = read(&saved.bytes, &Limits::default()).unwrap();
+    let shape = back.pages.get(0).unwrap().shapes.get(0).unwrap();
+    for name in ["TopMargin", "BottomMargin", "LeftMargin", "RightMargin"] {
+        assert_eq!(shape.sheet.cell(name), expected.cell(name), "{name}");
+    }
+}
+
 /// The differences between the file and the model written from what the reader made of it, in the parts that say what the drawing is (`content.xml` and `styles.xml`).
 fn differences(original: &[u8], written: &[u8]) -> Vec<String> {
     let diff = compare_content(original, written, &Limits::default()).unwrap();

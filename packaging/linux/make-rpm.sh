@@ -157,6 +157,7 @@ fi
 
 # The launcher entry as it is in the download: it starts `diacraft` by name, which is on the PATH of a system install.
 install -m 644 "$root/packaging/linux/app.diacraft.desktop" "$share/applications/app.diacraft.desktop"
+stage_documents "$share"
 install -m 644 "$root/assets/branding/diacraft-icon-256.png" "$share/icons/hicolor/256x256/apps/app.diacraft.png"
 add_licences "$build"
 chmod 644 "$build"/LICENSE-MIT "$build"/LICENSE-APACHE "$build"/NOTICE "$build"/ATTRIBUTION.md "$build"/THIRD-PARTY-LICENSES.txt

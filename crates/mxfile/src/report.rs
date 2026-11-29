@@ -24,6 +24,32 @@ pub(crate) fn page_case(page: &str, subject: &str) -> String {
     format!("{prefix}: {}", shown(subject, room))
 }
 
+/// The classes of warning the model's mapping notes (M-WARN); each task that maps a construct adds its own here. The classes of the file and the
+/// cells are in `decode::warn` and `cells::warn`, the style's in `style::warn` and the labels' in `html::warn`.
+pub mod warn {
+    /// A shape that is drawn as a rectangle because the model has no outline for its name, the 20 most frequent names with their counts (S-R13).
+    pub const SHAPE_APPROXIMATED: &str = "drawio_shape_approximated";
+    /// A swimlane whose body had a colour of its own, which is lost unless it is the header's.
+    pub const SWIMLANE_FILL_DROPPED: &str = "drawio_swimlane_fill_dropped";
+    /// A cell that turns on an effect the model draws plain: `glass`, `sketch`, `comic` or `rough`, counted once for each it turns on.
+    pub const EFFECT_DROPPED: &str = "drawio_effect_dropped";
+    /// A collapsed container, opened expanded.
+    pub const CONTAINER_EXPANDED: &str = "drawio_container_expanded";
+    /// A mark at the end of a connector that the model draws as something near (a filled diamond, a dash, a cross and the rest), counted for each end that shows one.
+    pub const ARROW_APPROXIMATED: &str = "drawio_arrow_approximated";
+    /// A connector end that names no shape (a cell that is none, one the page does not have, a connector, or nothing): free at its point, or at a place a guess gives it.
+    pub const END_UNRESOLVED: &str = "drawio_end_unresolved";
+    /// A connector with `jumpStyle`: the line jump is lost (Q-M7).
+    pub const JUMP_DROPPED: &str = "drawio_jump_dropped";
+    /// A label of a connector placed at its anchor as plain values, since the page already has as many tied to a connector as it holds (design §1.6).
+    pub const LABEL_NOT_TIED: &str = "drawio_label_not_tied";
+    /// A fixed end of a connector on a shape that holds as many connection points as a section holds rows, glued to the whole shape instead.
+    pub const TOO_MANY_CONNECTIONS: &str = "drawio_too_many_connections";
+    /// **Temporary** (checks that it is gone): what a stub of a task that has not been built leaves out of the drawing, counted by the construct it is: `text`,
+    /// `data`, `images` and `stencil` (`edges` was ', and is gone). The task that fills a stub removes its count.
+    pub const NOT_READ_YET: &str = "drawio_not_read_yet";
+}
+
 /// How the drawing was stored in the file it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -66,16 +92,16 @@ pub struct Noted {
 pub struct Anchor {
     /// The fraction of the route's length, 0 to 1.
     pub t: f64,
-    /// The distance from the route, to the right of the direction of travel.
+    /// The distance from the route, positive **to the left** of the direction of travel, as `POINTALONGPATH`'s own offset is (draw.io's `y` over 100: its positive `y` is the left of the way).
     pub d: f64,
     /// The offset added after, in inches.
     pub offset: (f64, f64),
 }
 
-/// A connector the engine is to route at import: a right-angle connector with no waypoints and both ends placed (design §5.3). Filled.
+/// A connector the engine is to route at import: a right-angle connector with no waypoints and both ends placed (design §5.3). Made, one for each such connector in the order of the page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToRoute {
-    /// The page, by its position in the drawing.
+    /// The page, by its position in the drawing (from 0, which is not the model's page `id`).
     pub page: u32,
     /// The connector's shape id on that page.
     pub id: u32,
@@ -115,6 +141,12 @@ pub struct ReadWork {
     pub style_bytes: u64,
     /// Pieces of style strings (what lies between two `;`, empty ones too) and the keys a named style adds, each applied once for each style the cache reads (`style`).
     pub style_pieces: u64,
+    /// Cells of a page that the builder of the model visited, once for each pass it makes over them: the styles, the places and the ids, and the shapes it builds (`model`).
+    pub model_cells: u64,
+    /// Cells, rows and sections the builder of the model wrote into the shapes it built, counted after each shape is made (`model`).
+    pub model_items: u64,
+    /// The names tried when a page or a layer is given a name of its own: the name itself, and each `name (2)`, `name (3)` after it that was looked at (`model`).
+    pub name_tries: u64,
 }
 
 impl ReadWork {
@@ -135,6 +167,9 @@ impl ReadWork {
             self.style_bytes,
             self.style_pieces,
             self.label_steps,
+            self.model_cells,
+            self.model_items,
+            self.name_tries,
         ]
         .iter()
         .fold(0u64, |sum, n| sum.saturating_add(*n))
@@ -172,6 +207,12 @@ pub enum Unit {
     StyleBytes,
     /// A piece of a style string, or a key a named style adds.
     StylePieces,
+    /// A cell of a page, in one pass of the builder of the model.
+    ModelCells,
+    /// A cell, a row or a section written into a shape of the model.
+    ModelItems,
+    /// A name tried for a page or a layer.
+    NameTries,
 }
 
 /// What a read tells beside the drawing it makes.
@@ -284,6 +325,9 @@ impl<'l> Reading<'l> {
             Unit::JsonBytes => &mut work.json_bytes,
             Unit::StyleBytes => &mut work.style_bytes,
             Unit::StylePieces => &mut work.style_pieces,
+            Unit::ModelCells => &mut work.model_cells,
+            Unit::ModelItems => &mut work.model_items,
+            Unit::NameTries => &mut work.name_tries,
         };
         *slot = slot.saturating_add(n);
         Ok(())
@@ -382,8 +426,11 @@ mod tests {
             style_bytes: 12,
             style_pieces: 13,
             label_steps: 14,
+            model_cells: 15,
+            model_items: 16,
+            name_tries: 17,
         };
-        assert_eq!(work.total(), 105);
+        assert_eq!(work.total(), 153);
         let big = ReadWork { inflated: u64::MAX, pages: 5, ..ReadWork::default() };
         assert_eq!(big.total(), u64::MAX);
     }

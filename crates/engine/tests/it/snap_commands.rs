@@ -538,13 +538,14 @@ fn a_dropped_shape_is_snapped_in_the_same_undo_step() {
     let mut s = blank_session();
     run(&mut s, "snap.set", json!({"ruler": false}));
     let steps = s.history().unwrap().undo_len();
-    // The rectangle's size is its master's (1.5 by 1): whatever it is, an edge of its box lands on a quarter-inch line, 0.03 inch (2.9 points) off here, within the grid's 5.
+    // The rectangle's size is its master's (1.5 by 1): whatever it is, an edge or the middle of its box lands on a line of the grid, a fifth of an inch apart at 100% on a 100%
+    // display (0.02 and 0.03 inch off here, within the grid's 5 points).
     let r = run(&mut s, "shape.drop", json!({"master": "rectangle", "page": 1, "x": 3.22, "y": 2.53, "snap": true}));
     assert_eq!(s.history().unwrap().undo_len(), steps + 1, "one step for the drop and the snap");
     let id = u32::try_from(r["id"].as_u64().unwrap()).unwrap();
     let (w, h) = (r["width"].as_f64().unwrap(), r["height"].as_f64().unwrap());
     let (x, y) = pin(&s, id);
-    let on_grid = |v: f64| ((v / 0.25).round() * 0.25 - v).abs() < 1e-6;
+    let on_grid = |v: f64| ((v / 0.2).round() * 0.2 - v).abs() < 1e-6;
     assert!(on_grid(x - w / 2.0) || on_grid(x) || on_grid(x + w / 2.0), "x edges {} {x} {}", x - w / 2.0, x + w / 2.0);
     assert!(on_grid(y - h / 2.0) || on_grid(y) || on_grid(y + h / 2.0), "y edges {} {y} {}", y - h / 2.0, y + h / 2.0);
     // The result says what it did.
@@ -659,10 +660,10 @@ fn the_snap_parameter_is_checked() {
         assert!(matches!(err, EngineError::BadParams { .. }), "{snap}: {err}");
     }
     assert_eq!(snapshot(&s), before);
-    // A zoom is accepted, and a variable grid follows it: at 768 points to an inch the lines are an eighth apart.
+    // A zoom is accepted, and a variable grid follows it: at 768 points to an inch (on a 100% display) the lines are a fiftieth of an inch apart.
     run(&mut s, "snap.set", json!({"ruler": false}));
-    let at = run(&mut s, "snap.at", json!({"page": 1, "x": 1.12, "y": 1.12, "zoom": 768}));
-    assert!(near(&at["x"], 1.125) && near(&at["y"], 1.125), "{at}");
+    let at = run(&mut s, "snap.at", json!({"page": 1, "x": 1.124, "y": 1.124, "zoom": 768}));
+    assert!(near(&at["x"], 1.12) && near(&at["y"], 1.12), "{at}");
     let at = run(&mut s, "snap.at", json!({"page": 1, "x": 1.02, "y": 1.02}));
     assert!(near(&at["x"], 1.0) && near(&at["y"], 1.0), "{at}");
 }
@@ -697,11 +698,12 @@ fn snap_at_tells_where_a_place_or_a_box_would_land_and_changes_nothing() {
     let mut s = blank_session();
     run(&mut s, "snap.set", json!({"ruler": false}));
     let before = snapshot(&s);
-    let p = run(&mut s, "snap.at", json!({"page": 1, "x": 1.22, "y": 2.53}));
-    assert!(near(&p["x"], 1.25) && near(&p["y"], 2.5), "{p}");
+    // Lines a fifth of an inch apart at 100% on a 100% display.
+    let p = run(&mut s, "snap.at", json!({"page": 1, "x": 1.22, "y": 2.58}));
+    assert!(near(&p["x"], 1.2) && near(&p["y"], 2.6), "{p}");
     assert_eq!(p["hits"].as_array().unwrap().len(), 2);
-    let b = run(&mut s, "snap.at", json!({"page": 1, "left": 1.12, "bottom": 1.0, "right": 2.2, "top": 1.5}));
-    assert!(near(&b["left"], 1.17) && near(&b["right"], 2.25), "{b}");
+    let b = run(&mut s, "snap.at", json!({"page": 1, "left": 1.12, "bottom": 1.0, "right": 2.17, "top": 1.6}));
+    assert!(near(&b["left"], 1.15) && near(&b["right"], 2.2), "{b}");
     assert_eq!(snapshot(&s), before, "a query changes nothing and is not journaled");
     // Both a place and a box, or neither, or a missing page, are refused.
     for params in [

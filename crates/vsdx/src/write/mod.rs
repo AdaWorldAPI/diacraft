@@ -523,6 +523,8 @@ struct Plan<'a> {
     edited: bool,
     /// The file was a stencil and is written as another kind: a page with no part gets one.
     leaving_stencil: bool,
+    /// The type written is a stencil: [`Plan::variant`].
+    stencil_written: bool,
     /// The parts of the macro project the caller chose to leave out.
     macros_dropped: Vec<String>,
     /// What the file carries of the other format's data.
@@ -596,6 +598,7 @@ impl<'a> Plan<'a> {
             removed: Vec::new(),
             edited: new_file,
             leaving_stencil: false,
+            stencil_written: false,
             macros_dropped: Vec::new(),
             carried_report: Carried::default(),
             natively_parts: Vec::new(),
@@ -831,7 +834,8 @@ impl<'a> Plan<'a> {
         }
         // A new drawing is the skeleton, a drawing, whatever it is written as.
         let from = if self.new_file { Some(Variant { kind: Kind::Drawing, macro_enabled: false }) } else { current };
-        if target.kind == Kind::Stencil && !from.is_some_and(|v| v.kind == Kind::Stencil) {
+        self.stencil_written = target.kind == Kind::Stencil;
+        if self.stencil_written && !from.is_some_and(|v| v.kind == Kind::Stencil) {
             self.stencil_notes();
         }
         if !changing {
@@ -1714,14 +1718,18 @@ impl<'a> Plan<'a> {
         }
         if let Some(part) = self.property_part(&rel_type(PK, "core-properties"), CT_CORE) {
             let title = (!self.new_file && base.title != doc.title).then_some(&*doc.title);
+            // **A stencil with no title has no `dc:title`**: a save that takes a stencil's title away takes the element out. One that changes no title leaves it as it is (a Save As changes only the document's type).
+            let untitled = title.is_some_and(str::is_empty) && self.stencil_written;
+            let title = title.filter(|_| !untitled);
             // A copy made from a template is a new document: its times are its own (`WriteOptions::new_copy`).
             let fresh = self.opts.new_copy && !self.new_file;
             let modified = if (self.edited || fresh) && !self.new_file { time.as_deref() } else { None };
             let created = if fresh { time.as_deref() } else { None };
-            if (title.is_some() || modified.is_some() || created.is_some() || fields_changed)
+            if (title.is_some() || untitled || modified.is_some() || created.is_some() || fields_changed)
                 && let Some(mut tree) = self.property_tree(&part, "coreProperties")?
             {
                 let mut changed = props::patch_core(&mut tree, title, created, modified);
+                changed |= untitled && props::remove_title(&mut tree);
                 if !self.new_file {
                     changed |= props::patch_core_fields(&mut tree, &base.props, &doc.props);
                 }

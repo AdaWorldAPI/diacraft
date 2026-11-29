@@ -121,6 +121,8 @@ pub(crate) struct Tier2 {
     pub kind: Option<ShapeType>,
     /// The cells of the shape's own sheet that replace what the reader rebuilt, and are in the model.
     pub cells: Cells,
+    /// Optional group-relative positions of the native output, kept verbatim when the style is refreshed.
+    pub member_positions: Option<String>,
     /// The sections that replace what the reader rebuilt, whole, in the order written.
     pub sections: Vec<Arc<Section>>,
     /// The shape's whole text, when it is not what the reader rebuilt.
@@ -249,6 +251,9 @@ pub(crate) fn encode(t: &Tier2) -> Result<Option<Vec<(String, String)>>, &'stati
     }
     if let Some(kind) = &t.kind {
         put(names::TYPE.to_owned(), kind.text().unwrap_or_default().to_owned())?;
+    }
+    if let Some(value) = &t.member_positions {
+        put(super::member_positions::ATTR.to_owned(), value.clone())?;
     }
     if !t.cells.is_empty() {
         let Some(text) = sheet_fragment(&t.cells, &[]) else { return Ok(None) };
@@ -403,6 +408,13 @@ pub(crate) fn decode(r: &mut Reader<'_>, pairs: &[(String, String)]) -> Result<T
                 "Guide" => t.kind = Some(ShapeType::Guide),
                 _ => r.warn("diacraft_tier2_unreadable", || "a shape's DiaCraft type is not one this build reads, and is left out".to_owned()),
             },
+            super::member_positions::ATTR => {
+                // The recognised encoding is bounded. A malformed or newer record supplies no position evidence.
+                if value.len() <= 256 {
+                    r.take_bytes(value.len())?;
+                    t.member_positions = Some(value.clone());
+                }
+            }
             names::CELLS => match read_sheet_fragment(r, value)? {
                 Some(sheet) => {
                     for (name, cell) in sheet.cells {

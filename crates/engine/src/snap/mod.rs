@@ -64,7 +64,7 @@ pub use geometry::{
     MAX_BOX_MEMBERS, MAX_BUILD_ELEMENTS, MAX_BUILD_POINTS, MAX_BUILD_WORK, MAX_CONSTRUCTOR_BYTES, OutlineWork, PAGE_BUILD_BYTES, PAGE_BUILD_ELEMENTS,
     PAGE_BUILD_POINTS, PAGE_BUILD_WORK,
 };
-pub use grid::{Axis, GridCells, Marks};
+pub use grid::{Axis, GridCells, GridLook, Ladder, Marks};
 pub use hold::Hold;
 pub use index::{P, Rect, ShapeIndex};
 pub use page::{GuideLine, MAX_GUIDES, Margins, SlantedGuide, SnapPage};
@@ -410,6 +410,9 @@ pub struct Extras {
     /// `Subject::Edges` the frame is the box the resize drags to and the flags of `Edges` are its own sides, `left` and `right` the low and high side along its x axis, `bottom`
     /// and `top` along its y axis (a handle is mapped to its side through the shape's corners by [`snap_resize_ext`]); the answer's box is [`Snapped::frame`].
     pub frame: Option<OwnFrame>,
+    /// The screen's device pixels to a point (a command's `snap.scaling`, the window's display scaling): the grid's lines a shape snaps to are the ones drawn at
+    /// it. `None` is 1, 100% display scaling.
+    pub scaling: Option<f64>,
 }
 
 /// One press of an arrow key.

@@ -345,10 +345,13 @@ fn the_copy_of_a_shape_is_a_picture_of_the_original_moved() {
         }
     }
     assert!(same * 10 > total * 6, "{same} of {total} pixels are as they were");
-    // Pasted a whole page to the right and nowhere near the page's edge, it is as much ink again.
+    // The copy alone, once the originals are deleted, is as much ink as the originals were: the same picture, moved. (It lands a quarter
+    // inch above them, so on the page with them its white fills cover some of their outlines, and the two cannot be counted together.)
     let ink =
         |r: &Rendered| (0..r.width as usize * r.height as usize).filter(|i| r.rgba_premul[i * 4 + 3] > 128 && r.rgba_premul[i * 4] < 100).count();
-    assert!(ink(&after) > ink(&before) * 3 / 2, "{} against {}", ink(&after), ink(&before));
+    run(&mut s, "shape.delete", json!({"ids": [1, 2, 3, 4]}));
+    let (copy, original) = (ink(&render(&s)), ink(&before));
+    assert!(copy * 20 >= original * 19 && copy * 20 <= original * 21, "the copy holds {copy} dark pixels, the originals {original}");
 }
 
 #[test]

@@ -131,6 +131,7 @@ pub struct DiacraftApp {
     /// Optional interface faces prepared off the UI thread and installed once.
     interface_fonts: Option<crate::fonts::Preparation>,
     window_buttons: Option<WindowButtons>,
+    pub(crate) title_bar_double_click: fn(bool) -> Option<ViewportCommand>,
     probe: RefCell<Option<Probe>>,
     /// What the window itself remembers (`state`).
     pub(crate) ui: UiState,
@@ -181,6 +182,7 @@ impl DiacraftApp {
             fonts_installed: false,
             interface_fonts: None,
             window_buttons: None,
+            title_bar_double_click: |maximized| Some(ViewportCommand::Maximized(!maximized)),
             probe: RefCell::new(None),
             ui: UiState::default(),
             applied_theme: None,
@@ -282,7 +284,8 @@ impl DiacraftApp {
             self.ui.page = Some(copy);
         }
         if let (Ok(value), true) = (&result, id == "file.open") {
-            self.began_opened_drawing(value);
+            let from = params.get("path").and_then(Value::as_str).map(std::path::Path::new);
+            self.began_opened_drawing(value, from);
         }
         // The View settings are the drawing's: a command that changed its windows part (a box turned, an undo of one, a batch, a program's
         // `window.settings.set`) has the window show what the drawing shows now.
@@ -375,6 +378,12 @@ impl DiacraftApp {
             buttons.right.push(WindowButton::Close);
         }
         self.window_buttons = Some(buttons);
+        self
+    }
+
+    /// The host's action for a double click on an app-drawn title bar, given whether the window is maximized.
+    pub fn with_title_bar_double_click(mut self, action: fn(bool) -> Option<ViewportCommand>) -> Self {
+        self.title_bar_double_click = action;
         self
     }
 
@@ -653,6 +662,8 @@ impl eframe::App for DiacraftApp {
     /// Answers the control channel, and moves a screenshot or a quit along. Runs before every frame, and
     /// also while the window is hidden, so the channel still answers a minimised window.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Snapping and the painted grid use this frame's display, including input handled before the canvas or while a dialog covers it.
+        self.ui.scaling = f64::from(ctx.pixels_per_point());
         // Before any text is laid out: egui's own default fonts (empty, with `default_fonts` off) never draw.
         if !self.fonts_installed {
             self.fonts_installed = true;
@@ -681,6 +692,8 @@ impl eframe::App for DiacraftApp {
             app.drain_control(ctx);
             app.advance_screenshot(ctx);
             app.advance_quit(ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            app.advance_document_opens(ctx);
         });
     }
 
@@ -689,8 +702,12 @@ impl eframe::App for DiacraftApp {
         self.flush_prefs();
     }
 
-    /// Hands the input the control channel queued to egui, as if the pointer or keyboard had made it.
+    /// Collect native file drops and hand the control channel's queued pointer and keyboard input to egui.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(opens) = &self.opening.desktop {
+            opens.take_dropped_files(raw_input);
+        }
         raw_input.events.extend(self.next_input_frame());
         if !self.synthetic.is_empty() {
             ctx.request_repaint();
@@ -744,11 +761,6 @@ impl DiacraftApp {
             ctx.copy_text(text);
         }
     }
-}
-
-/// How many `StartDrag` commands this pass has sent so far.
-pub(crate) fn drags_sent(ctx: &egui::Context) -> usize {
-    ctx.viewport(|v| v.commands.iter().filter(|c| matches!(c, ViewportCommand::StartDrag)).count())
 }
 
 /// The window manager runs the move or the resize from here, and on X11 and Wayland it keeps the button release.

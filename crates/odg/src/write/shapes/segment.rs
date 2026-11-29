@@ -79,7 +79,7 @@ impl Editor<'_, '_> {
         // (It is glued at no end: the caller wrote a glued segment as a connector.)
         let (tier2, dia) = self.extension_of(n, &native, tc)?;
         let (graphic, paragraph) = match &asread {
-            Some(_) => (self.graphic_style(asread.as_ref(), ops, &dia, parent.as_deref())?, None),
+            Some(_) => (self.graphic_style((asread.as_ref(), &n.shape), ops, &dia, parent.as_deref())?, None),
             None => {
                 let (graphic, paragraph) = self.new_styles_on(ops, false, &dia, parent.as_deref())?;
                 (Some(graphic), Some(paragraph))

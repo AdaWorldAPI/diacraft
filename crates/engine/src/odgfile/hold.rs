@@ -607,6 +607,11 @@ impl Unshared {
         let open: Vec<usize> =
             old.chunk_arcs().iter().enumerate().filter(|(i, a)| !new_chunks.get(*i).is_some_and(|b| Arc::ptr_eq(a, b))).map(|(i, _)| i).collect();
         self.add((open.len() as u64).saturating_mul(CHUNK_BYTES));
+        // A list that only grew at its end (a drop) holds every shape the old one held, at its place: nothing but the chunk is priced, and no table of `ID`s is made.
+        // Not when two shapes of the chunks looked at have one `ID`: they are paired below, and charged whole, as in any list that changed length.
+        if crate::draw::page_index::grew_at_end(old, new) && distinct_ids(old, &open) {
+            return;
+        }
         let by_place = old.len() == new.len()
             && open.iter().all(|i| match (old.chunk_arcs().get(*i), new_chunks.get(*i)) {
                 (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(o, n)| Arc::ptr_eq(o, n) || o.id == n.id),
@@ -646,6 +651,12 @@ impl Unshared {
             }
         }
     }
+}
+
+/// Whether no two shapes of the chunks `at` of `list` have one `ID`.
+fn distinct_ids(list: &ShapeList, at: &[usize]) -> bool {
+    let mut seen = HashSet::new();
+    at.iter().filter_map(|i| list.chunk_arcs().get(*i)).flat_map(|chunk| chunk.iter()).all(|shape| seen.insert(shape.id))
 }
 
 #[cfg(test)]
